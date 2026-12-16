@@ -1,0 +1,31 @@
+package mesh
+import("context";"io";"net";"net/netip";"testing";"time";"bytes")
+func TestTarget(t *testing.T){
+ for _,ip:=range []string{"127.0.0.1","::1","100.100.100.100","192.168.1.2","100.128.0.1"}{
+  if _,err:=target(netip.MustParseAddr(ip));err==nil{t.Fatal(ip)}
+ }
+ if dst,_:=target(netip.MustParseAddr("100.66.1.2"));dst!="100.66.1.2:32118"{t.Fatal(dst)}
+}
+func TestTransferAndRevoke(t *testing.T){
+ l,err:=net.Listen("tcp4","127.0.0.1:0");if err!=nil{t.Fatal(err)}
+ ctx,stop:=context.WithCancel(context.Background());defer stop()
+ a,b:=net.Pipe();defer b.Close()
+ done:=make(chan error,1)
+ go func(){done<-serve(ctx,l,func(context.Context,net.Addr)(net.Conn,error){return a,nil})}()
+ c,err:=net.Dial("tcp4",l.Addr().String());if err!=nil{t.Fatal(err)};defer c.Close()
+ deadline:=time.Now().Add(4*time.Second)
+ c.SetDeadline(deadline);b.SetDeadline(deadline)
+ send:=func(from,to net.Conn,data []byte){
+  go from.Write(data)
+  buf:=make([]byte,len(data))
+  if _,err:=io.ReadFull(to,buf);err!=nil||!bytes.Equal(data,buf){t.Fatal("corrupt transfer",err)}
+ }
+ send(c,b,[]byte("tap"));send(b,c,bytes.Repeat([]byte("frame"),200000))
+ stop()
+ select{case <-done:case <-time.After(time.Second):t.Fatal("session still active")}
+ if _,err:=c.Read(make([]byte,1));err!=io.EOF{t.Fatal(err)}
+}
+func TestSelection(t *testing.T){
+ n:=&Node{info:Info{Peers:[]Peer{{ID:"known"}}}}
+ if n.Select("unknown")||!n.Select("known")||!n.Select("")||n.info.Selected!=""{t.Fatal("bad selection")}
+}

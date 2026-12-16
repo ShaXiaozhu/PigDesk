@@ -1,0 +1,147 @@
+package mesh
+
+import (
+ "context"
+ "encoding/json"
+ "errors"
+ "net"
+ "os"
+ "path/filepath"
+ "sort"
+ "sync"
+ "time"
+
+ "tailscale.com/ipn/ipnstate"
+ "tailscale.com/tsnet"
+)
+
+type Peer struct{ ID,Name,IP string; Online bool }
+type Info struct{ State,AuthURL,Self,Selected,Local,Route string; Peers []Peer }
+type Node struct{
+ mu sync.Mutex
+ server *tsnet.Server
+ info Info
+ ctx context.Context
+ stop context.CancelFunc
+ done chan struct{}
+}
+
+func New(dir string,host bool)(*Node,error){
+ if !filepath.IsAbs(dir){return nil,errors.New("private state path required")}
+ if err:=os.MkdirAll(dir,0700);err!=nil{return nil,err}
+ name:="pigdesk-phone"
+ if host{name="pigdesk-windows"}
+ quiet:=func(string,...any){}
+ s:=&tsnet.Server{Dir:dir,Hostname:name,UserLogf:quiet,Logf:quiet}
+ ctx,stop:=context.WithCancel(context.Background())
+ n:=&Node{ctx:ctx,stop:stop,server:s,done:make(chan struct{}),info:Info{State:"Starting"}}
+ go n.run(host)
+ return n,nil
+}
+func (n *Node) Close(){n.stop();<-n.done}
+func (n *Node) JSON()string{
+ n.mu.Lock();defer n.mu.Unlock()
+ data,_:=json.Marshal(n.info)
+ return string(data)
+}
+func (n *Node) Select(id string)bool{
+ n.mu.Lock();defer n.mu.Unlock()
+ if id!=""{
+  ok:=false
+  for _,p:=range n.info.Peers{if p.ID==id{ok=true;break}}
+  if !ok{return false}
+ }
+ n.info.Selected=id
+ n.info.Local=""
+ n.info.Route=""
+ return true
+}
+func (n *Node) fail(msg string){
+ n.mu.Lock();defer n.mu.Unlock()
+ n.info=Info{State:msg}
+}
+func peers(st *ipnstate.Status,selected string)([]Peer,string,string){
+ var list []Peer
+ addr,route:="",""
+ for _,p:=range st.Peer {
+  if p==nil||p.ID==""{continue}
+  for _,ip:=range p.TailscaleIPs{
+   dest,err:=target(ip);if err!=nil{continue}
+   list=append(list,Peer{string(p.ID),p.HostName,ip.String(),p.Online})
+   if string(p.ID)==selected{
+    addr=dest
+    switch {case p.CurAddr!="":route="Direct";case p.Active && p.Relay!="":route="Relay";default:route="Unknown"}
+   }
+   break
+  }
+ }
+ sort.Slice(list,func(i,j int)bool{return list[i].ID<list[j].ID})
+ return list,addr,route
+}
+func (n *Node) run(host bool){
+ defer close(n.done)
+ s:=n.server
+ if err:=s.Start();err!=nil{ n.fail("Start failed");return }
+ defer s.Close()
+ lc,err:=s.LocalClient()
+ if err!=nil{n.fail("Local API failed");return}
+ tick:=time.NewTicker(time.Second);defer tick.Stop()
+ var current string
+ var end func()
+ var closed chan struct{}
+ shutdown:=func(){if end!=nil{end();end=nil};closed=nil;current=""}
+ defer shutdown()
+ for {
+  ctx,cancel:=context.WithTimeout(n.ctx,4*time.Second)
+  st,err:=lc.Status(ctx)
+  cancel()
+  if err!=nil||st==nil{shutdown();n.fail("Status unavailable")}else{
+   n.mu.Lock()
+   id:=n.info.Selected
+   n.info.AuthURL=st.AuthURL
+   n.info.State=st.BackendState
+   if st.Self!=nil{n.info.Self=string(st.Self.ID)}
+   list,addr,route:=peers(st,id)
+   n.info.Peers=list
+   n.info.Route=route
+   n.mu.Unlock()
+   key:=id+"/"+addr
+   if addr==""||st.BackendState!="Running"{key=""}
+   if key!=current{
+    shutdown()
+    n.mu.Lock();n.info.Local="";n.mu.Unlock()
+    if key!=""{
+     var l net.Listener
+     var dial dialer
+     if host{
+      l,err=s.Listen("tcp",":"+port)
+      dial=func(ctx context.Context,remote net.Addr)(net.Conn,error){
+       identity,e:=lc.WhoIs(ctx,remote.String())
+       if e!=nil||identity==nil||identity.Node==nil||string(identity.Node.StableID)!=id{return nil,errors.New("unauthorized device")}
+       return (&net.Dialer{}).DialContext(ctx,"tcp4",desktop)
+      }
+     }else{
+      l,err=net.Listen("tcp4","127.0.0.1:0")
+      dial=func(ctx context.Context,_ net.Addr)(net.Conn,error){
+       identity,e:=lc.WhoIs(ctx,addr)
+       if e!=nil||identity==nil||identity.Node==nil||string(identity.Node.StableID)!=id{return nil,errors.New("device changed")}
+       return s.Dial(ctx,"tcp",addr)
+      }
+     }
+     if err!=nil{n.fail("Listen failed")}else{
+      current=key
+      life,stop:=context.WithCancel(n.ctx)
+      ch:=make(chan struct{})
+      closed=ch
+      end=func(){stop();<-ch}
+      go func(){defer close(ch);_ = serve(life,l,dial)}()
+      n.mu.Lock()
+      if n.info.Selected==id{n.info.Local=l.Addr().String()}
+      n.mu.Unlock()
+     }
+    }
+   }
+  }
+  select{case <-n.ctx.Done():return;case <-tick.C:case <-closed:shutdown();closed=nil;n.fail("Listener stopped")}
+ }
+}
