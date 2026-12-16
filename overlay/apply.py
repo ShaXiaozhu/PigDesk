@@ -10,7 +10,9 @@ SERVER = 'src/rendezvous_mediator.rs'
 OUT = DART + 'pigdesk.dart'
 MANIFEST = 'flutter/android/app/src/main/AndroidManifest.xml'
 GRADLE = "flutter/android/app/build.gradle"
+CLIENT = 'src/client.rs'
 EDITS = {
+    CLIENT: ('let mut skip_beginning = 0;', 'let mut skip_beginning = 0;\n        let mut pigdesk_last_paint: Option<std::time::Instant> = None;'),
     GRADLE: ('applicationId "com.carriez.flutter_hbb"', 'applicationId "io.github.shaxiaozhu.pigdesk"'),
     MANIFEST: ('android:label="RustDesk"', 'android:allowBackup="false" android:label="PigDesk"'),
     MOBILE: ('actions: _pages.elementAt(_selectedIndex).appBarActions,',
@@ -29,6 +31,22 @@ def apply(root):
         if source.count(before) != 1:
             raise ValueError(f'Unexpected upstream source: {name}')
         changed = source.replace(before, after)
+        if name == CLIENT:
+            start = '                                    video_callback('
+            end = '\n                                    );'
+            if changed.count(start) != 1:
+                raise ValueError('video callback drift')
+            left = changed.index(start)
+            right = changed.index(end, left) + len(end)
+            call = changed[left:right]
+            changed = changed[:left] + '''                                    let paint = !cfg!(target_os = "android") || is_view_camera ||
+                                        pigdesk_last_paint.map_or(true, |last| {
+                                            pigdesk_present(video_queue.read().unwrap().len(), last.elapsed())
+                                        });
+                                    if paint {
+                                        pigdesk_last_paint = Some(std::time::Instant::now());
+''' + '\n'.join('    ' + line for line in call.splitlines()) + '\n                                    }' + changed[right:]
+            changed += '\n' + (HERE / 'presentation.rs').read_text(encoding='utf-8')
         if name.endswith('.dart'):
             changed = "import '../../pigdesk.dart';\n" + changed
         changes[path] = changed

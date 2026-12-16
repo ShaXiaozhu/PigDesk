@@ -4,12 +4,12 @@ import sys
 import tempfile
 import urllib.request
 from pathlib import Path
-from apply import apply, MOBILE, WINDOWS, SERVER, OUT, MANIFEST, GRADLE
+from apply import apply, MOBILE, WINDOWS, SERVER, OUT, MANIFEST, GRADLE, CLIENT
 
 REV = '7d06de00fb29fcc2cfc93a722a1fe506923b1f74'
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    for name in [MOBILE, WINDOWS, SERVER, MANIFEST, GRADLE]:
+    for name in [MOBILE, WINDOWS, SERVER, MANIFEST, GRADLE, CLIENT]:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         if len(sys.argv) > 1:
@@ -25,6 +25,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (root / name).read_text().count('const PigDeskButton()') == 1
     rust = (root / SERVER).read_text().split('async fn direct_server(')[1].split('enum Sink')[0]
     assert 'Ipv4Addr::LOCALHOST' in rust and 'listen_any' not in rust
+    client = (root / CLIENT).read_text()
+    assert client.index('handler.handle_frame(vf') < client.index('if paint {') < client.index('video_callback(')
     digest = hashlib.sha256((root / OUT).read_bytes()).digest()
     try:
         apply(root)

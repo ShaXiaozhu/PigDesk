@@ -18,3 +18,5 @@ assert lib.PigSelect(b'unknown') == 0
 lib.PigStop()
 print('FFI smoke test OK')
 PY
+rustc --edition=2021 --test overlay/presentation.rs -o out/paint-test
+out/paint-test

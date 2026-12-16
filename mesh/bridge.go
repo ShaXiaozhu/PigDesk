@@ -40,7 +40,7 @@ func pipe(ctx context.Context, a,b net.Conn) {
  select {case <-ctx.Done():case <-done:case <-time.After(5*time.Second):}
 }
 
-type dialer func(context.Context,net.Addr)(net.Conn,error)
+type dialer func(context.Context,net.Conn)(net.Conn,error)
 
 func serve(ctx context.Context,l net.Listener,dial dialer) error {
  var wg sync.WaitGroup
@@ -61,7 +61,7 @@ func serve(ctx context.Context,l net.Listener,dial dialer) error {
    defer func(){<-slots}()
    defer c.Close()
    timeout,finish:=context.WithTimeout(ctx,12*time.Second)
-   dst,err:=dial(timeout,c.RemoteAddr())
+   dst,err:=dial(timeout,c)
    finish()
    if err==nil {pipe(ctx,c,dst)}
   }()

@@ -16,8 +16,10 @@ import (
 )
 
 type Peer struct{ ID,Name,IP string; Online bool }
-type Info struct{ State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
+type Info struct{ Millis int64; Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
+ epoch uint64
+ dialProbe func()error
  dir string
  saved bookmark
  mu sync.Mutex
@@ -57,6 +59,7 @@ func (n *Node) Select(id string)bool{
  if id!="" && n.info.Selected==id{return true}
  if id!="" && n.remember(id)!=nil{return false}
  if n.revoke!=nil{n.revoke();n.revoke=nil}
+ n.epoch++;n.dialProbe=nil;n.info.Check=""
  n.info.Selected=id
  n.info.Local=""
  n.info.Route=""
@@ -121,23 +124,29 @@ func (n *Node) run(host bool){
    if addr==""||st.BackendState!="Running"{key=""}
    if key!=current{
     shutdown()
-    n.mu.Lock();n.info.Local="";n.mu.Unlock()
+    n.mu.Lock();n.info.Local="";n.epoch++;n.dialProbe=nil;n.info.Check="";n.mu.Unlock()
     if key!=""{
      var l net.Listener
      var dial dialer
      if host{
       l,err=s.Listen("tcp",":"+port)
-      dial=func(ctx context.Context,remote net.Addr)(net.Conn,error){
-       identity,e:=lc.WhoIs(ctx,remote.String())
+      dial=func(ctx context.Context,remote net.Conn)(net.Conn,error){
+       identity,e:=lc.WhoIs(ctx,remote.RemoteAddr().String())
        if e!=nil||identity==nil||identity.Node==nil||string(identity.Node.StableID)!=id{return nil,errors.New("unauthorized device")}
+       if !readRequest(remote){return nil,errors.New("no desktop request")}
        return (&net.Dialer{}).DialContext(ctx,"tcp4",desktop)
       }
      }else{
       l,err=net.Listen("tcp4","127.0.0.1:0")
-      dial=func(ctx context.Context,_ net.Addr)(net.Conn,error){
+      dial=func(ctx context.Context,caller net.Conn)(net.Conn,error){
        identity,e:=lc.WhoIs(ctx,addr)
        if e!=nil||identity==nil||identity.Node==nil||string(identity.Node.StableID)!=id{return nil,errors.New("device changed")}
-       return s.Dial(ctx,"tcp",addr)
+       c,e:=s.Dial(ctx,"tcp",addr)
+       if e!=nil{return nil,e}
+       if caller!=nil {
+        if e=preface(c,false);e!=nil{c.Close();return nil,e}
+       }
+       return c,nil
       }
      }
      if err!=nil{n.fail("Listen failed")}else{
@@ -148,12 +157,12 @@ func (n *Node) run(host bool){
       end=func(){stop();<-ch}
       go func(){defer close(ch);_ = serve(life,l,dial)}()
       n.mu.Lock()
-      if n.info.Selected==id{n.info.Local=l.Addr().String();n.revoke=stop}else{stop()}
+      if n.info.Selected==id{n.info.Local=l.Addr().String();n.revoke=stop;if !host{n.dialProbe=probeFunc(life,dial)}}else{stop()}
       n.mu.Unlock()
      }
     }
    }
   }
-  select{case <-n.ctx.Done():return;case <-tick.C:case <-closed:shutdown();n.mu.Lock();n.info.Local="";n.mu.Unlock()}
+  select{case <-n.ctx.Done():return;case <-tick.C:case <-closed:shutdown();n.mu.Lock();n.info.Local="";n.epoch++;n.dialProbe=nil;n.info.Check="";n.mu.Unlock()}
  }
 }

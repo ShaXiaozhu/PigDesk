@@ -45,3 +45,11 @@ func PigStop(){
  lock.Unlock()
 }
 func main(){}
+
+//export PigProbe
+func PigProbe() C.int {
+    lock.Lock()
+    defer lock.Unlock()
+    if node!=nil && node.Probe(){return 1}
+    return 0
+}

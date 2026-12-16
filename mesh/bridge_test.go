@@ -11,7 +11,7 @@ func TestTransferAndRevoke(t *testing.T){
  ctx,stop:=context.WithCancel(context.Background());defer stop()
  a,b:=net.Pipe();defer b.Close()
  done:=make(chan error,1)
- go func(){done<-serve(ctx,l,func(context.Context,net.Addr)(net.Conn,error){return a,nil})}()
+ go func(){done<-serve(ctx,l,func(context.Context,net.Conn)(net.Conn,error){return a,nil})}()
  c,err:=net.Dial("tcp4",l.Addr().String());if err!=nil{t.Fatal(err)};defer c.Close()
  deadline:=time.Now().Add(4*time.Second)
  c.SetDeadline(deadline);b.SetDeadline(deadline)
@@ -44,4 +44,18 @@ func TestFavoriteIsNotAuthorization(t *testing.T) {
         t.Fatal("bookmark must not start a listener")
     }
     if !restored.Select("") || loadBookmark(dir).Peer != "" { t.Fatal("forget failed") }
+}
+func TestProtocol(t *testing.T){
+    for _,probe:=range []bool{true,false}{
+        a,b:=net.Pipe()
+        result:=make(chan bool,1)
+        go func(){result<-readRequest(b);b.Close()}()
+        if err:=preface(a,probe);err!=nil{t.Fatal(err)}
+        a.Close()
+        if <-result==probe{t.Fatal("wrong desktop decision")}
+    }
+    a,b:=net.Pipe()
+    go func(){a.Write([]byte("NOPE"));a.Close()}()
+    if readRequest(b){t.Fatal("unknown request accepted")}
+    b.Close()
 }

@@ -69,6 +69,7 @@ class _Bridge {
       int Function(Pointer<Utf8>, int)>('PigStart');
   late final select = lib.lookupFunction<Int32 Function(Pointer<Utf8>),
       int Function(Pointer<Utf8>)>('PigSelect');
+  late final probe = lib.lookupFunction<Int32 Function(), int Function()>('PigProbe');
   late final status = lib.lookupFunction<Pointer<Utf8> Function(),
       Pointer<Utf8> Function()>('PigStatus');
   late final free = lib.lookupFunction<Void Function(Pointer<Utf8>),
@@ -124,6 +125,14 @@ class _DevicesState extends State<_Devices> {
   bool showQR = false;
   String? pending;
   DateTime? deadline;
+  bool probing = false;
+  String? fallbackPeer;
+  final fallback = TextEditingController();
+
+  String? get backupId {
+    final value = fallback.text.replaceAll(' ', '');
+    return fallbackPeer == pending && RegExp(r'^[0-9]{6,16}$').hasMatch(value) ? value : null;
+  }
 
   Future<void> scan() async {
     final code = await Navigator.of(context).push<String>(
@@ -137,16 +146,21 @@ class _DevicesState extends State<_Devices> {
     choose(id);
   }
 
-  void openDesktop(String local) {
+  void openDesktop(String local, {bool relay = false}) {
     final home = Navigator.of(context).context;
     Navigator.of(context).pop();
-    connect(home, local);
+    connect(home, local, forceRelay: relay);
   }
 
   void quick(String id) {
     choose(id);
     if (info['Selected'] != id) return;
+    probing = false;
     pending = id;
+    if (fallbackPeer == id && backupId == null) {
+      setState(() { warning = '请输入有效的 RustDesk 数字 ID。'; pending = null; });
+      return;
+    }
     deadline = DateTime.now().add(const Duration(seconds: 12));
     refresh();
   }
@@ -161,6 +175,7 @@ class _DevicesState extends State<_Devices> {
 
   @override
   void dispose() {
+    fallback.dispose();
     timer?.cancel();
     super.dispose();
   }
@@ -169,10 +184,24 @@ class _DevicesState extends State<_Devices> {
     if (!mounted) return;
     setState(() => info = _bridge?.read() ?? {});
     if (pending == null) return;
-    if (info['Selected'] != pending || DateTime.now().isAfter(deadline!)) {
+    if (info['Selected'] != pending || ModalRoute.of(context)?.isCurrent != true) {
       pending = null;
-      warning = '私网未就绪，请检查电脑授权或返回首页使用原有 ID。';
-    } else if ((info['Local'] ?? '').isNotEmpty && ModalRoute.of(context)?.isCurrent == true) {
+      return;
+    }
+    if (DateTime.now().isAfter(deadline!) || (probing && info['Check'] == 'Unavailable')) {
+      final backup = backupId;
+      pending = null;
+      if (backup != null) {
+        openDesktop(backup, relay: true);
+      } else {
+        warning = '未收到电脑确认。请核对电脑是否允许本机，或从首页使用原有 ID。';
+      }
+      return;
+    }
+    if ((info['Local'] ?? '').isEmpty) return;
+    if (!probing) {
+      probing = _bridge!.probe() == 1;
+    } else if (info['Check'] == 'Ready') {
       pending = null;
       openDesktop(info['Local']);
     }
@@ -199,6 +228,10 @@ class _DevicesState extends State<_Devices> {
 
   void choose(String id) {
     pending = null;
+    if (id != info['Selected']) {
+      fallbackPeer = null;
+      fallback.clear();
+    }
     warning = _bridge!.send(id) == 1 ? null : '设备列表已变化，请重新选择。';
     refresh();
   }
@@ -261,8 +294,20 @@ class _DevicesState extends State<_Devices> {
               ),
             if (selected.isNotEmpty) ...[
               Text(local.isEmpty ? '正在准备连接…' : '私网通道已就绪 · $route'),
-              if (!host && local.isNotEmpty)
-                ElevatedButton(onPressed: () => openDesktop(local), child: const Text('连接桌面')),
+              if (!host) ...[
+                if (info['Check'] == 'Ready') Text('上次私网握手 ${info["Millis"]} ms'),
+                CheckboxListTile(contentPadding: EdgeInsets.zero, title: const Text('私网握手失败时使用原有 RustDesk 中继'),
+                  subtitle: const Text('仅本次面板有效，仍需通过桌面验证'),
+                  value: fallbackPeer == selected, onChanged: pending != null ? null : (v) => setState(() {
+                    fallback.clear();
+                    fallbackPeer = v == true ? selected : null;
+                  })),
+                if (fallbackPeer == selected)
+                  TextField(controller: fallback, enabled: pending == null, keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: '该电脑的 RustDesk 数字 ID')),
+                ElevatedButton(onPressed: pending != null ? null : () => quick(selected),
+                  child: Text(pending != null ? '正在检查连接…' : '连接桌面')),
+              ],
               TextButton(onPressed: () => choose(''), child: const Text('断开并忘记设备')),
             ],
           ],
