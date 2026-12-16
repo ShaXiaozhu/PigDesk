@@ -22,7 +22,22 @@ jobs:
             platform: windows-amd64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      VCPKG_BINARY_SOURCES: clear
     steps:
+      - name: Reserve scratch space on the disposable Linux runner
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          test "${{ runner.environment }}" = github-hosted
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift
+          docker image prune --all --force >/dev/null
+          df -h /
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -83,17 +98,42 @@ jobs:
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
+          df -h /
           bash build-native.sh android-arm64
+          go clean -cache -modcache
+          df -h /
+      - if: runner.os == 'Linux'
+        name: Build Android media dependencies
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
           cd upstream
           rustup target add aarch64-linux-android
           cargo install cargo-ndk --version 3.1.2 --locked
           bash flutter/build_android_deps.sh arm64-v8a
+          test "$(realpath "$VCPKG_ROOT")" = "$(realpath "$GITHUB_WORKSPACE/vcpkg")"
+          rm -rf "$VCPKG_ROOT/buildtrees" "$VCPKG_ROOT/packages" "$VCPKG_ROOT/downloads"
+          df -h /
+      - if: runner.os == 'Linux'
+        name: Compile Android desktop engine and assemble APK
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          cd upstream
           bash flutter/ndk_arm64.sh
           libs=flutter/android/app/src/main/jniLibs/arm64-v8a
           mkdir -p "$libs"
           cp ../out/libpigdesk.so "$libs/"
           cp target/aarch64-linux-android/release/liblibrustdesk.so "$libs/librustdesk.so"
           cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$libs/"
+          rm -rf target/aarch64-linux-android/release/deps target/release/build
+          df -h /
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
           cd flutter
           sed -i 's/signingConfigs.release/signingConfigs.debug/g' android/app/build.gradle
           flutter build apk --release --target-platform android-arm64 --split-per-abi
@@ -110,9 +150,16 @@ jobs:
           go build -mod=mod -trimpath -buildmode=c-shared -o pigdesk.dll ./native
           if ($LASTEXITCODE) {exit 1}
           cd upstream
+          go clean -cache -modcache
           $env:VCPKG_DEFAULT_HOST_TRIPLET='x64-windows-static'
           & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static "--x-install-root=$env:VCPKG_ROOT/installed"
           if ($LASTEXITCODE) {exit 1}
+          if ((Resolve-Path $env:VCPKG_ROOT).Path -eq (Resolve-Path ../vcpkg).Path) {
+            foreach ($folder in @("buildtrees","packages","downloads")) {
+              Remove-Item -LiteralPath (Join-Path $env:VCPKG_ROOT $folder) -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Get-PSDrive -PSProvider FileSystem
           python build.py --portable --hwcodec --flutter --vram --skip-portable-pack
           if ($LASTEXITCODE) {exit 1}
           $dist='flutter/build/windows/x64/runner/Release'
@@ -120,7 +167,7 @@ jobs:
           if (!(Test-Path "$dist/rustdesk.exe")) {throw "Missing desktop executable"}
           mkdir ../bundle
           Compress-Archive "$dist/*" ../bundle/PigDesk-windows-x64.zip
-      - if: inputs.upload
+      - if: github.event_name == 'push' || inputs.upload
         uses: actions/upload-artifact@v4
         with:
           name: PigDesk-${{ matrix.platform }}-preview
