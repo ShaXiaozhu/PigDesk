@@ -9,7 +9,9 @@ WINDOWS = DART + 'desktop/pages/desktop_home_page.dart'
 SERVER = 'src/rendezvous_mediator.rs'
 OUT = DART + 'pigdesk.dart'
 MANIFEST = 'flutter/android/app/src/main/AndroidManifest.xml'
+GRADLE = "flutter/android/app/build.gradle"
 EDITS = {
+    GRADLE: ('applicationId "com.carriez.flutter_hbb"', 'applicationId "io.github.shaxiaozhu.pigdesk"'),
     MANIFEST: ('android:label="RustDesk"', 'android:allowBackup="false" android:label="PigDesk"'),
     MOBILE: ('actions: _pages.elementAt(_selectedIndex).appBarActions,',
              'actions: [const PigDeskButton(), ..._pages.elementAt(_selectedIndex).appBarActions],'),

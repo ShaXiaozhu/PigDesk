@@ -35,3 +35,13 @@ func TestRevokeImmediately(t *testing.T){
  n:=&Node{info:Info{Selected:"known",Local:"127.0.0.1:1"},revoke:cancel}
  if !n.Select("")||n.info.Local!=""||ctx.Err()==nil{t.Fatal("revoke did not close active route")}
 }
+func TestFavoriteIsNotAuthorization(t *testing.T) {
+    dir := t.TempDir()
+    n := &Node{dir:dir, info:Info{Self:"phone", Peers:[]Peer{{ID:"pc"}}}}
+    if !n.Select("pc") { t.Fatal("save failed") }
+    restored := &Node{dir:dir, saved:loadBookmark(dir)}
+    if restored.saved != (bookmark{Owner:"phone", Peer:"pc"}) || restored.info.Selected != "" {
+        t.Fatal("bookmark must not start a listener")
+    }
+    if !restored.Select("") || loadBookmark(dir).Peer != "" { t.Fatal("forget failed") }
+}

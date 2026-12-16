@@ -8,7 +8,56 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:qr_code_scanner/qr_code_scanner.dart';
+
 import 'common.dart' show connect;
+
+// A QR contains a stable node identifier only. Never pass scanned text to
+// connect(), a URL launcher or a network dialer.
+String? matchDevice(String? code, Iterable<dynamic> peers) {
+  if (code == null || !RegExp(r'^pigdesk:v1:[A-Za-z0-9_-]{1,128}$').hasMatch(code)) return null;
+  final id = code.substring('pigdesk:v1:'.length);
+  return peers.any((p) => p['ID'] == id) ? id : null;
+}
+
+class _Scan extends StatefulWidget {
+  const _Scan();
+  @override
+  State<_Scan> createState() => _ScanState();
+}
+
+class _ScanState extends State<_Scan> {
+  final key = GlobalKey(debugLabel: 'pigdesk-camera');
+  QRViewController? controller;
+  StreamSubscription<Barcode>? codes;
+  bool done = false;
+
+  @override
+  void dispose() {
+    codes?.cancel();
+    controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('扫描电脑上的 PigDesk 二维码')),
+    body: QRView(key: key, onQRViewCreated: (c) {
+      controller = c;
+      codes = c.scannedDataStream.listen((scan) {
+        if (!mounted || done || scan.code == null) return;
+        done = true;
+        Navigator.pop(context, scan.code);
+      });
+    }, onPermissionSet: (_, allowed) {
+      if (!allowed && mounted && !done) {
+        done = true;
+        Navigator.pop(context, '');
+      }
+    }),
+  );
+}
 
 class _Bridge {
   final DynamicLibrary lib;
@@ -72,6 +121,36 @@ class _DevicesState extends State<_Devices> {
   Map<String, dynamic> info = {};
   Timer? timer;
   String? warning;
+  bool showQR = false;
+  String? pending;
+  DateTime? deadline;
+
+  Future<void> scan() async {
+    final code = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const _Scan()));
+    if (!mounted || code == null) return;
+    final id = matchDevice(code, info['Peers'] ?? []);
+    if (id == null) {
+      setState(() => warning = code.isEmpty ? '未获得相机权限，请从列表选择电脑。' : '二维码无效，或设备不在当前私网中。');
+      return;
+    }
+    choose(id);
+  }
+
+  void openDesktop(String local) {
+    final home = Navigator.of(context).context;
+    Navigator.of(context).pop();
+    connect(home, local);
+  }
+
+  void quick(String id) {
+    choose(id);
+    if (info['Selected'] != id) return;
+    pending = id;
+    deadline = DateTime.now().add(const Duration(seconds: 12));
+    refresh();
+  }
+
 
   @override
   void initState() {
@@ -87,7 +166,16 @@ class _DevicesState extends State<_Devices> {
   }
 
   void refresh() {
-    if (mounted) setState(() => info = _bridge?.read() ?? {});
+    if (!mounted) return;
+    setState(() => info = _bridge?.read() ?? {});
+    if (pending == null) return;
+    if (info['Selected'] != pending || DateTime.now().isAfter(deadline!)) {
+      pending = null;
+      warning = '私网未就绪，请检查电脑授权或返回首页使用原有 ID。';
+    } else if ((info['Local'] ?? '').isNotEmpty && ModalRoute.of(context)?.isCurrent == true) {
+      pending = null;
+      openDesktop(info['Local']);
+    }
   }
 
   Future<void> start() async {
@@ -110,6 +198,7 @@ class _DevicesState extends State<_Devices> {
   }
 
   void choose(String id) {
+    pending = null;
     warning = _bridge!.send(id) == 1 ? null : '设备列表已变化，请重新选择。';
     refresh();
   }
@@ -141,6 +230,26 @@ class _DevicesState extends State<_Devices> {
                 }
               }, child: const Text('在浏览器中授权此设备')),
             if (host) const Text('请在本定制版安全设置中启用直接 IP 访问，端口 21118。仅允许下方选中的设备，仍需通过桌面验证。'),
+            if (host && (info['Self'] ?? '').isNotEmpty) ...[
+              TextButton.icon(icon: const Icon(Icons.qr_code), label: Text(showQR ? '收起二维码' : '显示配对二维码'),
+                onPressed: () => setState(() => showQR = !showQR)),
+              if (showQR) Center(child: QrImageView(data: 'pigdesk:v1:${info["Self"]}', size: 192, backgroundColor: Colors.white)),
+            ],
+            if (!host && info['State'] == 'Running')
+              TextButton.icon(icon: const Icon(Icons.qr_code_scanner), label: const Text('扫码选择电脑'), onPressed: scan),
+            if (info['Saved'] != null && (info['Saved'] as String).isNotEmpty)
+              for (final p in info['Peers'] ?? [])
+                if (p['ID'] == info['Saved'])
+                  Card(child: ListTile(
+                    leading: const Icon(Icons.star),
+                    title: Text(p['Name']),
+                    subtitle: Text(p['ID']),
+                    trailing: TextButton(
+                      onPressed: pending != null ? null : () => host ? choose(p['ID']) : quick(p['ID']),
+                      child: Text(host ? '允许此手机' : pending == null ? '一键连接' : '准备中…')),
+                  )),
+            if (selected.isEmpty && (info['Saved'] ?? '').isNotEmpty)
+              TextButton(onPressed: () => choose(''), child: const Text('忘记设备并断开')),
             const Divider(),
             for (final p in info['Peers'] ?? [])
               ListTile(
@@ -153,12 +262,8 @@ class _DevicesState extends State<_Devices> {
             if (selected.isNotEmpty) ...[
               Text(local.isEmpty ? '正在准备连接…' : '私网通道已就绪 · $route'),
               if (!host && local.isNotEmpty)
-                ElevatedButton(onPressed: () {
-                  final home = Navigator.of(context).context;
-                  Navigator.of(context).pop();
-                  connect(home, local);
-                }, child: const Text('连接桌面')),
-              TextButton(onPressed: () => choose(''), child: const Text('断开并取消选择')),
+                ElevatedButton(onPressed: () => openDesktop(local), child: const Text('连接桌面')),
+              TextButton(onPressed: () => choose(''), child: const Text('断开并忘记设备')),
             ],
           ],
           if (warning != null) Text(warning!,style: TextStyle(color: Theme.of(context).colorScheme.error)),

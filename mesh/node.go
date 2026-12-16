@@ -16,8 +16,10 @@ import (
 )
 
 type Peer struct{ ID,Name,IP string; Online bool }
-type Info struct{ State,AuthURL,Self,Selected,Local,Route string; Peers []Peer }
+type Info struct{ State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
+ dir string
+ saved bookmark
  mu sync.Mutex
  server *tsnet.Server
  info Info
@@ -35,7 +37,7 @@ func New(dir string,host bool)(*Node,error){
  quiet:=func(string,...any){}
  s:=&tsnet.Server{Dir:dir,Hostname:name,UserLogf:quiet,Logf:quiet}
  ctx,stop:=context.WithCancel(context.Background())
- n:=&Node{ctx:ctx,stop:stop,server:s,done:make(chan struct{}),info:Info{State:"Starting"}}
+ n:=&Node{dir:dir,saved:loadBookmark(dir),ctx:ctx,stop:stop,server:s,done:make(chan struct{}),info:Info{State:"Starting"}}
  go n.run(host)
  return n,nil
 }
@@ -52,11 +54,13 @@ func (n *Node) Select(id string)bool{
   for _,p:=range n.info.Peers{if p.ID==id{ok=true;break}}
   if !ok{return false}
  }
- if n.info.Selected==id{return true}
+ if id!="" && n.info.Selected==id{return true}
+ if id!="" && n.remember(id)!=nil{return false}
  if n.revoke!=nil{n.revoke();n.revoke=nil}
  n.info.Selected=id
  n.info.Local=""
  n.info.Route=""
+ if id=="" {return n.remember("")==nil}
  return true
 }
 func (n *Node) fail(msg string){
@@ -103,7 +107,12 @@ func (n *Node) run(host bool){
    id:=n.info.Selected
    n.info.AuthURL=st.AuthURL
    n.info.State=st.BackendState
-   if st.Self!=nil{n.info.Self=string(st.Self.ID)}
+   self:=""
+   if st.Self!=nil{self=string(st.Self.ID)}
+   if self!=n.info.Self {id="";n.info.Selected="";n.info.Local=""}
+   n.info.Self=self
+   n.info.Saved=""
+   if self!="" && self==n.saved.Owner{n.info.Saved=n.saved.Peer}
    list,addr,route:=peers(st,id)
    n.info.Peers=list
    n.info.Route=route

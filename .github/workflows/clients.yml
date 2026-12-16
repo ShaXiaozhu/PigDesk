@@ -1,0 +1,129 @@
+name: PigDesk clients
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Save private test bundles for one day
+        type: boolean
+        default: true
+  push:
+    paths: ['.github/workflows/clients.yml', 'packaging/**']
+permissions:
+  contents: read
+jobs:
+  clients:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: android-arm64
+          - os: windows-2022
+            platform: windows-amd64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: rustdesk/rustdesk
+          ref: 7d06de00fb29fcc2cfc93a722a1fe506923b1f74
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+      - name: Prepare integration and resolve Flutter dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python overlay/apply.py upstream
+          cd upstream/flutter
+          git -C "$FLUTTER_ROOT" apply --ignore-space-change "$(pwd)/../.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          flutter pub get
+          dart analyze lib/pigdesk.dart
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check pinned Rust dependencies
+        working-directory: upstream
+        run: cargo metadata --locked --format-version 1 > metadata.json
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm-dev libclang-dev nasm ninja-build libgtk-3-dev libasound2-dev libpulse-dev libxdo-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - name: Generate Flutter bindings
+        shell: bash
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          cargo install cargo-expand --version 1.0.95 --locked
+          cargo install flutter_rust_bridge_codegen --version 1.80.1 --features uuid --locked
+          flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
+      - uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: ${{ github.workspace }}/vcpkg
+          vcpkgGitCommitId: 120deac3062162151622ca4860575a33844ba10b
+          doNotCache: true
+      - if: runner.os == 'Linux'
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+      - if: runner.os == 'Linux'
+        name: Assemble Android preview
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          bash build-native.sh android-arm64
+          cd upstream
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version 3.1.2 --locked
+          bash flutter/build_android_deps.sh arm64-v8a
+          bash flutter/ndk_arm64.sh
+          libs=flutter/android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$libs"
+          cp ../out/libpigdesk.so "$libs/"
+          cp target/aarch64-linux-android/release/liblibrustdesk.so "$libs/librustdesk.so"
+          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$libs/"
+          cd flutter
+          sed -i 's/signingConfigs.release/signingConfigs.debug/g' android/app/build.gradle
+          flutter build apk --release --target-platform android-arm64 --split-per-abi
+          mkdir -p ../../bundle
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ../../bundle/PigDesk-test.apk
+          unzip -t ../../bundle/PigDesk-test.apk >/dev/null
+          unzip -Z1 ../../bundle/PigDesk-test.apk | grep 'lib/arm64-v8a/libpigdesk.so'
+      - if: runner.os == 'Windows'
+        name: Assemble Windows portable directory
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED='1'
+          $env:CC='gcc'
+          go build -mod=mod -trimpath -buildmode=c-shared -o pigdesk.dll ./native
+          if ($LASTEXITCODE) {exit 1}
+          cd upstream
+          $env:VCPKG_DEFAULT_HOST_TRIPLET='x64-windows-static'
+          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static "--x-install-root=$env:VCPKG_ROOT/installed"
+          if ($LASTEXITCODE) {exit 1}
+          python build.py --portable --hwcodec --flutter --vram --skip-portable-pack
+          if ($LASTEXITCODE) {exit 1}
+          $dist='flutter/build/windows/x64/runner/Release'
+          Copy-Item ../pigdesk.dll $dist
+          if (!(Test-Path "$dist/rustdesk.exe")) {throw "Missing desktop executable"}
+          mkdir ../bundle
+          Compress-Archive "$dist/*" ../bundle/PigDesk-windows-x64.zip
+      - if: inputs.upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: PigDesk-${{ matrix.platform }}-preview
+          path: bundle/
+          retention-days: 1
+          if-no-files-found: error
