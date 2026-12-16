@@ -15,3 +15,4 @@ mkdir -p out
 go build -mod=mod -trimpath -buildmode=c-shared -o "out/$lib" ./native
 file "out/$lib"
 cp go.mod go.sum out/
+sha256sum "out/$lib" >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"

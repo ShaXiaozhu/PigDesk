@@ -24,6 +24,7 @@ type Node struct{
  ctx context.Context
  stop context.CancelFunc
  done chan struct{}
+ revoke context.CancelFunc
 }
 
 func New(dir string,host bool)(*Node,error){
@@ -51,6 +52,8 @@ func (n *Node) Select(id string)bool{
   for _,p:=range n.info.Peers{if p.ID==id{ok=true;break}}
   if !ok{return false}
  }
+ if n.info.Selected==id{return true}
+ if n.revoke!=nil{n.revoke();n.revoke=nil}
  n.info.Selected=id
  n.info.Local=""
  n.info.Route=""
@@ -70,7 +73,7 @@ func peers(st *ipnstate.Status,selected string)([]Peer,string,string){
    list=append(list,Peer{string(p.ID),p.HostName,ip.String(),p.Online})
    if string(p.ID)==selected{
     addr=dest
-    switch {case p.CurAddr!="":route="Direct";case p.Active && p.Relay!="":route="Relay";default:route="Unknown"}
+    switch {case p.CurAddr!="":route="Direct";case p.Active && (p.Relay!=""||p.PeerRelay!=""):route="Relay";default:route="Unknown"}
    }
    break
   }
@@ -136,12 +139,12 @@ func (n *Node) run(host bool){
       end=func(){stop();<-ch}
       go func(){defer close(ch);_ = serve(life,l,dial)}()
       n.mu.Lock()
-      if n.info.Selected==id{n.info.Local=l.Addr().String()}
+      if n.info.Selected==id{n.info.Local=l.Addr().String();n.revoke=stop}else{stop()}
       n.mu.Unlock()
      }
     }
    }
   }
-  select{case <-n.ctx.Done():return;case <-tick.C:case <-closed:shutdown();closed=nil;n.fail("Listener stopped")}
+  select{case <-n.ctx.Done():return;case <-tick.C:case <-closed:shutdown();n.mu.Lock();n.info.Local="";n.mu.Unlock()}
  }
 }

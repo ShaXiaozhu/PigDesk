@@ -1,0 +1,36 @@
+"""Verify overlay against the tagged upstream sources, without running upstream code."""
+import hashlib
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+from apply import apply, MOBILE, WINDOWS, SERVER, OUT, MANIFEST
+
+REV = '7d06de00fb29fcc2cfc93a722a1fe506923b1f74'
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    for name in [MOBILE, WINDOWS, SERVER, MANIFEST]:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if len(sys.argv) > 1:
+            data = (Path(sys.argv[1]) / name).read_bytes()
+        else:
+            url = f'https://raw.githubusercontent.com/rustdesk/rustdesk/{REV}/{name}'
+            with urllib.request.urlopen(url, timeout=30) as response:
+                data = response.read()
+        path.write_bytes(data)
+    apply(root)
+    assert 'android:allowBackup="false"' in (root / MANIFEST).read_text()
+    for name in (MOBILE, WINDOWS):
+        assert (root / name).read_text().count('const PigDeskButton()') == 1
+    rust = (root / SERVER).read_text().split('async fn direct_server(')[1].split('enum Sink')[0]
+    assert 'Ipv4Addr::LOCALHOST' in rust and 'listen_any' not in rust
+    digest = hashlib.sha256((root / OUT).read_bytes()).digest()
+    try:
+        apply(root)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('duplicate patch accepted')
+    assert digest == hashlib.sha256((root / OUT).read_bytes()).digest()
+    print('RustDesk overlay OK', REV)

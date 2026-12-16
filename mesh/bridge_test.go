@@ -29,3 +29,9 @@ func TestSelection(t *testing.T){
  n:=&Node{info:Info{Peers:[]Peer{{ID:"known"}}}}
  if n.Select("unknown")||!n.Select("known")||!n.Select("")||n.info.Selected!=""{t.Fatal("bad selection")}
 }
+func TestRevokeImmediately(t *testing.T){
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ n:=&Node{info:Info{Selected:"known",Local:"127.0.0.1:1"},revoke:cancel}
+ if !n.Select("")||n.info.Local!=""||ctx.Err()==nil{t.Fatal("revoke did not close active route")}
+}
