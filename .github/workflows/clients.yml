@@ -2,6 +2,11 @@ name: PigDesk clients
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: Client platform
+        type: choice
+        options: [both, windows, android]
+        default: both
       upload:
         description: Save private test bundles for one day
         type: boolean
@@ -15,11 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-22.04
-            platform: android-arm64
-          - os: windows-2022
-            platform: windows-amd64
+        os: ${{ fromJSON((inputs.target == 'windows' || startsWith(github.event.head_commit.message, '[windows]')) && '["windows-2022"]' || (inputs.target == 'android' || startsWith(github.event.head_commit.message, '[android]')) && '["ubuntu-22.04"]' || '["ubuntu-22.04","windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     env:
@@ -142,15 +143,19 @@ jobs:
           unzip -t ../../bundle/PigDesk-test.apk >/dev/null
           unzip -Z1 ../../bundle/PigDesk-test.apk | grep 'lib/arm64-v8a/libpigdesk.so'
       - if: runner.os == 'Windows'
-        name: Assemble Windows portable directory
+        name: Build Windows network DLL with MinGW
         shell: pwsh
         run: |
           $env:CGO_ENABLED='1'
           $env:CC='gcc'
           go build -mod=mod -trimpath -buildmode=c-shared -o pigdesk.dll ./native
           if ($LASTEXITCODE) {exit 1}
-          cd upstream
           go clean -cache -modcache
+      - if: runner.os == 'Windows'
+        name: Build Windows media dependencies with MSVC
+        shell: pwsh
+        run: |
+          cd upstream
           $env:VCPKG_DEFAULT_HOST_TRIPLET='x64-windows-static'
           & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static "--x-install-root=$env:VCPKG_ROOT/installed"
           if ($LASTEXITCODE) {exit 1}
@@ -160,6 +165,13 @@ jobs:
             }
           }
           Get-PSDrive -PSProvider FileSystem
+      - if: runner.os == 'Windows'
+        name: Build desktop engine with Windows SDK and assemble portable bundle
+        shell: pwsh
+        run: |
+          cd upstream
+          if ($env:CC -eq 'gcc') {throw "Unexpected MinGW override in MSVC step"}
+          $env:LIBCLANG_PATH='C:\Program Files\LLVM\bin'
           python build.py --portable --hwcodec --flutter --vram --skip-portable-pack
           if ($LASTEXITCODE) {exit 1}
           $dist='flutter/build/windows/x64/runner/Release'
@@ -170,7 +182,7 @@ jobs:
       - if: github.event_name == 'push' || inputs.upload
         uses: actions/upload-artifact@v4
         with:
-          name: PigDesk-${{ matrix.platform }}-preview
+          name: PigDesk-${{ matrix.os }}-preview
           path: bundle/
           retention-days: 1
           if-no-files-found: error
