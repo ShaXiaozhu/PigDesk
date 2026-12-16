@@ -2,7 +2,7 @@
 
 Android 控制 Windows 的远程桌面原型。在 RustDesk 的 Flutter 客户端内加载 Go 动态库，通过 tsnet 把远程桌面连接放进用户自己的 Tailscale 网络。无需单独启动 Tailscale 应用，也不接管系统默认路由。
 
-**开发预览 · 尚无可安装版。** 提供网络库、RustDesk 源码补丁、扫码界面和完整客户端构建流程。已构建 Android ARM64 测试 APK，尚未完成跨网真机测试。暂不适合无人值守或生产部署。
+**开发预览 · 仅供测试。** 提供网络库、RustDesk 源码补丁、扫码界面和完整客户端构建流程。尚未完成跨网真机测试。暂不适合无人值守或生产部署。
 
 ## 工作方式
 
@@ -21,7 +21,7 @@ Android 控制 Windows 的远程桌面原型。在 RustDesk 的 Flutter 客户�
 
 ## 客户端构建
 
-[客户端流水线](https://github.com/ShaXiaozhu/PigDesk/actions/workflows/clients.yml) 使用独立工作目录检出指定上游代码、应用补丁、生成 Flutter/Rust 绑定并构建 Android arm64 和 Windows x64。手动触发时可选择保存测试包一天，取决于 GitHub 账户的存储额度。客户端流水线自动触发时也会尝试保存测试包一天，不公开发布。若仅上传失败，任务会显示失败，构建机退出后需重新生成文件。手动运行可以只构建一个平台。Windows 目标是便携 ZIP，需完整解压，不能只取 EXE。APK 用临时调试密钥，不能作为正式更新包。Android 使用独立应用 ID `io.github.shaxiaozhu.pigdesk`，Windows 尚未隔离所有 RustDesk 配置和服务，建议在独立测试环境验证。
+[客户端流水线](https://github.com/ShaXiaozhu/PigDesk/actions/workflows/clients.yml) 使用独立工作目录检出指定上游代码、应用补丁、生成 Flutter/Rust 绑定并构建 Android arm64 和 Windows x64。主分支的自动构建将测试包保存至[私有 Release 草稿](https://github.com/ShaXiaozhu/PigDesk/releases)，不公开发布。手动运行可选择平台及是否保存。草稿创建早于编译完成，请检查对应任务的上传步骤是否成功。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件名` 核对上传日志中的 hash。Windows 目标是便携 ZIP，需完整解压，不能只取 EXE。APK 用临时调试密钥，不能作为正式更新包。Android 使用独立应用 ID `io.github.shaxiaozhu.pigdesk`，Windows 尚未隔离所有 RustDesk 配置和服务，建议在独立测试环境验证。
 
 ## 构建和验证
 
