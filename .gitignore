@@ -1,0 +1,14 @@
+/out/
+*.exe
+*.dll
+*.aar
+*.apk
+*.jks
+*.keystore
+*.pem
+*.key
+.env
+**/local.properties
+**/.gradle/
+**/build/
+**/tsnet-state/
