@@ -8,7 +8,7 @@ on:
         options: [both, windows, android]
         default: both
       upload:
-        description: Save private test bundles for one day
+        description: Save test bundles to a private release draft
         type: boolean
         default: true
   push:
@@ -16,7 +16,32 @@ on:
 permissions:
   contents: read
 jobs:
+  prepare:
+    if: github.repository == 'ShaXiaozhu/PigDesk' && github.event.repository.private && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      id: ${{ steps.draft.outputs.result }}
+    steps:
+      - id: draft
+        if: github.event_name == 'push' || inputs.upload
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const {data} = await github.rest.repos.createRelease({
+              ...context.repo, target_commitish: context.sha,
+              tag_name: 'preview-' + context.runId + '-' + process.env.GITHUB_RUN_ATTEMPT,
+              name: 'PigDesk · Android / Windows test #' + context.runNumber,
+              draft: true, prerelease: true,
+              body: '测试版，尚未完成跨网真机验证。Android 使用临时签名。Windows 请完整解压后在独立环境测试。源代码 ' + context.sha
+            })
+            core.info(data.html_url)
+            return data.id
   clients:
+    needs: prepare
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -178,10 +203,24 @@ jobs:
           if ($LASTEXITCODE) {exit 1}
           python ../package_windows.py .
           if ($LASTEXITCODE) {exit 1}
-      - if: github.event_name == 'push' || inputs.upload
-        uses: actions/upload-artifact@v4
+      - name: Upload verified bundle to the private draft
+        if: needs.prepare.outputs.id != ''
+        uses: actions/github-script@v8
+        env:
+          DRAFT_ID: ${{ needs.prepare.outputs.id }}
         with:
-          name: PigDesk-${{ matrix.os }}-preview
-          path: bundle/
-          retention-days: 1
-          if-no-files-found: error
+          script: |
+            const fs = require('node:fs')
+            const crypto = require('node:crypto')
+            const release_id = Number(process.env.DRAFT_ID)
+            const opts = {...context.repo, release_id}
+            const {data: release} = await github.rest.repos.getRelease(opts)
+            if (!release.draft || release.target_commitish !== context.sha ||
+                !(await github.rest.repos.get(context.repo)).data.private) throw Error('Unexpected draft or visibility')
+            const name = process.platform === 'win32' ? 'PigDesk-windows-x64.zip' : 'PigDesk-test.apk'
+            const data = fs.readFileSync('bundle/' + name)
+            const hash = crypto.createHash('sha256').update(data).digest('hex')
+            const {data: asset} = await github.rest.repos.uploadReleaseAsset({...opts, name, data})
+            if (!data.length || asset.size !== data.length || asset.state !== 'uploaded' ||
+                (asset.digest && asset.digest !== 'sha256:' + hash)) throw Error('Asset verification failed')
+            core.info(JSON.stringify({name, size: asset.size, hash, url: release.html_url}))
