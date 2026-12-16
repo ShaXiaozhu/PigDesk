@@ -2,7 +2,7 @@
 
 Android 控制 Windows 的远程桌面原型。在 RustDesk 的 Flutter 客户端内加载 Go 动态库，通过 tsnet 把远程桌面连接放进用户自己的 Tailscale 网络。无需单独启动 Tailscale 应用，也不接管系统默认路由。
 
-**开发预览 · 尚无可安装版。** 提供网络库、RustDesk 源码补丁、扫码界面和完整客户端构建流程。原生库可编译不等于完整客户端已通过真机测试。暂不适合无人值守或生产部署。
+**开发预览 · 尚无可安装版。** 提供网络库、RustDesk 源码补丁、扫码界面和完整客户端构建流程。已构建 Android ARM64 测试 APK，尚未完成跨网真机测试。暂不适合无人值守或生产部署。
 
 ## 工作方式
 
@@ -21,7 +21,7 @@ Android 控制 Windows 的远程桌面原型。在 RustDesk 的 Flutter 客户�
 
 ## 客户端构建
 
-[客户端流水线](https://github.com/ShaXiaozhu/PigDesk/actions/workflows/clients.yml) 使用独立工作目录检出指定上游代码、应用补丁、生成 Flutter/Rust 绑定并构建 Android arm64 和 Windows x64。手动触发时可选择保存测试包一天，取决于 GitHub 账户的存储额度。自动触发的检查不会发布或保存安装包。Windows 目标是便携 ZIP，需完整解压，不能只取 EXE。APK 用临时调试密钥，不能作为正式更新包。Android 使用独立应用 ID `io.github.shaxiaozhu.pigdesk`，Windows 尚未隔离所有 RustDesk 配置和服务，建议在独立测试环境验证。
+[客户端流水线](https://github.com/ShaXiaozhu/PigDesk/actions/workflows/clients.yml) 使用独立工作目录检出指定上游代码、应用补丁、生成 Flutter/Rust 绑定并构建 Android arm64 和 Windows x64。手动触发时可选择保存测试包一天，取决于 GitHub 账户的存储额度。客户端流水线自动触发时也会尝试保存测试包一天，不公开发布。若仅上传失败，任务会显示失败，构建机退出后需重新生成文件。手动运行可以只构建一个平台。Windows 目标是便携 ZIP，需完整解压，不能只取 EXE。APK 用临时调试密钥，不能作为正式更新包。Android 使用独立应用 ID `io.github.shaxiaozhu.pigdesk`，Windows 尚未隔离所有 RustDesk 配置和服务，建议在独立测试环境验证。
 
 ## 构建和验证
 
@@ -52,7 +52,7 @@ python3 overlay/apply.py ../rustdesk-pigdesk
 install -Dm755 out/libpigdesk.so ../rustdesk-pigdesk/flutter/android/app/src/main/jniLibs/arm64-v8a/libpigdesk.so
 ```
 
-沿用上游 [构建说明](https://github.com/rustdesk/rustdesk/blob/1.4.4/README.md) 编译修改后的源码。Android 仅以 arm64-v8a 为目标。Windows x64 构建完成后将 out/pigdesk.dll 放在主程序旁。请使用隔离测试设备，当前补丁没有完成正式签名和升级迁移。不要覆盖现有客户端。
+沿用上游 [构建说明](https://github.com/rustdesk/rustdesk/blob/1.4.4/README.md) 编译修改后的源码。Android 仅以 arm64-v8a 为目标。Windows x64 通过 package_windows.py 读取 Cargo 报告的实际 DLL 位置并校验 ZIP，手动组装时将 out/pigdesk.dll 放在主程序旁。请使用隔离测试设备，当前补丁没有完成正式签名和升级迁移。不要覆盖现有客户端。
 
 ## 验收清单
 
