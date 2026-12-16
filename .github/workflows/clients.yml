@@ -73,7 +73,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm-dev libclang-dev nasm ninja-build libgtk-3-dev libasound2-dev libpulse-dev libxdo-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+          sudo apt-get install -y gcc-multilib g++-multilib libc6-dev clang llvm-dev libclang-dev nasm ninja-build libgtk-3-dev libasound2-dev libpulse-dev libxdo-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - name: Generate Flutter bindings
         shell: bash
         working-directory: upstream
@@ -113,7 +113,7 @@ jobs:
           cd upstream
           rustup target add aarch64-linux-android
           cargo install cargo-ndk --version 3.1.2 --locked
-          bash flutter/build_android_deps.sh arm64-v8a
+          bash flutter/build_android_deps.sh arm64-v8a > "$RUNNER_TEMP/media.log" 2>&1 || { tail -80 "$RUNNER_TEMP/media.log"; exit 1; }
           test "$(realpath "$VCPKG_ROOT")" = "$(realpath "$GITHUB_WORKSPACE/vcpkg")"
           rm -rf "$VCPKG_ROOT/buildtrees" "$VCPKG_ROOT/packages" "$VCPKG_ROOT/downloads"
           df -h /
@@ -125,6 +125,8 @@ jobs:
         run: |
           set -euo pipefail
           cd upstream
+          # Bindgen must use the same libc headers as the arm64 compiler.
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot --target=aarch64-linux-android21"
           bash flutter/ndk_arm64.sh
           libs=flutter/android/app/src/main/jniLibs/arm64-v8a
           mkdir -p "$libs"
