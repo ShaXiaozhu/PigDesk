@@ -1,0 +1,44 @@
+version: 2.1
+jobs:
+  android:
+    machine:
+      image: android:current
+    resource_class: large
+    environment:
+      PIG_PIPELINE: "<< pipeline.number >>"
+    steps:
+      - checkout
+      - run:
+          name: Compile PigDesk Android arm64 and verify APK
+          command: bash .circleci/android.sh
+          no_output_timeout: 30m
+      - store_artifacts:
+          path: bundle
+          destination: android
+  windows:
+    machine:
+      image: windows-server-2022-gui:current
+      shell: powershell.exe -ExecutionPolicy Bypass
+    resource_class: windows.medium
+    environment:
+      PIG_PIPELINE: "<< pipeline.number >>"
+    steps:
+      - checkout
+      - run:
+          name: Compile PigDesk Windows x64 and verify portable ZIP
+          command: .\.circleci\windows.ps1
+          no_output_timeout: 30m
+      - store_artifacts:
+          path: bundle
+          destination: windows
+workflows:
+  private-clients:
+    jobs:
+      - android:
+          filters:
+            branches:
+              only: main
+      - windows:
+          filters:
+            branches:
+              only: main

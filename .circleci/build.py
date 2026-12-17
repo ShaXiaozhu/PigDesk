@@ -1,0 +1,99 @@
+"""Private CI builds. No publishing credentials or API keys needed."""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+UP = ROOT / 'upstream'
+APP = UP / 'flutter'
+WIN = os.name == 'nt'
+TOOLS = Path('C:/pigtools') if WIN else ROOT / 'tools'
+VCPKG = TOOLS / 'vcpkg'
+SDK = TOOLS / 'flutter'
+REV = '7d06de00fb29fcc2cfc93a722a1fe506923b1f74'
+VREV = '120deac3062162151622ca4860575a33844ba10b'
+OUT = ROOT / 'bundle'
+
+def run(*args, cwd=ROOT, **extra):
+    print('>', *args, flush=True)
+    subprocess.run([shutil.which(str(args[0])) or str(args[0]), *map(str,args[1:])],
+                   check=True, cwd=cwd, env={**os.environ, **extra})
+
+def checkout(path, repo, rev):
+    run('git','init',path)
+    run('git','fetch','--depth=1','https://github.com/'+repo+'.git',rev,cwd=path)
+    run('git','checkout','--detach','FETCH_HEAD',cwd=path)
+
+def prepare():
+    TOOLS.mkdir(exist_ok=True)
+    checkout(UP,'rustdesk/rustdesk',REV)
+    run('git','submodule','update','--init','--recursive',cwd=UP)
+    checkout(VCPKG,'microsoft/vcpkg',VREV)
+    run(VCPKG/('bootstrap-vcpkg.bat' if WIN else 'bootstrap-vcpkg.sh'),'-disableMetrics',cwd=VCPKG)
+    run('git','clone','--depth=1','--branch','3.24.5','https://github.com/flutter/flutter.git',SDK)
+    run('git','apply','--ignore-space-change',UP/'.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff',cwd=SDK)
+    run(sys.executable,'overlay/apply.py',UP)
+    run('flutter','config','--no-analytics',cwd=APP)
+    run('flutter','pub','get',cwd=APP)
+    for f in ['lib/pigdesk.dart','lib/pig_update.dart']:
+        run('dart','analyze',f,cwd=APP)
+    run('cargo','install','cargo-expand','--version','1.0.95','--locked',cwd=UP)
+    run('cargo','install','flutter_rust_bridge_codegen','--version','1.80.1','--features','uuid','--locked',cwd=UP)
+    run('flutter_rust_bridge_codegen','--rust-input','./src/flutter_ffi.rs','--dart-output','./flutter/lib/generated_bridge.dart','--c-output','./flutter/macos/Runner/bridge_generated.h',cwd=UP)
+
+def windows():
+    run('go','test','-mod=mod','./native',CGO_ENABLED='1',CC='gcc')
+    run('go','build','-mod=mod','-trimpath','-buildmode=c-shared','-o','pigdesk.dll','./native',CGO_ENABLED='1',CC='gcc')
+    run(VCPKG/'vcpkg.exe','install','--triplet','x64-windows-static','--x-install-root='+str(VCPKG/'installed'),cwd=UP)
+    run(sys.executable,'-m','unittest','test_package_windows')
+    run(sys.executable,'package_windows.py',UP)
+    return OUT/'PigDesk-windows-x64.zip'
+
+def android():
+    ndk = Path(os.environ['ANDROID_NDK_HOME'])
+    tool = ndk/'toolchains/llvm/prebuilt/linux-x86_64'
+    run('bash','build-native.sh','android-arm64')
+    run('go','test','-mod=mod','./mesh')
+    run('bash','overlay/test-flutter.sh')
+    run('rustup','target','add','aarch64-linux-android')
+    run('cargo','install','cargo-ndk','--version','3.1.2','--locked',cwd=UP)
+    run('bash','flutter/build_android_deps.sh','arm64-v8a',cwd=UP)
+    run('bash','flutter/ndk_arm64.sh',cwd=UP,
+        BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=f'--sysroot={tool}/sysroot --target=aarch64-linux-android21')
+    libs = APP/'android/app/src/main/jniLibs/arm64-v8a'
+    libs.mkdir(parents=True,exist_ok=True)
+    for src in (ROOT/'out/libpigdesk.so',UP/'target/aarch64-linux-android/release/liblibrustdesk.so',tool/'sysroot/usr/lib/aarch64-linux-android/libc++_shared.so'):
+        shutil.copy2(src,libs)
+    gradle=APP/'android/app/build.gradle'
+    src=gradle.read_text().replace('signingConfigs.release','signingConfigs.debug').replace('applicationId "io.github.shaxiaozhu.pigdesk"','applicationId "io.github.shaxiaozhu.pigdesk.directory"')
+    if 'applicationId "io.github.shaxiaozhu.pigdesk.directory"' not in src:
+        raise ValueError('Wrong application ID')
+    gradle.write_text(src)
+    run('flutter','build','apk','--release','--target-platform','android-arm64','--split-per-abi',cwd=APP)
+    apk=OUT/'PigDesk-Directory.apk'
+    shutil.copy2(APP/'build/app/outputs/flutter-apk/app-arm64-v8a-release.apk',apk)
+    with zipfile.ZipFile(apk) as z:
+        for lib in ['libpigdesk.so','liblibrustdesk.so','libapp.so','libflutter.so']:
+            if not z.getinfo('lib/arm64-v8a/'+lib).file_size:
+                raise ValueError(lib)
+        if z.testzip(): raise ValueError('APK CRC')
+    run(Path(os.environ['ANDROID_HOME'])/'build-tools/34.0.0/apksigner','verify',apk)
+    return apk
+
+if __name__=='__main__':
+    number=13+int(os.environ['PIG_PIPELINE'])
+    os.environ.update(GITHUB_RUN_NUMBER=str(number),GITHUB_RUN_ATTEMPT='1',
+        VCPKG_ROOT=str(VCPKG),VCPKG_BINARY_SOURCES='clear',FLUTTER_ROOT=str(SDK),
+        PATH=str(SDK/'bin')+os.pathsep+os.environ['PATH'],CARGO_PROFILE_RELEASE_DEBUG='0',
+        CARGO_INCREMENTAL='0',CARGO_PROFILE_RELEASE_LTO='false',CARGO_PROFILE_RELEASE_CODEGEN_UNITS='16')
+    OUT.mkdir(exist_ok=True)
+    prepare()
+    file=windows() if WIN else android()
+    digest=hashlib.sha256(file.read_bytes()).hexdigest()
+    summary=f'{digest}  {file.name}\n'
+    print('PigDesk',f'0.1.{number}+1',os.environ['CIRCLE_SHA1'],file.stat().st_size,summary)
+    (OUT/(file.name+'.sha256')).write_text(summary)
