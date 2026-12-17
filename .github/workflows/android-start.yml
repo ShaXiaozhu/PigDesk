@@ -83,7 +83,7 @@ jobs:
           adb install --no-incremental test.apk
           adb logcat -c
           adb shell am start -n io.pigdesk.check/.Main
-          sleep 6
+          sleep 7
           for i in $(seq 1 75); do
             logs=$(adb logcat -d -s PigCheck:I)
             if grep -q AUTH_READY <<<"$logs"; then echo AUTH_READY; exit 0; fi

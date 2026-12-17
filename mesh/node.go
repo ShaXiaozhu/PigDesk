@@ -9,6 +9,7 @@ import (
  "path/filepath"
  "sort"
  "regexp"
+ "runtime"
  "strings"
  "sync"
  "time"
@@ -36,6 +37,11 @@ type Node struct{
 func New(dir string,host bool)(*Node,error){
  if !filepath.IsAbs(dir){return nil,errors.New("private state path required")}
  if err:=os.MkdirAll(dir,0700);err!=nil{return nil,err}
+ // tsnet.Dir does not cover logpolicy.LogsDir. Android apps have no
+ // writable global home and logpolicy panics without a safe directory.
+ if runtime.GOOS=="android" {
+  if err:=os.Setenv("TS_LOGS_DIR",dir);err!=nil{return nil,err}
+ }
  name:="pigdesk-phone"
  if host{name="pigdesk-windows"}
  quiet:=func(string,...any){}
