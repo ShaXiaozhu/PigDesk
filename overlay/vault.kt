@@ -12,7 +12,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-// One explicitly selected pairing. No export or plaintext password on disk.
+// Per-pair secrets with one optional startup target. No export or plaintext password on disk.
 internal fun installPigVault(ctx: Context, messenger: BinaryMessenger) {
     val prefs = ctx.getSharedPreferences("pigdesk-connection", Context.MODE_PRIVATE)
     val alias = "pigdesk.pair.v1"
@@ -20,9 +20,18 @@ internal fun installPigVault(ctx: Context, messenger: BinaryMessenger) {
         try {
             val pair = call.argument<String>("pair") ?: ""
             val isCurrent = pair.isNotEmpty() && pair == prefs.getString("pair", "")
+            val dataKey = "cipher." + pair
+            val ivKey = "iv." + pair
             when (call.method) {
                 "resume" -> result.success(if (prefs.getBoolean("auto", false)) prefs.getString("pair", "") else "")
                 "forget" -> {
+                    if (pair.isNotEmpty()) {
+                        val editor = prefs.edit().remove(dataKey).remove(ivKey)
+                        if (isCurrent) editor.remove("pair").remove("auto")
+                        check(editor.commit())
+                        result.success(true)
+                        return@setMethodCallHandler
+                    }
                     check(prefs.edit().clear().commit())
                     KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
                     result.success(true)
@@ -30,8 +39,9 @@ internal fun installPigVault(ctx: Context, messenger: BinaryMessenger) {
                 "save" -> {
                     require(pair.matches(Regex("[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}")))
                     val value = call.argument<String>("secret") ?: ""
-                    val edit = prefs.edit().clear().putString("pair",pair)
-                        .putBoolean("auto",call.argument<Boolean>("auto") == true)
+                    val edit = prefs.edit().remove(dataKey).remove(ivKey)
+                    if (call.argument<Boolean>("auto") == true) edit.putString("pair",pair).putBoolean("auto",true)
+                    else if (isCurrent) edit.remove("pair").remove("auto")
                     if (value.isNotEmpty()) {
                         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
                         val key = ks.getKey(alias,null) as? SecretKey ?: KeyGenerator.getInstance(
@@ -44,21 +54,21 @@ internal fun installPigVault(ctx: Context, messenger: BinaryMessenger) {
                         val c = Cipher.getInstance("AES/GCM/NoPadding")
                         c.init(Cipher.ENCRYPT_MODE,key)
                         c.updateAAD(pair.toByteArray())
-                        edit.putString("iv",Base64.encodeToString(c.iv,Base64.NO_WRAP))
-                        edit.putString("data",Base64.encodeToString(c.doFinal(value.toByteArray()),Base64.NO_WRAP))
+                        edit.putString(ivKey,Base64.encodeToString(c.iv,Base64.NO_WRAP))
+                        edit.putString(dataKey,Base64.encodeToString(c.doFinal(value.toByteArray()),Base64.NO_WRAP))
                     }
                     check(edit.commit())
                     result.success(true)
                 }
                 "read" -> {
-                    if (!isCurrent || !prefs.contains("data")) result.success(null)
+                    if (pair.isEmpty() || !prefs.contains(dataKey)) result.success(null)
                     else {
                         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
                         val c = Cipher.getInstance("AES/GCM/NoPadding")
-                        val iv = Base64.decode(prefs.getString("iv","")!!,Base64.NO_WRAP)
+                        val iv = Base64.decode(prefs.getString(ivKey,"")!!,Base64.NO_WRAP)
                         c.init(Cipher.DECRYPT_MODE,ks.getKey(alias,null),GCMParameterSpec(128,iv))
                         c.updateAAD(pair.toByteArray())
-                        result.success(String(c.doFinal(Base64.decode(prefs.getString("data","")!!,Base64.NO_WRAP)),Charsets.UTF_8))
+                        result.success(String(c.doFinal(Base64.decode(prefs.getString(dataKey,"")!!,Base64.NO_WRAP)),Charsets.UTF_8))
                     }
                 }
                 else -> result.notImplemented()

@@ -59,6 +59,11 @@ jobs:
                 if (await vault.invokeMethod('read', {'pair':other}) != null) throw StateError('wrong recipient');
               }
               if (await vault.invokeMethod('read', args) != 'fixture') throw StateError('decryption');
+              const second = {'pair':'mobileA:hostC'};
+              await vault.invokeMethod('save', {...second, 'secret':'fixture2', 'auto':false});
+              if (await vault.invokeMethod('read',args)!='fixture' || await vault.invokeMethod('read',second)!='fixture2') throw StateError('mixed credentials');
+              await vault.invokeMethod('forget',second);
+              if (await vault.invokeMethod('read',second)!=null || await vault.invokeMethod('read',args)!='fixture') throw StateError('wrong deletion');
               await vault.invokeMethod('forget', {});
               if (await vault.invokeMethod('read', args) != null || await vault.invokeMethod('resume', {}) != '') throw StateError('forget');
               print('VAULT_OK');

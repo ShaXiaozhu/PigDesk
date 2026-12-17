@@ -47,9 +47,33 @@ def flow(name,s):
     if name==ACTIVITY:
         s=once(s,'super.configureFlutterEngine(flutterEngine)','''super.configureFlutterEngine(flutterEngine)
         installPigVault(applicationContext, flutterEngine.dartExecutor.binaryMessenger)''')
-    if name.endswith('/mobile/pages/home_page.dart'):
+    if name.endswith('/desktop/pages/desktop_home_page.dart'):
         s=once(s,'    super.initState();','''    super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) resumePigDesk(context);
     });''')
+    if name.endswith('/mobile/pages/home_page.dart'):
+        s=once(s,'title: appTitle(),', "title: const Text('PigDesk'),")
+        s=once(s,'    super.initState();','''    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) resumePigDesk(context);
+    });''')
+    return s
+
+SETTINGS=['flutter/lib/desktop/pages/desktop_setting_page.dart','flutter/lib/mobile/pages/settings_page.dart']
+def account(name,s):
+    s=once(s,"import '../../common/widgets/login.dart';","import '../../pigdesk.dart';")
+    if name==SETTINGS[0]:
+        if s.count('  Widget accountAction() {')!=2: raise ValueError("account layout changed")
+        for i in range(2):
+            a=s.index('  Widget accountAction() {')
+            b=s.index('\n  }',a)+4
+            s=s[:a]+'  Widget accountAction() => const PigDeskButton();'+s[b:]
+        s=once(s,'[accountAction(), useInfo()]','[accountAction()]')
+    else:
+        a=s.index('                title: Obx(() => Text(gFFI.userModel.userName.value.isEmpty')
+        b=s.index('\n              ),',a)
+        s=s[:a]+"""                title: const Text('Tailscale · 我的设备'),
+                leading: const Icon(Icons.devices),
+                onPressed: (context) { showPigDesk(context); },"""+s[b:]
     return s

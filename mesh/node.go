@@ -18,9 +18,11 @@ import (
  "tailscale.com/tsnet"
 )
 
-type Peer struct{ ID,Name,IP string; Online bool }
-type Info struct{ Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
+type Peer struct{ ID,Name,IP,OS string; Online bool }
+type Info struct{ Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
+ stopInbound context.CancelFunc
+ sessions map[net.Conn]string
  host bool
  epoch uint64
  dialProbe func()error
@@ -44,7 +46,10 @@ func New(dir string,host bool)(*Node,error){
   if err:=os.Setenv("TS_LOGS_DIR",dir);err!=nil{return nil,err}
  }
  name:="pigdesk-phone"
- if host{name="pigdesk-windows"}
+ if host{
+  name="pigdesk-windows"
+  if hostname,e:=os.Hostname();e==nil && hostname!="" {name="pigdesk-"+hostname}
+ }
  quiet:=func(string,...any){}
  s:=&tsnet.Server{Dir:dir,Hostname:name,UserLogf:quiet,Logf:quiet}
  ctx,stop:=context.WithCancel(context.Background())
@@ -83,10 +88,10 @@ func peers(st *ipnstate.Status,selected string)([]Peer,string,string){
  var list []Peer
  addr,route:="",""
  for _,p:=range st.Peer {
-  if p==nil||p.ID==""{continue}
+  if !owned(st.Self,p){continue}
   for _,ip:=range p.TailscaleIPs{
    dest,err:=target(ip);if err!=nil{continue}
-   list=append(list,Peer{string(p.ID),p.HostName,ip.String(),p.Online})
+   list=append(list,Peer{string(p.ID),p.HostName,ip.String(),p.OS,p.Online})
    if string(p.ID)==selected{
     addr=dest
     switch {case p.CurAddr!="":route="Direct";case p.Active && (p.Relay!=""||p.PeerRelay!=""):route="Relay";default:route="Unknown"}
@@ -107,9 +112,10 @@ func (n *Node) startupError(stage string, err error) {
 func (n *Node) SetHost(host bool){
  n.mu.Lock();defer n.mu.Unlock()
  if n.host==host{return}
- if n.revoke!=nil{n.revoke();n.revoke=nil}
- n.host=host;n.epoch++;n.dialProbe=nil
- n.info.Selected="";n.info.Check="";n.info.Local="";n.info.Route=""
+ n.host=host
+ n.prune()
+ if !host && n.stopInbound!=nil {n.stopInbound();n.stopInbound=nil}
+ n.info.Inbound=""
 }
 func (n *Node) run(){
  defer close(n.done)
@@ -119,6 +125,17 @@ func (n *Node) run(){
  lc,err:=s.LocalClient()
  if err!=nil{n.startupError("Local API failed",err);return}
  tick:=time.NewTicker(time.Second);defer tick.Stop()
+ var receiving string
+ var inboundDone chan struct{}
+ stopInbound:=func(){
+  n.mu.Lock()
+  if n.stopInbound!=nil{n.stopInbound();n.stopInbound=nil}
+  n.info.Inbound=""
+  n.mu.Unlock()
+  if inboundDone!=nil{<-inboundDone;inboundDone=nil}
+  receiving=""
+ }
+ defer stopInbound()
  var current string
  var end func()
  var closed chan struct{}
@@ -128,7 +145,7 @@ func (n *Node) run(){
   ctx,cancel:=context.WithTimeout(n.ctx,4*time.Second)
   st,err:=lc.Status(ctx)
   cancel()
-  if err!=nil||st==nil{shutdown();n.fail("Status unavailable")}else{
+  if err!=nil||st==nil{shutdown();stopInbound();n.fail("Status unavailable")}else{
    n.mu.Lock()
    host:=n.host
    generation:=n.epoch
@@ -139,14 +156,34 @@ func (n *Node) run(){
    if st.Self!=nil{self=string(st.Self.ID)}
    if self!=n.info.Self {id="";n.info.Selected="";n.info.Local=""}
    n.info.Self=self
+   n.info.Account=""
+   if st.Self!=nil {n.info.Account=st.User[st.Self.UserID].LoginName}
+   enabled:=host && st.BackendState=="Running" && self!="" && st.Self.UserID!=0 && !st.Self.Expired && !st.Self.IsTagged() && n.info.Signout==""
+   if n.stopInbound==nil && receiving!="" {receiving="stopping"}
    n.info.Saved=""
    if self!="" && self==n.saved.Owner{n.info.Saved=n.saved.Peer}
    list,addr,route:=peers(st,id)
    n.info.Peers=list
+   n.prune()
+   if id!="" && addr=="" {n.info.Selected="";id=""}
    n.info.Route=route
    n.mu.Unlock()
-   key:=id+"/"+addr
-   if host{key="host/"+key}
+   if !enabled || receiving!=self { stopInbound() }
+   if enabled && receiving=="" {
+    listener,e:=s.Listen("tcp",":"+port)
+    n.mu.Lock()
+    if e!=nil {n.info.Inbound="error"} else if !n.host {listener.Close()} else {
+     life,stop:=context.WithCancel(n.ctx)
+     n.stopInbound=stop
+     done:=make(chan struct{})
+     inboundDone=done
+     receiving=self
+     n.info.Inbound="ready"
+     go func(){defer close(done);_=serve(life,listener,n.incoming(lc))}()
+    }
+    n.mu.Unlock()
+   }
+   key:=self+"/"+id+"/"+addr
    if addr==""||st.BackendState!="Running"{key=""}
    if key!=current{
     shutdown()
@@ -154,19 +191,10 @@ func (n *Node) run(){
     if key!=""{
      var l net.Listener
      var dial dialer
-     if host{
-      l,err=s.Listen("tcp",":"+port)
-      dial=func(ctx context.Context,remote net.Conn)(net.Conn,error){
-       identity,e:=lc.WhoIs(ctx,remote.RemoteAddr().String())
-       if e!=nil||identity==nil||identity.Node==nil||string(identity.Node.StableID)!=id{return nil,errors.New("unauthorized device")}
-       if !readRequest(remote){return nil,errors.New("no desktop request")}
-       return (&net.Dialer{}).DialContext(ctx,"tcp4",desktop)
-      }
-     }else{
+     {
       l,err=net.Listen("tcp4","127.0.0.1:0")
       dial=func(ctx context.Context,caller net.Conn)(net.Conn,error){
-       identity,e:=lc.WhoIs(ctx,addr)
-       if e!=nil||identity==nil||identity.Node==nil||string(identity.Node.StableID)!=id{return nil,errors.New("device changed")}
+       if _,e:=verified(ctx,lc,addr,id);e!=nil{return nil,e}
        c,e:=s.Dial(ctx,"tcp",addr)
        if e!=nil{return nil,e}
        if caller!=nil {
@@ -183,12 +211,12 @@ func (n *Node) run(){
       end=func(){stop();<-ch}
       go func(){defer close(ch);_ = serve(life,l,dial)}()
       n.mu.Lock()
-      if n.info.Selected==id && n.host==host && generation==n.epoch{n.info.Local=l.Addr().String();n.revoke=stop;if !host{n.dialProbe=probeFunc(life,dial)}}else{stop()}
+      if n.info.Selected==id && generation==n.epoch{n.info.Local=l.Addr().String();n.revoke=stop;n.dialProbe=probeFunc(life,dial)}else{stop()}
       n.mu.Unlock()
      }
     }
    }
   }
-  select{case <-n.ctx.Done():return;case <-tick.C:case <-closed:shutdown();n.mu.Lock();n.info.Local="";n.epoch++;n.dialProbe=nil;n.info.Check="";n.mu.Unlock()}
+  select{case <-n.ctx.Done():return;case <-tick.C:case <-inboundDone:stopInbound();case <-closed:shutdown();n.mu.Lock();n.info.Local="";n.epoch++;n.dialProbe=nil;n.info.Check="";n.mu.Unlock()}
  }
 }

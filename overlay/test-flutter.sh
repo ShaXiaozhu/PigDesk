@@ -40,7 +40,7 @@ void main() {
   });
   testWidgets('network requires opt-in', (tester) async {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: testDialog())));
-    expect(find.text('启用内置组网'), findsOneWidget);
+    expect(find.text('使用 Tailscale 登录'), findsOneWidget);
     expect(find.text('连接桌面'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });

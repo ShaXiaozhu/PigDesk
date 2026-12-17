@@ -1,7 +1,7 @@
 """Apply only to an unmodified RustDesk 1.4.4 checkout."""
 from pathlib import Path
 import sys
-from flow import flow, IO, CONN, ACTIVITY
+from flow import account, SETTINGS, flow, IO, CONN, ACTIVITY
 
 HERE = Path(__file__).resolve().parent
 DART = 'flutter/lib/'
@@ -18,8 +18,8 @@ EDITS = {
     MANIFEST: ('android:label="RustDesk"', 'android:allowBackup="false" android:label="PigDesk"'),
     MOBILE: ('actions: _pages.elementAt(_selectedIndex).appBarActions,',
              'actions: [const PigDeskButton(), ..._pages.elementAt(_selectedIndex).appBarActions],'),
-    WINDOWS: ('        buildLeftPane(context),',
-              '        const PigDeskButton(),\n        buildLeftPane(context),'),
+    WINDOWS: ('      child: ConnectionPage(),',
+              '      child: Column(children: [const PigDeskButton(), Expanded(child: ConnectionPage())]),'),
     SERVER: ('match hbb_common::tcp::listen_any(port as _).await {',
              'match tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port as u16)).await {'),
 }
@@ -51,6 +51,8 @@ def apply(root):
         if name.endswith('.dart'):
             changed = "import '../../pigdesk.dart';\n" + changed
         changes[path] = flow(name,changed)
+    for name in SETTINGS:
+        changes[root/name]=account(name,(root/name).read_text(encoding='utf-8'))
     for name in [IO,CONN,ACTIVITY]:
         path=root/name
         changes[path]=flow(name,path.read_text(encoding='utf-8'))

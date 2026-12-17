@@ -59,3 +59,9 @@ func PigMode(host C.int) {
  lock.Lock(); defer lock.Unlock()
  if node!=nil { node.SetHost(host!=0) }
 }
+
+//export PigLogout
+func PigLogout(){
+ lock.Lock();defer lock.Unlock()
+ if node!=nil {node.Logout()}
+}

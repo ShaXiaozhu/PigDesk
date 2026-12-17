@@ -66,6 +66,9 @@ class _Bridge {
       ? DynamicLibrary.open('${File(Platform.resolvedExecutable).parent.path}\\pigdesk.dll')
       : DynamicLibrary.open('libpigdesk.so');
 
+  late final logout = lib.lookupFunction<Void Function(), void Function()>('PigLogout');
+  late final protect = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>,Pointer<Utf8>,Int32),
+      Pointer<Utf8> Function(Pointer<Utf8>,Pointer<Utf8>,int)>('PigProtect');
   late final mode = lib.lookupFunction<Void Function(Int32), void Function(int)>('PigMode');
   late final stop = lib.lookupFunction<Void Function(), void Function()>('PigStop');
   late final start = lib.lookupFunction<Int32 Function(Pointer<Utf8>, Int32),
@@ -100,36 +103,93 @@ class _Bridge {
 _Bridge? _bridge;
 bool _starting = false;
 
+const _vault = MethodChannel('pigdesk/pair');
+bool _receive = true;
+bool _resumed = false;
+Future<Directory> _root() async {
+  final base = await getApplicationSupportDirectory();
+  return Directory('${base.path}/pigdesk-network').create(recursive:true);
+}
+
+Future<void> _begin() async {
+  if (_bridge != null || _starting) return;
+  _starting = true;
+  try {
+    final d = await _root();
+    _receive = !await File('${d.path}/paused').exists();
+    final b = _Bridge();
+    if (b.send(d.path, init: true) == 0) throw StateError('start');
+    _bridge = b;
+    if (Platform.isWindows) b.mode(_receive ? 1 : 0);
+    await File('${d.path}/auto-login').writeAsString('1', flush:true);
+  } finally { _starting = false; }
+}
+
+Future<void> showPigDesk(BuildContext context) =>
+  showDialog<void>(context: context, builder: (_) => const _Devices());
+
 class PigDeskButton extends StatelessWidget {
   const PigDeskButton({super.key});
-
   @override
   Widget build(BuildContext context) {
     if (!Platform.isAndroid && !Platform.isWindows) return const SizedBox.shrink();
-    return IconButton(
-      tooltip: 'PigDesk 私网连接',
-      icon: const Icon(Icons.hub_outlined),
-      onPressed: () => showDialog<void>(
-        context: context, builder: (_) => const _Devices()),
+    return TextButton.icon(
+      icon: const Icon(Icons.devices, size: 20),
+      label: Text(Platform.isWindows ? 'Tailscale · 我的设备' : '设备'),
+      onPressed: () => showPigDesk(context),
     );
   }
 }
 
-const _vault = MethodChannel('pigdesk/pair');
-bool _hostMode = Platform.isWindows;
-bool _resumed = false;
-
 Future<void> resumePigDesk(BuildContext context) async {
-  if (!Platform.isAndroid || _resumed || _bridge != null) return;
+  if (_resumed || (!Platform.isWindows && !Platform.isAndroid)) return;
   _resumed = true;
   try {
+    final d = await _root();
+    if (!await File('${d.path}/auto-login').exists()) return;
+    await _begin();
+    if (!Platform.isAndroid) return;
     final pair = await _vault.invokeMethod<String>('resume', <String,dynamic>{});
     if (pair == null || pair.isEmpty || !context.mounted ||
-        ModalRoute.of(context)?.isCurrent != true || _bridge != null) return;
+        ModalRoute.of(context)?.isCurrent != true) return;
     await showDialog<void>(context: context, builder: (_) => _Devices(resume: pair));
-  } catch (_) {
-    // A missing key must never trigger an automatic connection.
+  } catch (_) { /* The device panel offers manual login and retry. */ }
+}
+
+Future<String?> _credential(String method, String pair, {String secret = '', bool auto = false}) async {
+  if (Platform.isAndroid) {
+    final args = {'pair':pair, 'secret':secret, 'auto':auto};
+    if (method == 'read') return _vault.invokeMethod<String>(method, args);
+    await _vault.invokeMethod<bool>(method, args);
+    return null;
   }
+  final d = Directory('${(await _root()).path}/accounts-v1');
+  if (method == 'forget' && pair.isEmpty) {
+    if (await d.exists()) await d.delete(recursive: true);
+    return null;
+  }
+  if (!RegExp(r'^[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$').hasMatch(pair)) throw StateError('pair');
+  final f = File('${d.path}/${base64Url.encode(utf8.encode(pair))}.bin');
+  if (method == 'forget' || (method == 'save' && secret.isEmpty)) {
+    if (await f.exists()) await f.delete();
+    return null;
+  }
+  if (method == 'read' && !await f.exists()) return null;
+  final value = method == 'save' ? secret : await f.readAsString();
+  final bridge = _bridge!;
+  final k = pair.toNativeUtf8();
+  final v = value.toNativeUtf8();
+  try {
+    final result = bridge.protect(k, v, method == 'save' ? 1 : 0);
+    if (result == nullptr) throw StateError('vault');
+    try {
+      final out = result.toDartString();
+      if (method == 'read') return out;
+      await d.create(recursive:true);
+      await f.writeAsString(out,flush:true);
+    } finally { bridge.free(result); }
+  } finally { malloc.free(k); malloc.free(v); }
+  return null;
 }
 
 class _Devices extends StatefulWidget {
@@ -164,7 +224,7 @@ class _DevicesState extends State<_Devices> {
       setState(() => warning = code.isEmpty ? '未获得相机权限，请从列表选择电脑。' : '二维码无效，或设备不在当前私网中。');
       return;
     }
-    choose(id);
+    await pick(id);
   }
 
   String? resumePair;
@@ -172,51 +232,70 @@ class _DevicesState extends State<_Devices> {
   bool opening = false;
   String get pair => '${info["Self"]}:${info["Selected"]}';
 
-  Future<void> editLogin() async {
+  Future<bool> editLogin({bool first = false}) async {
     final target = pair;
     final password = TextEditingController();
     bool auto = false;
-    try {
-      auto = await _vault.invokeMethod<String>('resume', <String,dynamic>{}) == target;
-    } catch (_) {}
-    if (!mounted || pair != target) { password.dispose(); return; }
+    if (Platform.isAndroid) {
+      try { auto = await _vault.invokeMethod<String>('resume', <String,dynamic>{}) == target; } catch (_) {}
+    }
+    if (!mounted || pair != target) { password.dispose(); return false; }
+    final name = (info['Peers'] as List).firstWhere((p) => p['ID'] == info['Selected'])['Name'];
     final action = await showDialog<String>(context: context, builder: (ctx) =>
       StatefulBuilder(builder: (ctx, change) => AlertDialog(
-        title: const Text('本机快捷登录'),
+        title: Text(first ? '首次连接 · $name' : '管理密码 · $name'),
         content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('仅在自己的手机上使用。保存会替换之前的快捷登录，留空则清除密码。手机解锁后可直接访问此电脑。'),
+          Text('设备编号 ${info["Selected"]}'),
+          const Text('固定密码仅加密保存在本机。请在可信设备上使用。'),
           TextField(controller: password, obscureText: true, autocorrect: false, enableSuggestions: false,
-            decoration: const InputDecoration(labelText: '电脑的固定访问密码')),
-          CheckboxListTile(contentPadding: EdgeInsets.zero, value: auto,
+            onChanged: (_) => change(() {}),
+            decoration: const InputDecoration(labelText: '这台电脑的固定访问密码')),
+          if (Platform.isAndroid) CheckboxListTile(contentPadding: EdgeInsets.zero, value: auto,
             title: const Text('打开应用时自动连接此电脑'), onChanged: (v) => change(() => auto = v == true)),
         ])),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx,'forget'), child: const Text('清除')),
+          if (!first) TextButton(onPressed: () => Navigator.pop(ctx,'forget'), child: const Text('清除密码')),
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx,'save'), child: const Text('保存')),
+          if (first) TextButton(onPressed: () => Navigator.pop(ctx,'manual'), child: const Text('手动验证')),
+          ElevatedButton(onPressed: password.text.isEmpty ? null : () => Navigator.pop(ctx,'save'),
+            child: Text(first ? '保存并连接' : '更新密码')),
         ],
       )));
     try {
-      if (!mounted || pair != target || action == null) return;
-      await _vault.invokeMethod<bool>(action, {'pair':target, 'secret':password.text, 'auto':auto});
-      if (mounted) setState(() => warning = action == 'save' ? '快捷登录已保存' : '快捷登录已清除');
+      if (!mounted || pair != target || action == null) return false;
+      if (action == 'manual') return true;
+      await _credential(action,target,secret:password.text,auto:auto);
+      if (mounted) setState(() => warning = action == 'save' ? '已保存。如提示密码错误，请在设备旁修改。' : '已清除该电脑密码');
+      return true;
     } catch (_) {
-      if (mounted) setState(() => warning = '本机密钥库操作失败，请手动验证。');
+      if (mounted) setState(() => warning = '本机密钥库操作失败，可清除后重试或使用手动验证。');
+      return false;
     } finally { password.clear(); }
   }
 
-  Future<void> forget() async {
+  Future<void> pick(String id) async {
+    if (pending != null || opening) return;
+    choose(id);
+    if (info['Selected'] != id) return;
+    final target = pair;
+    bool stored = false;
+    try { stored = (await _credential('read',target))?.isNotEmpty == true; } catch (_) {}
+    if (!mounted || pair != target) return;
+    if (!stored && !await editLogin(first:true)) return;
+    if (mounted && pair == target) quick(id);
+  }
+
+  Future<void> logout() async {
     resumePair = null;
-    if (Platform.isAndroid) {
-      try {
-        await _vault.invokeMethod<bool>('forget', <String,dynamic>{});
-      } catch (_) {
-        if (mounted) setState(() => warning = '无法清除快捷登录，请在系统设置清除应用数据。');
-        _bridge?.send('');
-        return;
-      }
+    pending = null;
+    _bridge!.logout();
+    try {
+      final flag = File('${(await _root()).path}/auto-login');
+      if (await flag.exists()) await flag.delete();
+      await _credential('forget','');
+    } catch (_) {
+      if (mounted) setState(() => warning = '本机数据清除失败，请检查应用存储。');
     }
-    if (mounted) choose('');
   }
 
   Future<void> openDesktop(String local, {bool relay = false}) async {
@@ -224,9 +303,9 @@ class _DevicesState extends State<_Devices> {
     opening = true;
     final target = pair;
     String? secret;
-    if (!relay && Platform.isAndroid) {
+    if (!relay) {
       try {
-        secret = await _vault.invokeMethod<String>('read', {'pair':target});
+        secret = await _credential('read',target);
       } catch (_) { secret = null; }
     }
     opening = false;
@@ -263,7 +342,7 @@ class _DevicesState extends State<_Devices> {
     resumePair = widget.resume;
     if (resumePair != null) {
       resumeLimit = DateTime.now().add(const Duration(seconds: 30));
-      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) start(); });
+
     }
     timer = Timer.periodic(const Duration(seconds: 1), (_) => refresh());
   }
@@ -301,7 +380,7 @@ class _DevicesState extends State<_Devices> {
       if (backup != null) {
         openDesktop(backup, relay: true);
       } else {
-        warning = '未收到电脑确认。请核对电脑是否允许本机，或从首页使用原有 ID。';
+        warning = '未收到回应。请确认对方已登录同一账号并开启接收，或检查私网访问策略。';
       }
       return;
     }
@@ -316,26 +395,18 @@ class _DevicesState extends State<_Devices> {
 
   Future<void> start() async {
     if (_starting) return;
-    setState(() { _starting = true; warning = null; });
-    try {
-      final dir = await getApplicationSupportDirectory();
-      if (!mounted) return;
-      if (_bridge != null) {
-        _bridge!.stop();
-        _bridge = null;
-      }
-      final b = _Bridge();
-      if (b.send('${dir.path}/pigdesk-network', init: true) == 0) {
-        throw StateError('start');
-      }
-      _bridge = b;
-      if (Platform.isWindows) b.mode(_hostMode ? 1 : 0);
-    } catch (_) {
-      warning = '无法启动，请检查客户端是否包含对应架构的 PigDesk 动态库。';
-    } finally {
-      _starting = false;
-      refresh();
+    if (_bridge!=null) {
+      _bridge!.stop();
+      _bridge=null;
     }
+    try {
+      final result = _begin();
+      setState(() => warning=null);
+      await result;
+    } catch (_) {
+      warning='启动失败，请检查应用文件及存储权限。';
+    }
+    if (mounted) refresh();
   }
 
   void choose(String id) {
@@ -351,108 +422,90 @@ class _DevicesState extends State<_Devices> {
 
   @override
   Widget build(BuildContext context) {
-    final host = _hostMode;
     final auth = Uri.tryParse(info['AuthURL'] ?? '');
-    final local = info['Local'] as String? ?? '';
     final selected = info['Selected'] as String? ?? '';
     final route = const {'Direct':'直连', 'Relay':'中继'}[info['Route']] ?? '待确认';
+    final peers = info['Peers'] as List? ?? [];
+    final running = info['State']=='Running';
+    final signedOut = info['Signout']=='done';
+    final busy = pending!=null || opening;
     return AlertDialog(
-      title: Text(host ? 'PigDesk · 被控电脑' : 'PigDesk · 我的电脑'),
-      content: SizedBox(width: 430, child: SingleChildScrollView(child: Column(
+      insetPadding: const EdgeInsets.symmetric(horizontal:16,vertical:24),
+      title: const Text('Tailscale · 我的设备'),
+      content: SizedBox(width: 470, child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (_bridge == null) ...[
-            const Text('启用后，应用将加入你的 Tailscale 网络。请在两端登录同一个网络，并核对设备编号。'),
+          if (_bridge == null || signedOut) ...[
+            const Text('登录后将自动恢复组网。同一账号的设备无需逐台批准，桌面仍验证固定密码。'),
             ElevatedButton(onPressed: _starting ? null : start,
-              child: Text(_starting ? '正在启动…' : '启用内置组网')),
+              child: Text(_starting ? '正在启动…' : '使用 Tailscale 登录')),
+          ] else if (info['Signout']=='pending') ...[
+            const Text('正在退出…'),
           ] else ...[
-            if (Platform.isWindows)
-              Wrap(spacing: 8, children: [
-                for (final role in [true,false])
-                  ChoiceChip(label: Text(role ? '允许设备控制本机' : '控制另一台电脑'),
-                    selected: role == host, onSelected: (_) {
-                      if (host == role) return;
-                      pending = null;
-                      _bridge!.mode(role ? 1 : 0);
-                      _hostMode = role;
-                      warning = '已切换方向，原连接已断开。请重新选择设备。';
-                      refresh();
-                    }),
-              ]),
-            if (resumePair != null) TextButton(onPressed: () => setState(() => resumePair = null),
-              child: const Text('正在恢复上次连接 · 取消')),
-            Text('网络状态  ${info["State"]}'),
+            Text(running ? '已登录 · ${info["Account"]}' : '状态 · ${info["State"] ?? "启动中"}'),
+            if (info['Signout']=='failed') const Text('退出失败，已暂停接收，请重试退出。'),
             if (info['State'] == 'Start failed' || info['State'] == 'Local API failed') ...[
-              const Text('内置组网启动失败。请检查手机网络后重试。'),
               SelectableText(info['Detail']?.toString() ?? ''),
-              ElevatedButton(onPressed: _starting ? null : start,
-                child: Text(_starting ? '正在启动…' : '重新启动组网')),
+              ElevatedButton(onPressed: _starting ? null : start, child: const Text('重试')),
             ],
-            if ((info['Self'] ?? '').isNotEmpty)
-              SelectableText('本机编号  ${info["Self"]}'),
+            if ((info['Self'] ?? '').isNotEmpty) SelectableText('本机编号  ${info["Self"]}'),
             if (auth != null && auth.scheme == 'https' &&
                 ['login.tailscale.com','controlplane.tailscale.com'].contains(auth.host))
               ElevatedButton(onPressed: () async {
                 if (!await launchUrl(auth, mode: LaunchMode.externalApplication) && mounted) {
                   setState(() => warning = '无法打开授权页，请检查默认浏览器。');
                 }
-              }, child: const Text('在浏览器中授权此设备')),
-            if (host) const Text('请在本定制版安全设置中启用直接 IP 访问，端口 21118。仅允许下方选中的设备，仍需通过桌面验证。'),
-            if (host && (info['Self'] ?? '').isNotEmpty) ...[
+              }, child: const Text('在浏览器中登录 Tailscale')),
+            if (running && Platform.isWindows) ...[
+              SwitchListTile(contentPadding: EdgeInsets.zero,title: const Text('接收同账号设备连接'),
+                subtitle: Text(!_receive ? '已暂停' : info['Inbound']=='ready' ? '私网已就绪 · 需启用本机 IP 访问 21118' : '正在准备接收连接'),
+                value: _receive, onChanged: (v) async {
+                  _bridge!.mode(v ? 1 : 0);
+                  setState(() => _receive=v);
+                  final f=File('${(await _root()).path}/paused');
+                  if (!v) { await f.writeAsString('1'); } else if (await f.exists()) { await f.delete(); }
+                }),
               TextButton.icon(icon: const Icon(Icons.qr_code), label: Text(showQR ? '收起二维码' : '显示配对二维码'),
                 onPressed: () => setState(() => showQR = !showQR)),
               if (showQR) Center(child: QrImageView(data: 'pigdesk:v1:${info["Self"]}', size: 192, backgroundColor: Colors.white)),
             ],
-            if (Platform.isAndroid && info['State'] == 'Running')
-              TextButton.icon(icon: const Icon(Icons.qr_code_scanner), label: const Text('扫码选择电脑'), onPressed: scan),
-            if (info['Saved'] != null && (info['Saved'] as String).isNotEmpty)
-              for (final p in info['Peers'] ?? [])
-                if (p['ID'] == info['Saved'])
-                  Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text('★ ${p["Name"]}', maxLines: 2, overflow: TextOverflow.ellipsis),
-                      Text(p['ID'], style: Theme.of(context).textTheme.bodySmall),
-                      TextButton(onPressed: pending != null ? null : () => host ? choose(p['ID']) : quick(p['ID']),
-                        child: Text(host ? '允许此设备' : pending == null ? '一键连接' : '准备中…')),
-                  ]))),
-            if (selected.isEmpty && (info['Saved'] ?? '').isNotEmpty)
-              TextButton(onPressed: forget, child: const Text('忘记设备并断开')),
-            const Divider(),
-            for (final p in info['Peers'] ?? [])
+            if (running && Platform.isAndroid)
+              TextButton.icon(icon: const Icon(Icons.qr_code_scanner), label: const Text('扫码连接'), onPressed: busy ? null : scan),
+            if (resumePair!=null) TextButton(onPressed:()=>setState(()=>resumePair=null), child:const Text('正在恢复连接 · 取消')),
+            if (running && peers.isEmpty) const Text('暂未发现同账号设备，请在另一台电脑登录 PigDesk。'),
+            if (running) for (final p in peers) ...[
+              const Divider(),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: Text(p['Name']),
-                subtitle: Text('${p["ID"]} · ${p["Online"] ? "在线" : "离线"}'),
-                trailing: selected == p['ID'] ? const Icon(Icons.check_circle) : null,
-                onTap: () => choose(p['ID']),
+                title: Text(p['Name'],maxLines:2,overflow:TextOverflow.ellipsis),
+                subtitle: Text('${p["ID"]}\n${p["OS"]} · ${p["Online"] ? "在线" : "离线"}'),
+                onTap: !busy && p['Online']==true && p['OS']!='android' ? () => pick(p['ID']) : null,
               ),
-            if (selected.isNotEmpty) ...[
-              Text(local.isEmpty ? '正在准备连接…' : '私网通道已就绪 · $route'),
-              if (!host) ...[
-                if (Platform.isAndroid)
-                  TextButton.icon(onPressed: pending == null ? editLogin : null,
-                    icon: const Icon(Icons.lock_outline), label: const Text('保存密码与自动连接')),
-                if (info['Check'] == 'Ready') Text('上次私网握手 ${info["Millis"]} ms'),
-                CheckboxListTile(contentPadding: EdgeInsets.zero, title: const Text('私网握手失败时使用原有 RustDesk 中继'),
-                  subtitle: const Text('仅本次面板有效，仍需通过桌面验证'),
-                  value: fallbackPeer == selected, onChanged: pending != null ? null : (v) => setState(() {
-                    fallback.clear();
-                    fallbackPeer = v == true ? selected : null;
-                  })),
-                if (fallbackPeer == selected)
-                  TextField(controller: fallback, enabled: pending == null, keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: '该电脑的 RustDesk 数字 ID')),
-                ElevatedButton(onPressed: pending != null ? null : () => quick(selected),
-                  child: Text(pending != null ? '正在检查连接…' : '连接桌面')),
-              ],
-              TextButton(onPressed: forget, child: const Text('断开并忘记设备')),
+              if (p['OS']!='android') Wrap(spacing:8,children:[
+                ElevatedButton(onPressed: busy || p['Online']!=true ? null : () => pick(p['ID']),
+                  child: Text(pending==p['ID'] ? '正在连接…' : '连接')),
+                TextButton(onPressed: busy ? null : () { choose(p['ID']); if (info['Selected']==p['ID']) editLogin(); },
+                  child: const Text('管理密码')),
+              ]),
             ],
+            if (selected.isNotEmpty) ...[
+              Text('路径 · $route'),
+              if (info['Check']=='Ready') Text('私网握手 ${info["Millis"]} ms'),
+              CheckboxListTile(contentPadding: EdgeInsets.zero,title: const Text('握手失败时改用 RustDesk 中继'),
+                subtitle: const Text('仅本次有效，不会传递保存的密码'),
+                value: fallbackPeer == selected, onChanged: busy ? null : (v) => setState(() {
+                  fallback.clear(); fallbackPeer = v == true ? selected : null;
+                })),
+              if (fallbackPeer == selected) TextField(controller:fallback,enabled:!busy,keyboardType:TextInputType.number,
+                decoration:const InputDecoration(labelText:'电脑的 RustDesk 数字 ID')),
+              TextButton(onPressed: () => choose(''),child: const Text('断开当前连接')),
+            ],
+            if (running || info['Signout']=='failed') TextButton(onPressed: busy ? null : logout,child:const Text('退出登录并清除本机快捷密码')),
           ],
-          if (warning != null) Text(warning!,style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          if (warning!=null) Text(warning!),
         ],
       ))),
-      actions: [TextButton(onPressed: () => Navigator.of(context).pop(),
-        child: const Text('关闭窗口'))],
+      actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('关闭'))],
     );
   }
 }
