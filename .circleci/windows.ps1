@@ -9,8 +9,14 @@ $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs) { Install-BuildPackage 'visualstudio2022-workload-vctools' }
 if (!(Get-Command python -ErrorAction SilentlyContinue)) { Install-BuildPackage 'python312' }
-if (!(Get-Command gcc -ErrorAction SilentlyContinue)) { Install-BuildPackage 'mingw' }
-if (!(Get-Command go -ErrorAction SilentlyContinue)) { Install-BuildPackage 'golang' }
+if ($env:PIG_PHASE -eq 'media') {
+    python .circleci/build.py
+    exit $LASTEXITCODE
+}
+if ($env:PIG_PHASE -eq 'tools') {
+    if (!(Get-Command gcc -ErrorAction SilentlyContinue)) { Install-BuildPackage 'mingw' }
+    if (!(Get-Command go -ErrorAction SilentlyContinue)) { Install-BuildPackage 'golang' }
+}
 if (!(Get-Command rustup -ErrorAction SilentlyContinue)) { Install-BuildPackage 'rustup.install' }
 if ($env:PIG_PHASE -eq 'package') {
     # Keep libclang compatible with the pinned bindgen 0.65 generator.
