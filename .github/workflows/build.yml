@@ -1,7 +1,7 @@
 name: PigDesk
 on:
   push:
-    paths-ignore: ['**.md', '.github/workflows/diagnose.yml', '.github/workflows/clients.yml', 'package_windows.py', 'test_package_windows.py']
+    paths-ignore: ['.github/workflows/pair-test.yml', '**.md', '.github/workflows/diagnose.yml', '.github/workflows/clients.yml', 'package_windows.py', 'test_package_windows.py']
   workflow_dispatch:
     inputs:
       export_libraries:
