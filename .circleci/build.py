@@ -125,7 +125,9 @@ def android():
     libs = APP/'android/app/src/main/jniLibs/arm64-v8a'
     libs.mkdir(parents=True,exist_ok=True)
     for src in (ROOT/'out/libpigdesk.so',UP/'target/aarch64-linux-android/release/liblibrustdesk.so',tool/'sysroot/usr/lib/aarch64-linux-android/libc++_shared.so'):
-        shutil.copy2(src,libs)
+        # Cargo adds lib to the crate name librustdesk. Android loads rustdesk.
+        target = 'librustdesk.so' if src.name == 'liblibrustdesk.so' else src.name
+        shutil.copy2(src,libs/target)
     props=APP/'android/gradle.properties'
     text=props.read_text()
     if 'org.gradle.jvmargs=-Xmx1024M' not in text:
@@ -142,12 +144,23 @@ def android():
     apk=OUT/'PigDesk-Directory.apk'
     shutil.copy2(APP/'build/app/outputs/flutter-apk/app-arm64-v8a-release.apk',apk)
     with zipfile.ZipFile(apk) as z:
-        for lib in ['libpigdesk.so','liblibrustdesk.so','libapp.so','libflutter.so']:
-            if not z.getinfo('lib/arm64-v8a/'+lib).file_size:
-                raise ValueError(lib)
+        verify_android_libs(z,(APP/'lib/models/native_model.dart').read_text())
         if z.testzip(): raise ValueError('APK CRC')
     run(Path(os.environ['ANDROID_HOME'])/'build-tools/34.0.0/apksigner','verify',apk)
     return apk
+
+def verify_android_libs(z, loader):
+    if "DynamicLibrary.open('librustdesk.so')" not in loader:
+        raise ValueError('Check upstream Android library loader')
+    prefix='lib/arm64-v8a/'
+    if prefix+'liblibrustdesk.so' in z.namelist():
+        raise ValueError('Incorrect Cargo library name in APK')
+    for lib in ['libpigdesk.so','librustdesk.so','libapp.so','libflutter.so','libc++_shared.so']:
+        with z.open(prefix+lib) as stream:
+            header=stream.read(20)
+        if header[:6]!=b'\x7fELF\x02\x01' or header[16:20]!=b'\x03\x00\xb7\x00':
+            raise ValueError('Not an ARM64 shared library: '+lib)
+        print('Verified Android arm64',lib)
 
 if __name__=='__main__':
     number=int(os.environ.get('PIG_VERSION_RUN','15'))

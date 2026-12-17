@@ -5,7 +5,7 @@ jobs:
       image: android:default
     resource_class: large
     environment:
-      PIG_VERSION_RUN: "15"
+      PIG_VERSION_RUN: "16"
     steps:
       - checkout
       - run:
@@ -71,20 +71,18 @@ jobs:
 workflows:
   private-clients:
     jobs:
-      - start-android:
+      - android:
+          filters:
+            branches:
+              only: main
+      - start-windows:
           type: approval
           filters:
             branches:
               only: main
-      - android:
-          requires: [start-android]
       - win-media:
-          filters:
-            branches:
-              only: main
+          requires: [start-windows]
       - win-tools:
-          filters:
-            branches:
-              only: main
+          requires: [start-windows]
       - win-package:
           requires: [win-media, win-tools]
