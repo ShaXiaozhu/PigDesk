@@ -65,6 +65,12 @@ def media():
 def flutter():
     run('git','clone','--depth=1','--branch','3.24.5','https://github.com/flutter/flutter.git',SDK)
     run('git','apply','--ignore-space-change',UP/'.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff',cwd=SDK)
+    if WIN:
+        vs=SDK/'packages/flutter_tools/lib/src/windows/visual_studio.dart'
+        src=vs.read_text(encoding='utf8')
+        gen="17 => 'Visual Studio 17 2022',"
+        if gen not in src: raise RuntimeError('Flutter VS generator drift')
+        vs.write_text(src.replace(gen,"18 => 'Visual Studio 18 2026',\n      "+gen),encoding='utf8')
     run(sys.executable,'overlay/apply.py',UP)
     run('flutter','config','--no-analytics',cwd=APP)
     run('flutter','pub','get',cwd=APP)

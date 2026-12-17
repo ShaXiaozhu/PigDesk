@@ -12,7 +12,13 @@ if (!(Get-Command python -ErrorAction SilentlyContinue)) { Install-BuildPackage 
 if (!(Get-Command gcc -ErrorAction SilentlyContinue)) { Install-BuildPackage 'mingw' }
 if (!(Get-Command go -ErrorAction SilentlyContinue)) { Install-BuildPackage 'golang' }
 if (!(Get-Command rustup -ErrorAction SilentlyContinue)) { Install-BuildPackage 'rustup.install' }
-if (!(Test-Path 'C:\Program Files\LLVM\bin\libclang.dll')) { Install-BuildPackage 'llvm' }
+if ($env:PIG_PHASE -eq 'package') {
+    # Keep libclang compatible with the pinned bindgen 0.65 generator.
+    choco install llvm --version=18.1.8 --allow-downgrade -y --no-progress
+    if ($LASTEXITCODE -notin 0,3010) { throw 'Could not install LLVM 18' }
+    & 'C:\Program Files\LLVM\bin\clang.exe' --version
+    $env:CMAKE_POLICY_VERSION_MINIMUM='3.5'
+}
 $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
 $env:Path = "$HOME\.cargo\bin;$env:LIBCLANG_PATH;$env:Path"
 $env:GOTOOLCHAIN = 'go1.25.5+auto'
