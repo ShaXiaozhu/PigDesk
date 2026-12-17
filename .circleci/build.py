@@ -42,6 +42,7 @@ def prepare():
         media()
         os.environ['VCPKG_DEFAULT_TRIPLET']='x64-windows-static'
         shutil.unpack_archive(STAGE/'media.zip',VCPKG)
+        verify_media()
         os.environ['PATH']=str(STAGE)+os.pathsep+os.environ['PATH']
         shutil.copy2(STAGE/'pigdesk.dll',ROOT)
     else:
@@ -82,8 +83,15 @@ def network():
     run('go','test','-mod=mod','./native',CGO_ENABLED='1',CC='gcc')
     run('go','build','-mod=mod','-trimpath','-buildmode=c-shared','-o','pigdesk.dll','./native',CGO_ENABLED='1',CC='gcc')
 
+def verify_media():
+    inc=VCPKG/'installed/x64-windows-static/include/libavutil/pixfmt.h'
+    if not inc.is_file():
+        raise FileNotFoundError(inc)
+
 def build_media():
-    proc=subprocess.Popen([str(VCPKG/'vcpkg.exe'),'install','--triplet','x64-windows-static','--x-install-root='+str(VCPKG/'installed')],cwd=UP,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf8',errors='replace')
+    # The pinned manifest lists desktop FFmpeg as a host dependency.
+    os.environ['VCPKG_DEFAULT_HOST_TRIPLET']='x64-windows-static'
+    proc=subprocess.Popen([str(VCPKG/'vcpkg.exe'),'install','--triplet','x64-windows-static','--host-triplet','x64-windows-static','--x-install-root='+str(VCPKG/'installed')],cwd=UP,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf8',errors='replace')
     errors=[]
     for line in proc.stdout:
         print(line,end='',flush=True)
@@ -103,6 +111,7 @@ def windows():
         sys.exit(0)
     if PHASE=='media':
         build_media()
+        verify_media()
         shutil.make_archive(str(STAGE/'media'),'zip',VCPKG,'installed')
         sys.exit(0)
     if PHASE!='package':

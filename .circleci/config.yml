@@ -22,7 +22,7 @@ jobs:
     resource_class: windows.medium
     environment:
       PIG_PHASE: "media"
-      PIG_VERSION_RUN: "15"
+      PIG_VERSION_RUN: "16"
     steps:
       - checkout
       - run:
@@ -39,7 +39,7 @@ jobs:
     resource_class: windows.medium
     environment:
       PIG_PHASE: "tools"
-      PIG_VERSION_RUN: "15"
+      PIG_VERSION_RUN: "16"
     steps:
       - checkout
       - run:
@@ -56,7 +56,7 @@ jobs:
     resource_class: windows.medium
     environment:
       PIG_PHASE: "package"
-      PIG_VERSION_RUN: "15"
+      PIG_VERSION_RUN: "16"
     steps:
       - checkout
       - attach_workspace:
@@ -71,18 +71,20 @@ jobs:
 workflows:
   private-clients:
     jobs:
-      - android:
-          filters:
-            branches:
-              only: main
-      - start-windows:
+      - start-android:
           type: approval
           filters:
             branches:
               only: main
+      - android:
+          requires: [start-android]
       - win-media:
-          requires: [start-windows]
+          filters:
+            branches:
+              only: main
       - win-tools:
-          requires: [start-windows]
+          filters:
+            branches:
+              only: main
       - win-package:
           requires: [win-media, win-tools]
