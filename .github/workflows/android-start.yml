@@ -80,16 +80,17 @@ jobs:
           apksigner sign --ks tmp.jks --ks-pass pass:android test.apk
           cat >run.sh <<'SH'
           set -eu
-          adb install test.apk
+          adb install --no-incremental test.apk
           adb logcat -c
           adb shell am start -n io.pigdesk.check/.Main
           for i in $(seq 1 75); do
             logs=$(adb logcat -d -s PigCheck:I)
             if grep -q AUTH_READY <<<"$logs"; then echo AUTH_READY; exit 0; fi
             if grep -q CHECK_FAILED <<<"$logs"; then echo "$logs"; exit 1; fi
+            adb shell pidof io.pigdesk.check >/dev/null || break
             sleep 1
           done
-          adb logcat -d -s AndroidRuntime:E libc:F | tail -40
+          adb logcat -d | grep -Ei 'panic:|fatal error|GoLog|GoStd|AndroidRuntime|libc +:|DEBUG +:|pigdesk.check|tailscale' | sed -E 's#https?://[^ ]+#REDACTED#g' | head -110
           exit 1
           SH
       - uses: reactivecircus/android-emulator-runner@v2
