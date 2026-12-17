@@ -2,7 +2,7 @@ version: 2.1
 jobs:
   android:
     machine:
-      image: android:current
+      image: android:default
     resource_class: large
     environment:
       PIG_PIPELINE: "<< pipeline.number >>"
@@ -38,7 +38,13 @@ workflows:
           filters:
             branches:
               only: main
+      - start-windows:
+          type: approval
+          filters:
+            branches:
+              only: main
       - windows:
+          requires: [start-windows]
           filters:
             branches:
               only: main
