@@ -84,6 +84,13 @@ def android():
     libs.mkdir(parents=True,exist_ok=True)
     for src in (ROOT/'out/libpigdesk.so',UP/'target/aarch64-linux-android/release/liblibrustdesk.so',tool/'sysroot/usr/lib/aarch64-linux-android/libc++_shared.so'):
         shutil.copy2(src,libs)
+    props=APP/'android/gradle.properties'
+    text=props.read_text()
+    if 'org.gradle.jvmargs=-Xmx1024M' not in text:
+        raise RuntimeError('Unexpected upstream Gradle memory settings')
+    props.write_text(text.replace('org.gradle.jvmargs=-Xmx1024M',
+        'org.gradle.jvmargs=-Xmx5120m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8')+
+        '\norg.gradle.workers.max=2\norg.gradle.parallel=false\n')
     gradle=APP/'android/app/build.gradle'
     src=gradle.read_text().replace('signingConfigs.release','signingConfigs.debug').replace('applicationId "io.github.shaxiaozhu.pigdesk"','applicationId "io.github.shaxiaozhu.pigdesk.directory"')
     if 'applicationId "io.github.shaxiaozhu.pigdesk.directory"' not in src:
@@ -101,7 +108,7 @@ def android():
     return apk
 
 if __name__=='__main__':
-    number=max(14,11+int(os.environ['PIG_PIPELINE']))
+    number=15  # Keep both clients on the same version through packaging retries.
     os.environ.update(GITHUB_RUN_NUMBER=str(number),GITHUB_RUN_ATTEMPT='1',
         VCPKG_ROOT=str(VCPKG),VCPKG_BINARY_SOURCES='clear',FLUTTER_ROOT=str(SDK),
         PATH=str(SDK/'bin')+os.pathsep+os.environ['PATH'],CARGO_PROFILE_RELEASE_DEBUG='0',
