@@ -5,7 +5,7 @@ jobs:
       image: android:default
     resource_class: large
     environment:
-      PIG_VERSION_RUN: "17"
+      PIG_PIPELINE: "<< pipeline.number >>"
     steps:
       - checkout
       - run:
@@ -15,6 +15,11 @@ jobs:
       - store_artifacts:
           path: bundle
           destination: android
+      - persist_to_workspace:
+          root: .
+          paths:
+            - bundle/PigDesk-Directory.apk
+            - bundle/PigDesk-Directory.apk.sha256
   win-media:
     machine:
       image: windows-server-2022-gui:current
@@ -22,7 +27,7 @@ jobs:
     resource_class: windows.medium
     environment:
       PIG_PHASE: "media"
-      PIG_VERSION_RUN: "17"
+      PIG_PIPELINE: "<< pipeline.number >>"
     steps:
       - checkout
       - run:
@@ -39,7 +44,7 @@ jobs:
     resource_class: windows.medium
     environment:
       PIG_PHASE: "tools"
-      PIG_VERSION_RUN: "17"
+      PIG_PIPELINE: "<< pipeline.number >>"
     steps:
       - checkout
       - run:
@@ -56,7 +61,7 @@ jobs:
     resource_class: windows.medium
     environment:
       PIG_PHASE: "package"
-      PIG_VERSION_RUN: "17"
+      PIG_PIPELINE: "<< pipeline.number >>"
     steps:
       - checkout
       - attach_workspace:
@@ -68,6 +73,24 @@ jobs:
       - store_artifacts:
           path: bundle
           destination: windows
+      - persist_to_workspace:
+          root: .
+          paths:
+            - bundle/PigDesk-windows-x64.zip
+            - bundle/PigDesk-windows-x64.zip.sha256
+  upload-draft:
+    docker:
+      - image: cimg/python:3.12
+    resource_class: small
+    environment:
+      PIG_PIPELINE: "<< pipeline.number >>"
+    steps:
+      - checkout
+      - attach_workspace:
+          at: /tmp/pigdesk-out
+      - run:
+          name: Upload verified binaries to private PigDesk draft
+          command: python3 -I .circleci/draft.py
 workflows:
   private-clients:
     jobs:
@@ -85,3 +108,9 @@ workflows:
               only: main
       - win-package:
           requires: [win-media, win-tools]
+      - upload-draft:
+          context: pigdesk-release
+          requires: [android, win-package]
+          filters:
+            branches:
+              only: main

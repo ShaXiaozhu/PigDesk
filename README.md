@@ -77,3 +77,11 @@ Windows 文件属性、Android 应用版本、关于页及发布标签共用客�
 当前仓库为私有，匿名 API 无法比较私有版本。请在「关于 → 检查更新」打开项目发布页，使用有权限的 GitHub 账号查看。浏览器登录状态不会传给客户端。测试草稿只能由有权限的用户查看。临时签名的 Android 包无法保证覆盖安装。
 
 可在「检查更新 → 私有更新设置」中选择配置仅限本仓库、Contents 只读的 GitHub 细粒度令牌以比较已发布版本。令牌只传给 api.github.com，不跟随重定向。应用会验证接口能否读取，权限范围由用户在 GitHub 控制。Android 使用 Keystore、Windows 使用 DPAPI 加密保存。清除本机令牌或退出 PigDesk 账号会清除本机副本。未设置时可直接打开浏览器查看，不影响 Tailscale 远控。
+
+## CircleCI 自动归档
+
+主分支的 Android 和 Windows 作业分别生成二进制及 SHA-256 文件。版本沿用第 11 条流水线对应 0.1.17+1 的编号规则，流水线序号加 6，重试同一流水线不增加版本号。
+
+两个平台均成功后，独立的 upload-draft 作业将两个文件写入 ShaXiaozhu/PigDesk 私有 Releases 草稿。脚本会复核仓库可见性、提交、草稿状态、文件大小和 GitHub 返回的 SHA-256，不公开发布，不删除或替换冲突附件。失败时在原工作流中选择 Rerun failed jobs，仅重试失败的任务。工作区过期或重编译导致文件变化时，使用新的流水线版本。
+
+仅 upload-draft 使用 pigdesk-release 上下文。限制为 PigDesk 项目、main 分支、禁用 SSH 调试与 API 触发。GitHub 细粒度令牌只选择本仓库，授予 Contents 读写，保存在上下文变量 PIGDESK_RELEASE_TOKEN 中。令牌到期前在 GitHub 轮换并更新 CircleCI，切勿将值放入仓库、聊天、构建日志或客户端。该权限也能改写仓库内容，必须限制主分支及流水线配置的修改权限。私有草稿不会出现在客户端正式版本更新检查中。

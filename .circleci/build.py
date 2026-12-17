@@ -178,7 +178,7 @@ def verify_android_libs(z, loader):
         print('Verified Android arm64',lib)
 
 if __name__=='__main__':
-    number=int(os.environ.get('PIG_VERSION_RUN','15'))
+    number=int(os.environ['PIG_PIPELINE']) + 6  # pipeline 11 shipped 0.1.17
     os.environ.update(GITHUB_RUN_NUMBER=str(number),GITHUB_RUN_ATTEMPT='1',
         VCPKG_ROOT=str(VCPKG),VCPKG_BINARY_SOURCES='clear',FLUTTER_ROOT=str(SDK),
         PATH=str(SDK/'bin')+os.pathsep+os.environ['PATH'],CARGO_PROFILE_RELEASE_DEBUG='0',
