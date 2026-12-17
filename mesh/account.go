@@ -52,7 +52,7 @@ func (s *session) CloseWrite()error{return s.Conn.(*net.TCPConn).CloseWrite()}
 // Called with mu held.
 func (n *Node) allowed(id string) bool{
  if !n.host || n.info.Signout!="" || n.info.State!="Running"{return false}
- for _,p:=range n.info.Peers{if p.ID==id{return true}}
+ for _,p:=range n.info.Peers{if p.ID==id && !p.Removed{return true}}
  return false
 }
 func (n *Node) prune(){

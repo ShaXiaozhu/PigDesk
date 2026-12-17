@@ -18,7 +18,7 @@ import (
  "tailscale.com/tsnet"
 )
 
-type Peer struct{ ID,Name,IP,OS string; Online bool }
+type Peer struct{ ID,Name,IP,OS string; Online bool; Alias string; Removed bool }
 type Info struct{ Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
  stopInbound context.CancelFunc
@@ -27,6 +27,7 @@ type Node struct{
  epoch uint64
  dialProbe func()error
  dir string
+ book book
  saved bookmark
  mu sync.Mutex
  server *tsnet.Server
@@ -45,6 +46,7 @@ func New(dir string,host bool)(*Node,error){
  if runtime.GOOS=="android" {
   if err:=os.Setenv("TS_LOGS_DIR",dir);err!=nil{return nil,err}
  }
+ records,err:=loadBook(dir);if err!=nil{return nil,err}
  name:="pigdesk-phone"
  if host{
   name="pigdesk-windows"
@@ -53,7 +55,7 @@ func New(dir string,host bool)(*Node,error){
  quiet:=func(string,...any){}
  s:=&tsnet.Server{Dir:dir,Hostname:name,UserLogf:quiet,Logf:quiet}
  ctx,stop:=context.WithCancel(context.Background())
- n:=&Node{host:host,dir:dir,saved:loadBookmark(dir),ctx:ctx,stop:stop,server:s,done:make(chan struct{}),info:Info{State:"Starting"}}
+ n:=&Node{book:records,host:host,dir:dir,saved:loadBookmark(dir),ctx:ctx,stop:stop,server:s,done:make(chan struct{}),info:Info{State:"Starting"}}
  go n.run()
  return n,nil
 }
@@ -67,7 +69,7 @@ func (n *Node) Select(id string)bool{
  n.mu.Lock();defer n.mu.Unlock()
  if id!=""{
   ok:=false
-  for _,p:=range n.info.Peers{if p.ID==id{ok=true;break}}
+  for _,p:=range n.info.Peers{if p.ID==id && !p.Removed{ok=true;break}}
   if !ok{return false}
  }
  if id!="" && n.info.Selected==id{return true}
@@ -91,7 +93,7 @@ func peers(st *ipnstate.Status,selected string)([]Peer,string,string){
   if !owned(st.Self,p){continue}
   for _,ip:=range p.TailscaleIPs{
    dest,err:=target(ip);if err!=nil{continue}
-   list=append(list,Peer{string(p.ID),p.HostName,ip.String(),p.OS,p.Online})
+   list=append(list,Peer{ID:string(p.ID),Name:p.HostName,IP:ip.String(),OS:p.OS,Online:p.Online})
    if string(p.ID)==selected{
     addr=dest
     switch {case p.CurAddr!="":route="Direct";case p.Active && (p.Relay!=""||p.PeerRelay!=""):route="Relay";default:route="Unknown"}
@@ -163,6 +165,7 @@ func (n *Node) run(){
    n.info.Saved=""
    if self!="" && self==n.saved.Owner{n.info.Saved=n.saved.Peer}
    list,addr,route:=peers(st,id)
+   n.decorate(list)
    n.info.Peers=list
    n.prune()
    if id!="" && addr=="" {n.info.Selected="";id=""}

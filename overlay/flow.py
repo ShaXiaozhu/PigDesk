@@ -77,3 +77,18 @@ def account(name,s):
                 leading: const Icon(Icons.devices),
                 onPressed: (context) { showPigDesk(context); },"""+s[b:]
     return s
+
+TABS='flutter/lib/common/widgets/peer_tab_page.dart'
+def tabs(s):
+    left=s.index('    _TabEntry(\n        AddressBook(')
+    right=s.index('  ];\n  RelativeRect?',left)
+    if 'MyGroup(' not in s[left:right]: raise ValueError('missing device tab')
+    s=s[:left]+"""    _TabEntry(const PigDeskDirectory(onlineOnly: false, key: ValueKey('pig-book'))),
+    _TabEntry(const PigDeskDirectory(onlineOnly: true, key: ValueKey('pig-online'))),
+"""+s[right:]
+    s="import '../../pigdesk.dart';\n"+s
+    return once(s,'                    if (stateGlobal.isPortrait.isTrue)\n                      ..._portraitRightActions(context)',"""                    if (model.currentTab == PeerTabIndex.ab.index ||
+                        model.currentTab == PeerTabIndex.group.index)
+                      const SizedBox.shrink()
+                    else if (stateGlobal.isPortrait.isTrue)
+                      ..._portraitRightActions(context)""")

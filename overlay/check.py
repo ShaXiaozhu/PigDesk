@@ -4,12 +4,12 @@ import sys
 import tempfile
 import urllib.request
 from pathlib import Path
-from apply import SETTINGS, apply, MOBILE, WINDOWS, SERVER, OUT, MANIFEST, GRADLE, CLIENT, IO, CONN, ACTIVITY
+from apply import TABS, SETTINGS, apply, MOBILE, WINDOWS, SERVER, OUT, MANIFEST, GRADLE, CLIENT, IO, CONN, ACTIVITY
 
 REV = '7d06de00fb29fcc2cfc93a722a1fe506923b1f74'
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    for name in [MOBILE, WINDOWS, SERVER, MANIFEST, GRADLE, CLIENT, IO, CONN, ACTIVITY, *SETTINGS]:
+    for name in [MOBILE, WINDOWS, SERVER, MANIFEST, GRADLE, CLIENT, IO, CONN, ACTIVITY, TABS, *SETTINGS]:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         if len(sys.argv) > 1:
@@ -21,6 +21,9 @@ with tempfile.TemporaryDirectory() as tmp:
         path.write_bytes(data)
     apply(root)
     assert 'android:allowBackup="false"' in (root / MANIFEST).read_text()
+    directory=(root/TABS).read_text()
+    assert directory.count('PigDeskDirectory(')==2
+    assert 'AddressBook(' not in directory and 'MyGroup(' not in directory
     for name in (MOBILE, WINDOWS):
         assert (root / name).read_text().count('const PigDeskButton()') == 1
     rust = (root / SERVER).read_text().split('async fn direct_server(')[1].split('enum Sink')[0]

@@ -1,7 +1,7 @@
 """Apply only to an unmodified RustDesk 1.4.4 checkout."""
 from pathlib import Path
 import sys
-from flow import account, SETTINGS, flow, IO, CONN, ACTIVITY
+from flow import tabs, TABS, account, SETTINGS, flow, IO, CONN, ACTIVITY
 
 HERE = Path(__file__).resolve().parent
 DART = 'flutter/lib/'
@@ -51,6 +51,7 @@ def apply(root):
         if name.endswith('.dart'):
             changed = "import '../../pigdesk.dart';\n" + changed
         changes[path] = flow(name,changed)
+    changes[root/TABS]=tabs((root/TABS).read_text(encoding='utf-8'))
     for name in SETTINGS:
         changes[root/name]=account(name,(root/name).read_text(encoding='utf-8'))
     for name in [IO,CONN,ACTIVITY]:

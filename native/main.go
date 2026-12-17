@@ -65,3 +65,10 @@ func PigLogout(){
  lock.Lock();defer lock.Unlock()
  if node!=nil {node.Logout()}
 }
+
+//export PigEditDevice
+func PigEditDevice(cmd *C.char) C.int{
+ lock.Lock();defer lock.Unlock()
+ if node!=nil && cmd!=nil && node.Edit(C.GoString(cmd)){return 1}
+ return 0
+}
