@@ -8,6 +8,8 @@ import (
  "os"
  "path/filepath"
  "sort"
+ "regexp"
+ "strings"
  "sync"
  "time"
 
@@ -16,7 +18,7 @@ import (
 )
 
 type Peer struct{ ID,Name,IP string; Online bool }
-type Info struct{ Millis int64; Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
+type Info struct{ Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
  epoch uint64
  dialProbe func()error
@@ -88,13 +90,20 @@ func peers(st *ipnstate.Status,selected string)([]Peer,string,string){
  sort.Slice(list,func(i,j int)bool{return list[i].ID<list[j].ID})
  return list,addr,route
 }
+func (n *Node) startupError(stage string, err error) {
+ detail:=strings.ReplaceAll(err.Error(),n.dir,"<private>")
+ detail=regexp.MustCompile(`(?i)(https?://|tskey-|nodekey:|privkey:|mkey:|machinekey:)[^[:space:]]+`).ReplaceAllString(detail,"<hidden>")
+ if len(detail)>300 {detail=detail[:300]}
+ n.mu.Lock();defer n.mu.Unlock()
+ n.info=Info{State:stage,Detail:detail}
+}
 func (n *Node) run(host bool){
  defer close(n.done)
  s:=n.server
- if err:=s.Start();err!=nil{ n.fail("Start failed");return }
+ if err:=s.Start();err!=nil{ n.startupError("Start failed",err);return }
  defer s.Close()
  lc,err:=s.LocalClient()
- if err!=nil{n.fail("Local API failed");return}
+ if err!=nil{n.startupError("Local API failed",err);return}
  tick:=time.NewTicker(time.Second);defer tick.Stop()
  var current string
  var end func()

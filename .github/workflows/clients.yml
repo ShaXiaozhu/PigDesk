@@ -164,11 +164,15 @@ jobs:
           export PATH="$JAVA_HOME/bin:$PATH"
           cd flutter
           sed -i 's/signingConfigs.release/signingConfigs.debug/g' android/app/build.gradle
+          # Keep the separately signed network test alongside the original preview.
+          sed -i 's/applicationId "io.github.shaxiaozhu.pigdesk"/applicationId "io.github.shaxiaozhu.pigdesk.netfix"/' android/app/build.gradle
+          sed -i 's/android:label="PigDesk"/android:label="PigDesk NetFix"/' android/app/src/main/AndroidManifest.xml
+          grep -F 'applicationId "io.github.shaxiaozhu.pigdesk.netfix"' android/app/build.gradle
           flutter build apk --release --target-platform android-arm64 --split-per-abi
           mkdir -p ../../bundle
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ../../bundle/PigDesk-test.apk
-          unzip -t ../../bundle/PigDesk-test.apk >/dev/null
-          unzip -Z1 ../../bundle/PigDesk-test.apk | grep 'lib/arm64-v8a/libpigdesk.so'
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ../../bundle/PigDesk-NetFix.apk
+          unzip -t ../../bundle/PigDesk-NetFix.apk >/dev/null
+          unzip -Z1 ../../bundle/PigDesk-NetFix.apk | grep 'lib/arm64-v8a/libpigdesk.so'
       - if: runner.os == 'Windows'
         name: Build Windows network DLL with MinGW
         shell: pwsh
@@ -217,7 +221,7 @@ jobs:
             const {data: release} = await github.rest.repos.getRelease(opts)
             if (!release.draft || release.target_commitish !== context.sha ||
                 !(await github.rest.repos.get(context.repo)).data.private) throw Error('Unexpected draft or visibility')
-            const name = process.platform === 'win32' ? 'PigDesk-windows-x64.zip' : 'PigDesk-test.apk'
+            const name = process.platform === 'win32' ? 'PigDesk-windows-x64.zip' : 'PigDesk-NetFix.apk'
             const data = fs.readFileSync('bundle/' + name)
             const hash = crypto.createHash('sha256').update(data).digest('hex')
             const {data: asset} = await github.rest.repos.uploadReleaseAsset({...opts, name, data})

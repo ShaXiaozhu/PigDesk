@@ -65,6 +65,7 @@ class _Bridge {
       ? DynamicLibrary.open('${File(Platform.resolvedExecutable).parent.path}\\pigdesk.dll')
       : DynamicLibrary.open('libpigdesk.so');
 
+  late final stop = lib.lookupFunction<Void Function(), void Function()>('PigStop');
   late final start = lib.lookupFunction<Int32 Function(Pointer<Utf8>, Int32),
       int Function(Pointer<Utf8>, int)>('PigStart');
   late final select = lib.lookupFunction<Int32 Function(Pointer<Utf8>),
@@ -213,6 +214,10 @@ class _DevicesState extends State<_Devices> {
     try {
       final dir = await getApplicationSupportDirectory();
       if (!mounted) return;
+      if (_bridge != null) {
+        _bridge!.stop();
+        _bridge = null;
+      }
       final b = _Bridge();
       if (b.send('${dir.path}/pigdesk-network', init: true) == 0) {
         throw StateError('start');
@@ -254,7 +259,14 @@ class _DevicesState extends State<_Devices> {
               child: Text(_starting ? '正在启动…' : '启用内置组网')),
           ] else ...[
             Text('网络状态  ${info["State"]}'),
-            SelectableText('本机编号  ${info["Self"]}'),
+            if (info['State'] == 'Start failed' || info['State'] == 'Local API failed') ...[
+              const Text('内置组网启动失败。请检查手机网络后重试。'),
+              SelectableText(info['Detail']?.toString() ?? ''),
+              ElevatedButton(onPressed: _starting ? null : start,
+                child: Text(_starting ? '正在启动…' : '重新启动组网')),
+            ],
+            if ((info['Self'] ?? '').isNotEmpty)
+              SelectableText('本机编号  ${info["Self"]}'),
             if (auth != null && auth.scheme == 'https' &&
                 ['login.tailscale.com','controlplane.tailscale.com'].contains(auth.host))
               ElevatedButton(onPressed: () async {
