@@ -29,10 +29,11 @@ jobs:
         uses: actions/github-script@v8
         with:
           script: |
+            const version = '0.1.' + context.runNumber + '+' + process.env.GITHUB_RUN_ATTEMPT
             const {data} = await github.rest.repos.createRelease({
               ...context.repo, target_commitish: context.sha,
-              tag_name: 'preview-' + context.runId + '-' + process.env.GITHUB_RUN_ATTEMPT,
-              name: 'PigDesk · Android / Windows test #' + context.runNumber,
+              tag_name: 'pigdesk-v' + version,
+              name: 'PigDesk ' + version + ' · Android / Windows',
               draft: true, prerelease: true,
               body: '测试版，尚未完成跨网真机验证。Android 使用临时签名。Windows 请完整解压后在独立环境测试。源代码 ' + context.sha
             })
@@ -90,7 +91,7 @@ jobs:
           cd upstream/flutter
           git -C "$FLUTTER_ROOT" apply --ignore-space-change "$(pwd)/../.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
           flutter pub get
-          dart analyze lib/pigdesk.dart
+          dart analyze lib/pigdesk.dart lib/pig_update.dart
       - uses: dtolnay/rust-toolchain@stable
       - name: Check pinned Rust dependencies
         working-directory: upstream

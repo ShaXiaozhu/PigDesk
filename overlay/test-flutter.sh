@@ -4,7 +4,7 @@ set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/lib" "$tmp/test"
-cp overlay/pigdesk.dart "$tmp/lib/"
+cp overlay/pigdesk.dart overlay/pig_update.dart "$tmp/lib/"
 cd "$tmp"
 cat >pubspec.yaml <<'YAML'
 name: pigdesk_check
@@ -34,7 +34,25 @@ cat >test/dialog_test.dart <<'DART'
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk_check/pigdesk.dart';
+import 'package:pigdesk_check/pig_update.dart';
 void main() {
+  test('project update ignores draft, unrelated tag and wrong platform', () {
+    Map release(String tag, String name, {bool draft = false}) => {
+      'tag_name':tag,'draft':draft,
+      'assets':[{'name':name,'state':'uploaded','size':3}]
+    };
+    final data = [
+      release('pigdesk-v0.1.12+1','a',draft:true),
+      release('pigdesk-v0.1.11+1','w'),
+      release('pigdesk-v0.1.9+4','a'),
+      release('pigdesk-v0.1.10+2','a'),
+      release('pigdesk-v0.1.10+1','a'),
+      release('v1.5.5','a')
+    ];
+    expect(pigLatest(data,'a'),'0.1.10+2');
+    expect(pigLatest(data,'w'),'0.1.11+1');
+    expect(pigLatest(data,'x'),isNull);
+  });
   final nodes = [
     {'ID':'unique-A','OS':'windows','Name':'pigdesk-pc','Online':true,'Alias':'家里电脑'},
     {'ID':'unique-B','OS':'windows','Name':'pigdesk-pc','Online':false,'Alias':'办公室'},

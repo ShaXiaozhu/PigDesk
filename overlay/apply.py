@@ -1,4 +1,5 @@
 """Apply only to an unmodified RustDesk 1.4.4 checkout."""
+from release import release
 from pathlib import Path
 import sys
 from flow import tabs, TABS, account, SETTINGS, flow, IO, CONN, ACTIVITY
@@ -61,6 +62,7 @@ def apply(root):
     if (root / OUT).exists():
         raise FileExistsError(OUT)
     changes[root / OUT] = (HERE / 'pigdesk.dart').read_text(encoding='utf-8')
+    release(root,changes,HERE,MOBILE,WINDOWS,SERVER)
     for path, content in changes.items():
         path.write_text(content, encoding='utf-8')
 
