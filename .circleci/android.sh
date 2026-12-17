@@ -15,4 +15,6 @@ curl -fsSL --retry 3 https://go.dev/dl/go1.25.5.linux-amd64.tar.gz | tar -xz -C 
 if ! command -v rustup >/dev/null; then curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal; fi
 rustup toolchain install stable --profile minimal
 rustup default stable
+rustup component add rustfmt
+rustfmt --version
 python3 .circleci/build.py
