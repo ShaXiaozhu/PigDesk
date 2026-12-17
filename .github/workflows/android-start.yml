@@ -83,6 +83,7 @@ jobs:
           adb install --no-incremental test.apk
           adb logcat -c
           adb shell am start -n io.pigdesk.check/.Main
+          sleep 6
           for i in $(seq 1 75); do
             logs=$(adb logcat -d -s PigCheck:I)
             if grep -q AUTH_READY <<<"$logs"; then echo AUTH_READY; exit 0; fi
@@ -90,7 +91,8 @@ jobs:
             adb shell pidof io.pigdesk.check >/dev/null || break
             sleep 1
           done
-          adb logcat -d | grep -Ei 'panic:|fatal error|GoLog|GoStd|AndroidRuntime|libc +:|DEBUG +:|pigdesk.check|tailscale' | sed -E 's#https?://[^ ]+#REDACTED#g' | head -110
+          sleep 3
+          adb logcat -d | grep -Ei 'panic:|fatal error|GoLog|GoStd|AndroidRuntime|libc +:|DEBUG +:|pigdesk.check|tailscale' | sed -E 's#https?://[^ ]+#REDACTED#g' | tail -160
           exit 1
           SH
       - uses: reactivecircus/android-emulator-runner@v2
