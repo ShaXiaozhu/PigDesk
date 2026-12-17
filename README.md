@@ -4,6 +4,15 @@
 
 **开发预览 · 仅供测试。** 提供网络库、RustDesk 源码补丁、扫码界面和完整客户端构建流程。尚未完成跨网真机测试。暂不适合无人值守或生产部署。
 
+## 地址簿和可访问的设备
+
+Windows 和 Android 首页的地址簿显示同账号 Windows 电脑，在线优先。「可访问的设备」只显示 Tailscale 标记为在线的 Windows 电脑。在线状态无法保证远程桌面可用，点击连接时还会检查 PigDesk 的私网通道。「我的设备」将手机等节点折叠在「其他设备」中。
+
+- 在设备右边点「⋮」可以编辑备注、查看原名、IP 和设备编号。备注留空恢复原名。搜索支持备注、名称、IP 及编号。
+- 备注和删除记录按本机身份及远端设备编号保存在本机，三个入口共用。不同客户端不会同步。重装生成新节点时按新设备处理。
+- 「删除设备」确认后会在本机移除该设备、清除对应快捷登录并断开相关 PigDesk 私网连接。对方也不能再通过本机的 PigDesk 私网通道连接。原生数字 ID、其他客户端和 Tailscale 账号中的设备不受影响。
+- 从「我的设备 → 已删除」可恢复仍在同账号网络中的设备，密码需重新保存。若要从整个网络移除旧节点，请通过「设备详情」进入 Tailscale 管理控制台，核对 IP 后执行移除。
+
 ## 使用 Tailscale 账号连接
 
 1. 在 Windows 首页点「Tailscale · 我的设备」，在 Android 首页点「设备」，或从设置的账号入口进入。点「使用 Tailscale 登录」并在系统浏览器授权。首次登录后，打开应用时会尝试恢复组网。请勿复制应用支持目录下的 `pigdesk-network`。
@@ -19,7 +28,7 @@
 
 ## 客户端构建
 
-[客户端流水线](https://github.com/ShaXiaozhu/PigDesk/actions/workflows/clients.yml) 使用独立工作目录检出指定上游代码、应用补丁、生成 Flutter/Rust 绑定并构建 Android arm64 和 Windows x64。主分支的自动构建将测试包保存至[私有 Release 草稿](https://github.com/ShaXiaozhu/PigDesk/releases)，不公开发布。手动运行可选择平台及是否保存。草稿创建早于编译完成，请检查对应任务的上传步骤是否成功。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件名` 核对上传日志中的 hash。Windows 目标是便携 ZIP，需完整解压，不能只取 EXE。APK 用临时调试密钥，不能作为正式更新包。Android 使用独立应用 ID `io.github.shaxiaozhu.pigdesk.account`，Windows 尚未隔离所有 RustDesk 配置和服务，建议在独立测试环境验证。
+[客户端流水线](https://github.com/ShaXiaozhu/PigDesk/actions/workflows/clients.yml) 使用独立工作目录检出指定上游代码、应用补丁、生成 Flutter/Rust 绑定并构建 Android arm64 和 Windows x64。主分支的自动构建将测试包保存至[私有 Release 草稿](https://github.com/ShaXiaozhu/PigDesk/releases)，不公开发布。手动运行可选择平台及是否保存。草稿创建早于编译完成，请检查对应任务的上传步骤是否成功。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件名` 核对上传日志中的 hash。Windows 目标是便携 ZIP，需完整解压，不能只取 EXE。APK 用临时调试密钥，不能作为正式更新包。Android 使用独立应用 ID `io.github.shaxiaozhu.pigdesk.directory`，Windows 尚未隔离所有 RustDesk 配置和服务，建议在独立测试环境验证。
 
 ## 构建和验证
 
