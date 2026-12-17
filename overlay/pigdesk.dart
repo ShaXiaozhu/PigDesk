@@ -169,7 +169,7 @@ Future<String?> _credential(String method, String pair, {String secret = '', boo
     if (await d.exists()) await d.delete(recursive: true);
     return null;
   }
-  if (!RegExp(r'^[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$').hasMatch(pair)) throw StateError('pair');
+  if (pair != _releaseKey && !RegExp(r'^[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$').hasMatch(pair)) throw StateError('pair');
   final f = File('${d.path}/${base64Url.encode(utf8.encode(pair))}.bin');
   if (method == 'forget' || (method == 'save' && secret.isEmpty)) {
     if (await f.exists()) await f.delete();
@@ -177,7 +177,7 @@ Future<String?> _credential(String method, String pair, {String secret = '', boo
   }
   if (method == 'read' && !await f.exists()) return null;
   final value = method == 'save' ? secret : await f.readAsString();
-  final bridge = _bridge!;
+  final bridge = _bridge ?? _Bridge();
   final k = pair.toNativeUtf8();
   final v = value.toNativeUtf8();
   try {
@@ -645,3 +645,8 @@ class _DevicesState extends State<_Devices> {
     );
   }
 }
+
+
+const _releaseKey = 'pigdesk-release-v1';
+Future<String?> pigReleaseKey(String method, {String secret = ''}) =>
+    _credential(method, _releaseKey, secret: secret);

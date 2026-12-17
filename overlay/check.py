@@ -33,6 +33,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert f'versionName "{version}"' in (root/GRADLE).read_text()
     assert f"const pigVersion = '{version}'" in (root/'flutter/lib/pig_update.dart').read_text()
     assert f'VERSION_AS_STRING "{version}"' in (root/'flutter/windows/runner/Runner.rc').read_text()
+    update=(root/'flutter/lib/pig_update.dart').read_text()
+    assert "Uri.https('api.github.com'" in update and 'followRedirects = false' in update
+    assert 'pigdesk-release-v1' in (root/OUT).read_text()
+    assert 'pigdesk-release-v1' in (root/ACTIVITY).with_name("PigVault.kt").read_text()
     directory=(root/TABS).read_text()
     assert directory.count('PigDeskDirectory(')==2
     assert 'AddressBook(' not in directory and 'MyGroup(' not in directory

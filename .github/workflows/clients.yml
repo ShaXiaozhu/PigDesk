@@ -91,7 +91,8 @@ jobs:
           cd upstream/flutter
           git -C "$FLUTTER_ROOT" apply --ignore-space-change "$(pwd)/../.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
           flutter pub get
-          dart analyze lib/pigdesk.dart lib/pig_update.dart
+          dart analyze lib/pigdesk.dart
+          dart analyze lib/pig_update.dart
       - uses: dtolnay/rust-toolchain@stable
       - name: Check pinned Rust dependencies
         working-directory: upstream

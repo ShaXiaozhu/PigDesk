@@ -37,7 +37,7 @@ internal fun installPigVault(ctx: Context, messenger: BinaryMessenger) {
                     result.success(true)
                 }
                 "save" -> {
-                    require(pair.matches(Regex("[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}")))
+                    require(pair == "pigdesk-release-v1" || pair.matches(Regex("[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}")))
                     val value = call.argument<String>("secret") ?: ""
                     val edit = prefs.edit().remove(dataKey).remove(ivKey)
                     if (call.argument<Boolean>("auto") == true) edit.putString("pair",pair).putBoolean("auto",true)

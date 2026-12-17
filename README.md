@@ -75,3 +75,5 @@ install -Dm755 out/libpigdesk.so ../rustdesk-pigdesk/flutter/android/app/src/mai
 Windows 文件属性、Android 应用版本、关于页及发布标签共用客户端工作流的版本号 `0.1.构建序号+尝试次数`。远程桌面协议保留其原有版本以维持兼容。检查更新仅查询本仓库最近 100 条发布记录，按平台匹配完整上传的安装包，跳过草稿，包含已发布的预览版。不会自动执行下载文件。
 
 当前仓库为私有，匿名 API 无法比较私有版本。请在「关于 → 检查更新」打开项目发布页，使用有权限的 GitHub 账号查看。浏览器登录状态不会传给客户端。测试草稿只能由有权限的用户查看。临时签名的 Android 包无法保证覆盖安装。
+
+可在「检查更新 → 私有更新设置」中选择配置仅限本仓库、Contents 只读的 GitHub 细粒度令牌以比较已发布版本。令牌只传给 api.github.com，不跟随重定向。应用会验证接口能否读取，权限范围由用户在 GitHub 控制。Android 使用 Keystore、Windows 使用 DPAPI 加密保存。清除本机令牌或退出 PigDesk 账号会清除本机副本。未设置时可直接打开浏览器查看，不影响 Tailscale 远控。
