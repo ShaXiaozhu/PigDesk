@@ -59,3 +59,11 @@ func TestProtocol(t *testing.T){
     if readRequest(b){t.Fatal("unknown request accepted")}
     b.Close()
 }
+
+func TestRoleChangeRevokes(t *testing.T) {
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ n:=&Node{host:true,revoke:cancel,info:Info{Selected:"phone",Local:"listener",Check:"Ready"}}
+ n.SetHost(false)
+ if ctx.Err()==nil||n.host||n.info.Selected!=""||n.info.Local!=""||n.info.Check!=""{t.Fatal("role change retained authority")}
+}

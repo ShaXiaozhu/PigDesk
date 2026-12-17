@@ -53,3 +53,9 @@ func PigProbe() C.int {
     if node!=nil && node.Probe(){return 1}
     return 0
 }
+
+//export PigMode
+func PigMode(host C.int) {
+ lock.Lock(); defer lock.Unlock()
+ if node!=nil { node.SetHost(host!=0) }
+}

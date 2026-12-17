@@ -23,6 +23,14 @@ func target(ip netip.Addr) (string,error) {
 }
 
 func pipe(ctx context.Context, a,b net.Conn) {
+ // Limit local socket buffering without dropping encrypted bytes.
+ for _,c:=range []net.Conn{a,b}{
+  if tcp,ok:=c.(*net.TCPConn);ok {
+   _=tcp.SetNoDelay(true)
+   _=tcp.SetReadBuffer(65536)
+   _=tcp.SetWriteBuffer(65536)
+  }
+ }
  defer a.Close()
  defer b.Close()
  done := make(chan error,2)

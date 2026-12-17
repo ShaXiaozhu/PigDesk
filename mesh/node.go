@@ -21,6 +21,7 @@ import (
 type Peer struct{ ID,Name,IP string; Online bool }
 type Info struct{ Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
+ host bool
  epoch uint64
  dialProbe func()error
  dir string
@@ -47,8 +48,8 @@ func New(dir string,host bool)(*Node,error){
  quiet:=func(string,...any){}
  s:=&tsnet.Server{Dir:dir,Hostname:name,UserLogf:quiet,Logf:quiet}
  ctx,stop:=context.WithCancel(context.Background())
- n:=&Node{dir:dir,saved:loadBookmark(dir),ctx:ctx,stop:stop,server:s,done:make(chan struct{}),info:Info{State:"Starting"}}
- go n.run(host)
+ n:=&Node{host:host,dir:dir,saved:loadBookmark(dir),ctx:ctx,stop:stop,server:s,done:make(chan struct{}),info:Info{State:"Starting"}}
+ go n.run()
  return n,nil
 }
 func (n *Node) Close(){n.stop();<-n.done}
@@ -103,7 +104,14 @@ func (n *Node) startupError(stage string, err error) {
  n.mu.Lock();defer n.mu.Unlock()
  n.info=Info{State:stage,Detail:detail}
 }
-func (n *Node) run(host bool){
+func (n *Node) SetHost(host bool){
+ n.mu.Lock();defer n.mu.Unlock()
+ if n.host==host{return}
+ if n.revoke!=nil{n.revoke();n.revoke=nil}
+ n.host=host;n.epoch++;n.dialProbe=nil
+ n.info.Selected="";n.info.Check="";n.info.Local="";n.info.Route=""
+}
+func (n *Node) run(){
  defer close(n.done)
  s:=n.server
  if err:=s.Start();err!=nil{ n.startupError("Start failed",err);return }
@@ -122,6 +130,8 @@ func (n *Node) run(host bool){
   cancel()
   if err!=nil||st==nil{shutdown();n.fail("Status unavailable")}else{
    n.mu.Lock()
+   host:=n.host
+   generation:=n.epoch
    id:=n.info.Selected
    n.info.AuthURL=st.AuthURL
    n.info.State=st.BackendState
@@ -136,10 +146,11 @@ func (n *Node) run(host bool){
    n.info.Route=route
    n.mu.Unlock()
    key:=id+"/"+addr
+   if host{key="host/"+key}
    if addr==""||st.BackendState!="Running"{key=""}
    if key!=current{
     shutdown()
-    n.mu.Lock();n.info.Local="";n.epoch++;n.dialProbe=nil;n.info.Check="";n.mu.Unlock()
+    n.mu.Lock();n.info.Local="";n.dialProbe=nil;n.info.Check="";n.mu.Unlock()
     if key!=""{
      var l net.Listener
      var dial dialer
@@ -172,7 +183,7 @@ func (n *Node) run(host bool){
       end=func(){stop();<-ch}
       go func(){defer close(ch);_ = serve(life,l,dial)}()
       n.mu.Lock()
-      if n.info.Selected==id{n.info.Local=l.Addr().String();n.revoke=stop;if !host{n.dialProbe=probeFunc(life,dial)}}else{stop()}
+      if n.info.Selected==id && n.host==host && generation==n.epoch{n.info.Local=l.Addr().String();n.revoke=stop;if !host{n.dialProbe=probeFunc(life,dial)}}else{stop()}
       n.mu.Unlock()
      }
     }

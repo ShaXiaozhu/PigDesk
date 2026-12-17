@@ -22,7 +22,7 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
 YAML
-echo 'void connect(Object context, String id, {bool forceRelay = false}) {}' >lib/common.dart
+echo 'void connect(Object context, String id, {bool forceRelay = false, String? password}) {}' >lib/common.dart
 cat >>lib/pigdesk.dart <<'DART'
 Widget testDialog() => const _Devices();
 DART

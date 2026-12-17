@@ -1,0 +1,55 @@
+"""Pinned RustDesk integration for local PigDesk desktop streams."""
+IO='src/client/io_loop.rs'
+CONN='src/server/connection.rs'
+ACTIVITY='flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainActivity.kt'
+
+def once(s, before, after):
+    if s.count(before)!=1: raise ValueError("Upstream drift: "+before)
+    return s.replace(before,after)
+
+def flow(name,s):
+    if name=='src/client.rs':
+        s=once(s,'let mut lr = LoginRequest {','''let mut lr = LoginRequest {
+            video_ack_required: self.id.starts_with("127.0.0.1:"),''')
+        s=once(s,'let view_only = self.get_toggle_option("view-only");','''// Initial profile for the private bridge. In-session controls still work.
+        if self.id.starts_with("127.0.0.1:") {
+            msg.image_quality = Default::default();
+            msg.custom_image_quality = 14 << 8;
+            msg.custom_fps = 20;
+            *self.custom_fps.lock().unwrap() = Some(20);
+        }
+        let view_only = self.get_toggle_option("view-only");''')
+    if name==IO:
+        s=once(s,'Some(message::Union::VideoFrame(vf)) => {','''Some(message::Union::VideoFrame(vf)) => {
+                    if self.handler.get_id().starts_with("127.0.0.1:") {
+                        let mut misc = Misc::new();
+                        misc.set_video_received(Default::default());
+                        let mut ack = Message::new();
+                        ack.set_misc(misc);
+                        if peer.send(&ack).await.is_err() { return false; }
+                    }''')
+    if name==CONN:
+        s=once(s,'video_ack_required: bool,','video_ack_required: bool,\n    pigdesk_flight: usize,')
+        s=once(s,'video_ack_required: false,','video_ack_required: false,\n            pigdesk_flight: 0,')
+        s=once(s,'if !conn.video_ack_required {','''// Grant at most three early fetches. The fourth waits for a receiver
+                    // acknowledgement, subject to the upstream capture watchdog.
+                    let window = conn.video_ack_required && conn.ip == "127.0.0.1";
+                    if window && matches!(&value.union, Some(message::Union::VideoFrame(_))) {
+                        conn.pigdesk_flight = conn.pigdesk_flight.saturating_add(1);
+                    }
+                    if !conn.video_ack_required || (window && conn.pigdesk_flight < 4) {''')
+        s=once(s,'Some(misc::Union::VideoReceived(_)) => {','''Some(misc::Union::VideoReceived(_)) => {
+                        if self.video_ack_required && self.ip == "127.0.0.1" {
+                            let waiting = self.pigdesk_flight >= 4;
+                            self.pigdesk_flight = self.pigdesk_flight.saturating_sub(1);
+                            if !waiting { return true; }
+                        }''')
+    if name==ACTIVITY:
+        s=once(s,'super.configureFlutterEngine(flutterEngine)','''super.configureFlutterEngine(flutterEngine)
+        installPigVault(applicationContext, flutterEngine.dartExecutor.binaryMessenger)''')
+    if name.endswith('/mobile/pages/home_page.dart'):
+        s=once(s,'    super.initState();','''    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) resumePigDesk(context);
+    });''')
+    return s

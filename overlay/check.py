@@ -4,12 +4,12 @@ import sys
 import tempfile
 import urllib.request
 from pathlib import Path
-from apply import apply, MOBILE, WINDOWS, SERVER, OUT, MANIFEST, GRADLE, CLIENT
+from apply import apply, MOBILE, WINDOWS, SERVER, OUT, MANIFEST, GRADLE, CLIENT, IO, CONN, ACTIVITY
 
 REV = '7d06de00fb29fcc2cfc93a722a1fe506923b1f74'
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    for name in [MOBILE, WINDOWS, SERVER, MANIFEST, GRADLE, CLIENT]:
+    for name in [MOBILE, WINDOWS, SERVER, MANIFEST, GRADLE, CLIENT, IO, CONN, ACTIVITY]:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         if len(sys.argv) > 1:
