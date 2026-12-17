@@ -1,5 +1,6 @@
 """Private CI builds. No publishing credentials or API keys needed."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -25,7 +26,8 @@ def run(*args, cwd=ROOT, **extra):
 
 def checkout(path, repo, rev):
     run('git','init',path)
-    run('git','fetch','--depth=1','https://github.com/'+repo+'.git',rev,cwd=path)
+    depth=[] if WIN and path==VCPKG else ['--depth=1']
+    run('git','fetch','--no-tags',*depth,'https://github.com/'+repo+'.git',rev,cwd=path)
     run('git','checkout','--detach','FETCH_HEAD',cwd=path)
 
 def prepare():
@@ -33,6 +35,13 @@ def prepare():
     checkout(UP,'rustdesk/rustdesk',REV)
     run('git','submodule','update','--init','--recursive',cwd=UP)
     checkout(VCPKG,'microsoft/vcpkg',VREV)
+    if WIN:
+        os.environ['VCPKG_DEFAULT_TRIPLET']='x64-windows-static'
+        for pkg in json.loads((UP/'vcpkg.json').read_text())['overrides']:
+            name=pkg['name']
+            versions=json.loads((VCPKG/'versions'/(name[0]+'-')/(name+'.json')).read_text())['versions']
+            tree=next(row['git-tree'] for row in versions if pkg['version'] in row.values())
+            run('git','cat-file','-e',tree+'^{tree}',cwd=VCPKG)
     run(VCPKG/('bootstrap-vcpkg.bat' if WIN else 'bootstrap-vcpkg.sh'),'-disableMetrics',cwd=VCPKG)
     run('git','clone','--depth=1','--branch','3.24.5','https://github.com/flutter/flutter.git',SDK)
     run('git','apply','--ignore-space-change',UP/'.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff',cwd=SDK)
@@ -48,7 +57,14 @@ def prepare():
 def windows():
     run('go','test','-mod=mod','./native',CGO_ENABLED='1',CC='gcc')
     run('go','build','-mod=mod','-trimpath','-buildmode=c-shared','-o','pigdesk.dll','./native',CGO_ENABLED='1',CC='gcc')
-    run(VCPKG/'vcpkg.exe','install','--triplet','x64-windows-static','--x-install-root='+str(VCPKG/'installed'),cwd=UP)
+    proc=subprocess.Popen([str(VCPKG/'vcpkg.exe'),'install','--triplet','x64-windows-static','--x-install-root='+str(VCPKG/'installed')],cwd=UP,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf8',errors='replace')
+    errors=[]
+    for line in proc.stdout:
+        print(line,end='',flush=True)
+        if any(x in line.lower() for x in ['error:', 'failed', 'could not','unable to']): errors.append(line.strip())
+    if proc.wait():
+        print('\n'.join(errors[-12:]),flush=True)
+        sys.exit(1)
     run(sys.executable,'-m','unittest','test_package_windows')
     run(sys.executable,'package_windows.py',UP)
     return OUT/'PigDesk-windows-x64.zip'
@@ -85,7 +101,7 @@ def android():
     return apk
 
 if __name__=='__main__':
-    number=max(14,12+int(os.environ['PIG_PIPELINE']))
+    number=max(14,11+int(os.environ['PIG_PIPELINE']))
     os.environ.update(GITHUB_RUN_NUMBER=str(number),GITHUB_RUN_ATTEMPT='1',
         VCPKG_ROOT=str(VCPKG),VCPKG_BINARY_SOURCES='clear',FLUTTER_ROOT=str(SDK),
         PATH=str(SDK/'bin')+os.pathsep+os.environ['PATH'],CARGO_PROFILE_RELEASE_DEBUG='0',
