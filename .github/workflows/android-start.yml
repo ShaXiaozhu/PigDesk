@@ -1,0 +1,100 @@
+name: Android network startup
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/android-start.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Build isolated Android app with the production Go bridge
+        run: |
+          set -eu
+          sudo chown "$(id -u)" /dev/kvm
+          export CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
+          mkdir -p lib/x86_64 classes
+          CGO_ENABLED=1 GOOS=android GOARCH=amd64 go build -mod=mod -buildmode=c-shared -o lib/x86_64/libpigdesk.so ./native
+          cat >check.c <<'C'
+          #include <jni.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+          #include <string.h>
+          #include <android/log.h>
+          #include "libpigdesk.h"
+          JNIEXPORT void JNICALL Java_io_pigdesk_check_Main_check(JNIEnv *e, jobject obj, jstring path) {
+            const char *dir=(*e)->GetStringUTFChars(e,path,NULL);
+            int started=PigStart((char*)dir,0);
+            (*e)->ReleaseStringUTFChars(e,path,dir);
+            for(int i=0; started && i<60; i++){
+              sleep(1);
+              char *s=PigStatus();
+              int ready=strstr(s,"\"State\":\"NeedsLogin\"") && strstr(s,"\"AuthURL\":\"https://");
+              int failed=strstr(s,"failed")!=NULL;
+              if (failed) __android_log_print(ANDROID_LOG_ERROR,"PigCheck","%s",s);
+              PigFree(s);
+              if(ready){__android_log_print(ANDROID_LOG_INFO,"PigCheck","AUTH_READY");return;}
+              if(failed)break;
+            }
+            __android_log_print(ANDROID_LOG_ERROR,"PigCheck","CHECK_FAILED");
+          }
+          C
+          "$CC" -shared -fPIC -Ilib/x86_64 check.c -Llib/x86_64 -lpigdesk -llog -o lib/x86_64/libcheck.so
+          cat >Main.java <<'JAVA'
+          package io.pigdesk.check;
+          public class Main extends android.app.Activity {
+            native void check(String path);
+            public void onCreate(android.os.Bundle b) {
+              super.onCreate(b);
+              System.loadLibrary("pigdesk");
+              System.loadLibrary("check");
+              new Thread(() -> check(getFilesDir().getAbsolutePath())).start();
+            }
+          }
+          JAVA
+          cat >AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.pigdesk.check">
+            <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+            <application android:extractNativeLibs="true"><activity android:name=".Main" android:exported="true"/></application>
+          </manifest>
+          XML
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          javac --release 8 -cp "$sdk" -d classes Main.java
+          d8 --lib "$sdk" --min-api 24 classes/io/pigdesk/check/Main.class
+          aapt2 link -I "$sdk" --manifest AndroidManifest.xml -o base.apk
+          zip -q base.apk classes.dex lib/x86_64/*.so
+          zipalign 4 base.apk test.apk
+          keytool -genkeypair -keystore tmp.jks -storepass android -keypass android -alias test -keyalg RSA -dname CN=Test
+          apksigner sign --ks tmp.jks --ks-pass pass:android test.apk
+          cat >run.sh <<'SH'
+          set -eu
+          adb install test.apk
+          adb logcat -c
+          adb shell am start -n io.pigdesk.check/.Main
+          for i in $(seq 1 75); do
+            logs=$(adb logcat -d -s PigCheck:I)
+            if grep -q AUTH_READY <<<"$logs"; then echo AUTH_READY; exit 0; fi
+            if grep -q CHECK_FAILED <<<"$logs"; then echo "$logs"; exit 1; fi
+            sleep 1
+          done
+          adb logcat -d -s AndroidRuntime:E libc:F | tail -40
+          exit 1
+          SH
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: bash run.sh
