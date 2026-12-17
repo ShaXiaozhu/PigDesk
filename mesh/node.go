@@ -19,7 +19,7 @@ import (
 )
 
 type Peer struct{ ID,Name,IP,OS string; Online bool; Alias string; Removed bool }
-type Info struct{ Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
+type Info struct{ LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
  stopInbound context.CancelFunc
  sessions map[net.Conn]string
@@ -194,10 +194,14 @@ func (n *Node) run(){
     if key!=""{
      var l net.Listener
      var dial dialer
+     var slot reservation
      {
       l,err=net.Listen("tcp4","127.0.0.1:0")
       dial=func(ctx context.Context,caller net.Conn)(net.Conn,error){
        if _,e:=verified(ctx,lc,addr,id);e!=nil{return nil,e}
+       if caller!=nil {
+        if prepared:=slot.take();prepared!=nil{return prepared,nil}
+       }
        c,e:=s.Dial(ctx,"tcp",addr)
        if e!=nil{return nil,e}
        if caller!=nil {
@@ -211,10 +215,10 @@ func (n *Node) run(){
       life,stop:=context.WithCancel(n.ctx)
       ch:=make(chan struct{})
       closed=ch
-      end=func(){stop();<-ch}
+      end=func(){stop();slot.discard();<-ch}
       go func(){defer close(ch);_ = serve(life,l,dial)}()
       n.mu.Lock()
-      if n.info.Selected==id && generation==n.epoch{n.info.Local=l.Addr().String();n.revoke=stop;n.dialProbe=probeFunc(life,dial)}else{stop()}
+      if n.info.Selected==id && generation==n.epoch{n.info.Local=l.Addr().String();n.revoke=stop;n.dialProbe=func()error{return slot.prepare(life,dial)}}else{stop()}
       n.mu.Unlock()
      }
     }

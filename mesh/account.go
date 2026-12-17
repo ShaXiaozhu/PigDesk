@@ -34,20 +34,30 @@ func (n *Node) incoming(lc *local.Client) dialer {
   id,err:=verified(ctx,lc,c.RemoteAddr().String(),"")
   if err!=nil{return nil,err}
   if !readRequest(c){return nil,errors.New("not a desktop request")}
-  dst,err:=(&net.Dialer{}).DialContext(ctx,"tcp4",desktop)
-  if err!=nil{return nil,err}
+  n.mu.Lock()
+  authorized:=n.allowed(id)
+  n.mu.Unlock()
+  if !authorized {n.report("设备已移除或已暂停接收");return nil,errors.New("device no longer authorized")}
+  dst,err:=localDesktop(ctx)
+  if err!=nil{n.report("本机 21118 未返回桌面握手，请检查直接访问和安全软件记录");return nil,err}
+  n.report("已收到本机桌面握手，正在转发")
   n.mu.Lock()
   if !n.allowed(id){n.mu.Unlock();dst.Close();return nil,errors.New("device no longer authorized")}
   if n.sessions==nil{n.sessions=map[net.Conn]string{}}
   n.sessions[c]=id
   n.mu.Unlock()
-  return &session{Conn:dst,release:func(){n.mu.Lock();delete(n.sessions,c);n.mu.Unlock()}},nil
+  return &session{Conn:dst,report:n.report,release:func(){n.mu.Lock();delete(n.sessions,c);n.mu.Unlock()}},nil
  }
 }
 
-type session struct{net.Conn; release func()}
+func (n *Node) report(msg string){
+ n.mu.Lock()
+ n.info.LastDesktop=time.Now().Format("15:04:05")+" "+msg
+ n.mu.Unlock()
+}
+type session struct{net.Conn; report func(string); release func()}
 func (s *session) Close()error{s.release();return s.Conn.Close()}
-func (s *session) CloseWrite()error{return s.Conn.(*net.TCPConn).CloseWrite()}
+func (s *session) CloseWrite()error{return s.Conn.(*greeted).Conn.(*net.TCPConn).CloseWrite()}
 
 // Called with mu held.
 func (n *Node) allowed(id string) bool{

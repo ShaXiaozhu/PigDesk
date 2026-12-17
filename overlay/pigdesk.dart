@@ -406,6 +406,11 @@ class _DevicesState extends State<_Devices> {
       pending = null;
       return;
     }
+    if (probing && info['Check']=='DesktopUnavailable') {
+      pending = null;
+      warning = '私网已连接，但未收到电脑的桌面握手。请检查被控端是否启用接收、是否已从设备列表移除此设备，以及本机 21118 端口。';
+      return;
+    }
     if (DateTime.now().isAfter(deadline!) || (probing && info['Check'] == 'Unavailable')) {
       final backup = backupId;
       pending = null;
@@ -567,6 +572,8 @@ class _DevicesState extends State<_Devices> {
     final body=SingleChildScrollView(padding:inline?const EdgeInsets.symmetric(horizontal:12):EdgeInsets.zero,
       child:Column(mainAxisSize: MainAxisSize.min,crossAxisAlignment: CrossAxisAlignment.stretch,children:[
           if (inline) Text(widget.tab==2?'可访问的设备':'地址簿',style:Theme.of(context).textTheme.titleMedium),
+          if (Platform.isWindows && (info['LastDesktop'] ?? '') != '')
+            Text('最近接收记录 · ${info["LastDesktop"]}'),
           if (warning!=null) Text(warning!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
           if (_bridge == null || signedOut) ...[
             const Text('登录后将自动恢复组网。同一账号的设备无需逐台批准，桌面仍验证固定密码。'),
@@ -623,7 +630,7 @@ class _DevicesState extends State<_Devices> {
             ],
             if (!inline && selected.isNotEmpty && !removed) ...[
               Text('路径 · $route'),
-              if (info['Check']=='Ready') Text('私网握手 ${info["Millis"]} ms'),
+              if (info['Check']=='Ready') Text('桌面握手 ${info["Millis"]} ms'),
               CheckboxListTile(contentPadding: EdgeInsets.zero,title: const Text('握手失败时改用 RustDesk 中继'),
                 subtitle: const Text('仅本次有效，不会传递保存的密码'),
                 value: fallbackPeer == selected, onChanged: busy ? null : (v) => setState(() {

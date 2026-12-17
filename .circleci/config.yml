@@ -5,7 +5,7 @@ jobs:
       image: android:default
     resource_class: large
     environment:
-      PIG_VERSION_RUN: "16"
+      PIG_VERSION_RUN: "17"
     steps:
       - checkout
       - run:
@@ -22,7 +22,7 @@ jobs:
     resource_class: windows.medium
     environment:
       PIG_PHASE: "media"
-      PIG_VERSION_RUN: "16"
+      PIG_VERSION_RUN: "17"
     steps:
       - checkout
       - run:
@@ -39,7 +39,7 @@ jobs:
     resource_class: windows.medium
     environment:
       PIG_PHASE: "tools"
-      PIG_VERSION_RUN: "16"
+      PIG_VERSION_RUN: "17"
     steps:
       - checkout
       - run:
@@ -56,7 +56,7 @@ jobs:
     resource_class: windows.medium
     environment:
       PIG_PHASE: "package"
-      PIG_VERSION_RUN: "16"
+      PIG_VERSION_RUN: "17"
     steps:
       - checkout
       - attach_workspace:
@@ -71,13 +71,10 @@ jobs:
 workflows:
   private-clients:
     jobs:
-      - start-android:
-          type: approval
+      - android:
           filters:
             branches:
               only: main
-      - android:
-          requires: [start-android]
       - win-media:
           filters:
             branches:

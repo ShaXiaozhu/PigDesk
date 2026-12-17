@@ -4,6 +4,8 @@ package mesh
 import (
  "context"
  "errors"
+ "fmt"
+ "syscall"
  "io"
  "net"
  "net/netip"
@@ -23,19 +25,21 @@ func target(ip netip.Addr) (string,error) {
 }
 
 func pipe(ctx context.Context, a,b net.Conn) {
- // Limit local socket buffering without dropping encrypted bytes.
- for _,c:=range []net.Conn{a,b}{
-  if tcp,ok:=c.(*net.TCPConn);ok {
-   _=tcp.SetNoDelay(true)
-   _=tcp.SetReadBuffer(65536)
-   _=tcp.SetWriteBuffer(65536)
-  }
- }
+ // Keep the system socket defaults. Use the same read/write path for
+ // Windows loopback, userspace TCP and buffered greeting streams.
  defer a.Close()
  defer b.Close()
  done := make(chan error,2)
  copyTo := func(dst,src net.Conn) {
-  _,err:=io.Copy(dst,src)
+  transferred,err:=io.CopyBuffer(struct{io.Writer}{dst},struct{io.Reader}{src},make([]byte,32768))
+  if host,ok:=b.(*session);ok && ctx.Err()==nil && host.report!=nil {
+   direction:="主控端到桌面"
+   if src==b {direction="桌面到主控端"}
+   reason:="流结束"
+   var code syscall.Errno
+   if errors.As(err,&code){reason=fmt.Sprintf("系统错误 %d",code)} else if err!=nil{reason="传输中断"}
+   host.report(fmt.Sprintf("%s · %s · %d 字节",direction,reason,transferred))
+  }
   if cw,ok:=dst.(interface{CloseWrite() error}); ok && err==nil { err=cw.CloseWrite() }
   done<-err
  }
@@ -70,7 +74,7 @@ func serve(ctx context.Context,l net.Listener,dial dialer) error {
    defer c.Close()
    timeout,finish:=context.WithTimeout(ctx,12*time.Second)
    dst,err:=dial(timeout,c)
-   finish()
+   defer finish()
    if err==nil {pipe(ctx,c,dst)}
   }()
  }

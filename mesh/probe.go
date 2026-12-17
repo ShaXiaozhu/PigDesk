@@ -1,7 +1,6 @@
 package mesh
 
 import (
-    "context"
     "errors"
     "io"
     "net"
@@ -52,6 +51,7 @@ func (n *Node) Probe() bool {
         n.mu.Lock()
         defer n.mu.Unlock()
         if epoch != n.epoch { return }
+        if errors.Is(err,errGreeting) {n.info.Check="DesktopUnavailable";return}
         if err != nil { n.info.Check="Unavailable";return }
         n.info.Check="Ready"
         n.info.Millis = time.Since(start).Milliseconds()
@@ -59,15 +59,3 @@ func (n *Node) Probe() bool {
     return true
 }
 
-func probeFunc(ctx context.Context,dial dialer) func()error {
-    return func()error {
-        limit,cancel := context.WithTimeout(ctx,4*time.Second)
-        defer cancel()
-        c,err:=dial(limit,nil)
-        if err!=nil{return err}
-        defer c.Close()
-        stop:=context.AfterFunc(limit,func(){c.Close()})
-        defer stop()
-        return preface(c,true)
-    }
-}

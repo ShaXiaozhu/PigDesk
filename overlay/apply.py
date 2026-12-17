@@ -33,6 +33,17 @@ def apply(root):
         if source.count(before) != 1:
             raise ValueError(f'Unexpected upstream source: {name}')
         changed = source.replace(before, after)
+        if name == SERVER:
+            # A temporary port conflict must not disable reception indefinitely.
+            wait = """                    loop {
+                        if port != get_direct_port() {
+                            break;
+                        }
+                        sleep(1.).await;
+                    }"""
+            if changed.count(wait) != 1:
+                raise ValueError('direct listener retry drift')
+            changed = changed.replace(wait, '                    sleep(2.).await;')
         if name == CLIENT:
             start = '                                    video_callback('
             end = '\n                                    );'
