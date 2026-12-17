@@ -5,7 +5,7 @@ jobs:
       image: android:default
     resource_class: large
     environment:
-      PIG_PIPELINE: "<< pipeline.number >>"
+      PIG_VERSION_RUN: "15"
     steps:
       - checkout
       - run:
@@ -15,17 +15,54 @@ jobs:
       - store_artifacts:
           path: bundle
           destination: android
-  windows:
+  win-media:
     machine:
       image: windows-server-2022-gui:current
       shell: powershell.exe -ExecutionPolicy Bypass
     resource_class: windows.medium
     environment:
-      PIG_PIPELINE: "<< pipeline.number >>"
+      PIG_PHASE: "media"
+      PIG_VERSION_RUN: "15"
     steps:
       - checkout
       - run:
-          name: Compile PigDesk Windows x64 and verify portable ZIP
+          name: PigDesk Windows media
+          command: .\.circleci\windows.ps1
+          no_output_timeout: 30m
+      - persist_to_workspace:
+          root: stage
+          paths: ["media.zip"]
+  win-tools:
+    machine:
+      image: windows-server-2022-gui:current
+      shell: powershell.exe -ExecutionPolicy Bypass
+    resource_class: windows.medium
+    environment:
+      PIG_PHASE: "tools"
+      PIG_VERSION_RUN: "15"
+    steps:
+      - checkout
+      - run:
+          name: PigDesk Windows tools
+          command: .\.circleci\windows.ps1
+          no_output_timeout: 30m
+      - persist_to_workspace:
+          root: stage
+          paths: ["pigdesk.dll", "cargo-expand.exe", "flutter_rust_bridge_codegen.exe"]
+  win-package:
+    machine:
+      image: windows-server-2022-gui:current
+      shell: powershell.exe -ExecutionPolicy Bypass
+    resource_class: windows.medium
+    environment:
+      PIG_PHASE: "package"
+      PIG_VERSION_RUN: "15"
+    steps:
+      - checkout
+      - attach_workspace:
+          at: stage
+      - run:
+          name: PigDesk Windows package
           command: .\.circleci\windows.ps1
           no_output_timeout: 30m
       - store_artifacts:
@@ -34,17 +71,20 @@ jobs:
 workflows:
   private-clients:
     jobs:
-      - android:
-          filters:
-            branches:
-              only: main
-      - start-windows:
+      - start-android:
           type: approval
           filters:
             branches:
               only: main
-      - windows:
-          requires: [start-windows]
+      - android:
+          requires: [start-android]
+      - win-media:
           filters:
             branches:
               only: main
+      - win-tools:
+          filters:
+            branches:
+              only: main
+      - win-package:
+          requires: [win-media, win-tools]

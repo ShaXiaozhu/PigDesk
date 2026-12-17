@@ -30,10 +30,27 @@ def checkout(path, repo, rev):
     run('git','fetch','--no-tags',*depth,'https://github.com/'+repo+'.git',rev,cwd=path)
     run('git','checkout','--detach','FETCH_HEAD',cwd=path)
 
+PHASE=os.getenv('PIG_PHASE','all')
+STAGE=ROOT/'stage'
 def prepare():
     TOOLS.mkdir(exist_ok=True)
+    if PHASE=='tools':
+        return
     checkout(UP,'rustdesk/rustdesk',REV)
     run('git','submodule','update','--init','--recursive',cwd=UP)
+    if PHASE=='package':
+        media()
+        os.environ['VCPKG_DEFAULT_TRIPLET']='x64-windows-static'
+        shutil.unpack_archive(STAGE/'media.zip',VCPKG)
+        os.environ['PATH']=str(STAGE)+os.pathsep+os.environ['PATH']
+        shutil.copy2(STAGE/'pigdesk.dll',ROOT)
+    else:
+        media()
+    if PHASE=='media':
+        return
+    flutter()
+
+def media():
     checkout(VCPKG,'microsoft/vcpkg',VREV)
     if WIN:
         os.environ['VCPKG_DEFAULT_TRIPLET']='x64-windows-static'
@@ -43,6 +60,8 @@ def prepare():
             tree=next(row['git-tree'] for row in versions if pkg['version'] in row.values())
             run('git','cat-file','-e',tree+'^{tree}',cwd=VCPKG)
     run(VCPKG/('bootstrap-vcpkg.bat' if WIN else 'bootstrap-vcpkg.sh'),'-disableMetrics',cwd=VCPKG)
+
+def flutter():
     run('git','clone','--depth=1','--branch','3.24.5','https://github.com/flutter/flutter.git',SDK)
     run('git','apply','--ignore-space-change',UP/'.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff',cwd=SDK)
     run(sys.executable,'overlay/apply.py',UP)
@@ -50,13 +69,20 @@ def prepare():
     run('flutter','pub','get',cwd=APP)
     for f in ['lib/pigdesk.dart','lib/pig_update.dart']:
         run('dart','analyze',f,cwd=APP)
-    run('cargo','install','cargo-expand','--version','1.0.95','--locked',cwd=UP)
-    run('cargo','install','flutter_rust_bridge_codegen','--version','1.80.1','--features','uuid','--locked',cwd=UP)
+    if PHASE!='package':
+        bindings()
     run('flutter_rust_bridge_codegen','--rust-input','./src/flutter_ffi.rs','--dart-output','./flutter/lib/generated_bridge.dart','--c-output','./flutter/macos/Runner/bridge_generated.h',cwd=UP)
 
-def windows():
+def bindings():
+    UP.mkdir(exist_ok=True)
+    run('cargo','install','cargo-expand','--version','1.0.95','--locked',cwd=UP)
+    run('cargo','install','flutter_rust_bridge_codegen','--version','1.80.1','--features','uuid','--locked',cwd=UP)
+
+def network():
     run('go','test','-mod=mod','./native',CGO_ENABLED='1',CC='gcc')
     run('go','build','-mod=mod','-trimpath','-buildmode=c-shared','-o','pigdesk.dll','./native',CGO_ENABLED='1',CC='gcc')
+
+def build_media():
     proc=subprocess.Popen([str(VCPKG/'vcpkg.exe'),'install','--triplet','x64-windows-static','--x-install-root='+str(VCPKG/'installed')],cwd=UP,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf8',errors='replace')
     errors=[]
     for line in proc.stdout:
@@ -65,6 +91,22 @@ def windows():
     if proc.wait():
         print('\n'.join(errors[-12:]),flush=True)
         sys.exit(1)
+
+def windows():
+    STAGE.mkdir(exist_ok=True)
+    if PHASE=='tools':
+        bindings()
+        network()
+        for exe in ['cargo-expand.exe','flutter_rust_bridge_codegen.exe']:
+            shutil.copy2(shutil.which(exe),STAGE)
+        shutil.copy2(ROOT/'pigdesk.dll',STAGE)
+        sys.exit(0)
+    if PHASE=='media':
+        build_media()
+        shutil.make_archive(str(STAGE/'media'),'zip',VCPKG,'installed')
+        sys.exit(0)
+    if PHASE!='package':
+        raise ValueError('missing Windows phase')
     run(sys.executable,'-m','unittest','test_package_windows')
     run(sys.executable,'package_windows.py',UP)
     return OUT/'PigDesk-windows-x64.zip'
@@ -108,7 +150,7 @@ def android():
     return apk
 
 if __name__=='__main__':
-    number=15  # Keep both clients on the same version through packaging retries.
+    number=int(os.environ.get('PIG_VERSION_RUN','15'))
     os.environ.update(GITHUB_RUN_NUMBER=str(number),GITHUB_RUN_ATTEMPT='1',
         VCPKG_ROOT=str(VCPKG),VCPKG_BINARY_SOURCES='clear',FLUTTER_ROOT=str(SDK),
         PATH=str(SDK/'bin')+os.pathsep+os.environ['PATH'],CARGO_PROFILE_RELEASE_DEBUG='0',
