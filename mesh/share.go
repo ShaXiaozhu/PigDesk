@@ -74,7 +74,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var requested options
  var current,bounds display
  defer endEncode()
- ack:=make(chan time.Time,4)
+ ack:=make(chan time.Time,6)
  changed:=make(chan struct{},1)
  done:=make(chan struct{})
  defer close(done)
@@ -148,14 +148,29 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var period time.Duration
  var window frameWindow
  var wire videoWriter
- var lastVideo time.Time
+ var lastVideo,lastChange time.Time
+ var motionLevel int
+ var lastScale time.Time
  var idle bool
  for frame:=0;;frame++{
   for window.blocked(){
    begin:=time.Now()
    var at time.Time
    select{case at=<-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
-   if window.pop(at){feedback.observe(time.Since(begin),period)}
+   if window.pop(at){
+    wait:=time.Since(begin)
+    if window.congested{
+     feedback.observe(period,period)
+     if window.motion.bad>=2&&time.Since(lastScale)>350*time.Millisecond{
+      motionLevel=min(3,motionLevel+1);lastScale=time.Now()
+     }
+    }else if window.motion.limit>2||wait<period/6{
+     feedback.observe(0,period)
+     if motionLevel>0&&window.motion.cool==0&&time.Since(lastScale)>2*time.Second{
+      motionLevel--;lastScale=time.Now()
+     }
+    }
+   }
   }
   if wait:=time.Until(next);wait>0{
    // An unchanged capture used no video bandwidth. Wake on the first
@@ -172,7 +187,6 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    case <-stopped:return
    }
   }
-  idle=false
   select{case <-changed:default:}
   n.mu.Lock()
   valid:=n.sessions[peer]==id && n.allowed(id)
@@ -199,7 +213,13 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   p,layout:=opts.resolve(list,profiles[idx])
   period=time.Second/time.Duration(p.fps)
   next=time.Now().Add(period)
+  if !p.patch||!p.adaptive||p.avc{motionLevel=0}
+  if idle&&time.Since(lastChange)>450*time.Millisecond{
+   motionLevel=0;feedback=pressure{}
+  }
+  scaleMotion(&p,layout,motionLevel)
   if p.adaptive&&!p.avc{p.quality=feedback.quality(p.quality)}else{feedback=pressure{}}
+  idle=false
   state:=byte(0)
   if !audio||!allowed{
    if stop!=nil{stop();stop=nil}
@@ -259,6 +279,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   started:=time.Now()
   if wire.send(c,kind,img)!=nil{return}
   lastVideo=time.Now()
-  window.push(kind,len(img),p.adaptive&&!p.avc,started)
+  lastChange=lastVideo
+  window.push(kind,len(img),p.adaptive&&(p.patch||p.avc),started)
  }
 }
