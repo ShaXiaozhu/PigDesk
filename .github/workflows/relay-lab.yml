@@ -27,4 +27,25 @@ jobs:
         shell: bash
         run: |
           git config --global core.longpaths true
+          mkdir -p samples
           go test -mod=mod -count=1 -v -run 'Test(Relay|EarlyProfile|Hosted|ScrollMatches)' ./mesh
+      - name: Decode the synthetic wire samples on Android
+        if: runner.os == 'Linux'
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sdkmanager "emulator" "system-images;android-34;default;x86_64" "platforms;android-34" "build-tools;34.0.0"
+          echo no | avdmanager create avd -n lab -k "system-images;android-34;default;x86_64" --force
+          android="$ANDROID_HOME/platforms/android-34/android.jar"
+          javac --release 11 -classpath "$android" tools/RelayDecode.java
+          "$ANDROID_HOME/build-tools/34.0.0/d8" --lib "$android" --output samples/lab.jar tools/RelayDecode.class
+          launch=("$ANDROID_HOME/emulator/emulator" -avd lab -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect)
+          if test -w /dev/kvm; then
+            "${launch[@]}" > /tmp/emulog 2>&1 &
+          else
+            sudo -E -g "$(stat -c %G /dev/kvm)" "${launch[@]}" > /tmp/emulog 2>&1 &
+          fi
+          trap 'adb emu kill || true' EXIT
+          timeout 180 adb wait-for-device || { tail -20 /tmp/emulog; exit 1; }
+          for i in {1..90}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
+          adb push samples /data/local/tmp/pd144
+          adb shell CLASSPATH=/data/local/tmp/pd144/lab.jar app_process /system/bin RelayDecode

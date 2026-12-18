@@ -8,7 +8,7 @@ func TestHostedDesktop(t *testing.T){
  var cap captureState
  defer cap.releaseSurface()
  p,_:=(options{fast:true,patch:true,adaptive:true}).resolve(d,profiles[2])
- p.bands=&bandFrame{}
+ p.screenPNG=true;p.bands=&bandFrame{}
  start:=time.Now()
  if cap.capture(p)==nil||len(p.bands.pixels)==0{t.Skip("no accessible GDI desktop")}
  elapsed:=time.Since(start)

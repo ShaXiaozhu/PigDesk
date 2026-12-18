@@ -149,6 +149,7 @@ func screens()([]display,display){
 func endEncode(){C.encode(nil,0,0,0,nil,0)}
 // Buffers belong to one verified session. The writer finishes before the next capture.
 type captureState struct{
+ lossless screenPNG
  atlas tileAtlas
  surface C.FrameStore
  current,previous,encoded []byte
@@ -190,7 +191,7 @@ func(f *captureState)encodeFrame(p video)[]byte{
   // Negotiating new packet types changes neither the raw pixels nor
   // the reference size. Compare the actual captures across that change.
   key:=p
-  key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
+  key.screenPNG=false;key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
   if key==f.last{
    if p.patch{
     region:=damage(raw,f.previous,p.width,p.height)
@@ -229,6 +230,9 @@ func(f *captureState)encodeFrame(p video)[]byte{
   img=img.SubImage(rect).(*image.RGBA)
  }else{f.patches=0}
  if jpeg.Encode(&f.jpeg,img,&jpeg.Options{Quality:p.quality})!=nil{return nil}
+ if p.screenPNG&&rect!=full{
+  if data:=f.lossless.smaller(img,f.jpeg.Bytes()[:6],f.jpeg.Len());data!=nil{return data}
+ }
  return f.jpeg.Bytes()
 }
 func control(op byte,x,y uint16){C.event(C.int(op),C.int(x),C.int(y))}

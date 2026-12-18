@@ -14,6 +14,7 @@ import (
 // finishes. Every band starts on a JPEG MCU boundary. One ACK per image.
 type bandFrame struct{ pixels []byte; encode time.Duration }
 type relayWriter struct{
+ lossless screenPNG
  jpeg,packed bytes.Buffer
  compressor *zlib.Writer
 }
@@ -47,6 +48,11 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
   strip:=img.SubImage(image.Rect(0,y,p.width,end))
   if err:=jpeg.Encode(&r.jpeg,strip,&jpeg.Options{Quality:p.quality});err!=nil{return total,err}
   kind,data:=r.pack(12,r.jpeg.Bytes())
+  if p.screenPNG{
+   if better:=r.lossless.smaller(strip.(*image.RGBA),r.jpeg.Bytes()[:2],len(data));better!=nil{
+    kind,data=12,better
+   }
+  }
   p.bands.encode+=time.Since(start)
   if err:=wire.send(c,kind,data);err!=nil{return total,err}
   total+=len(data)+4

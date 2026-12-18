@@ -77,7 +77,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  defer func(){n.mu.Lock();n.active=false;n.info.Channel=0;n.info.Pending=0;n.inbox=nil;n.outbox=nil;n.mu.Unlock()}()
  if _,e:=c.Write([]byte{1});e!=nil{return}
  c.SetDeadline(time.Time{})
- var negotiated,wantSound,wantTiming,relayed,wantAtlas,wantArrow,wantScroll,wantBands bool
+ var negotiated,wantSound,wantTiming,relayed,wantAtlas,wantArrow,wantScroll,wantBands,wantPNG bool
  initial:=make(chan struct{},1)
  preset:=1
  var stamp uint16
@@ -127,10 +127,14 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     requested.width=int(binary.BigEndian.Uint16(b[1:]))
     requested.height=int(binary.BigEndian.Uint16(b[3:]))
    }else if valid && b[0]==12{
-    wantBands=b[4]==9||b[4]==15
+    // A capability prelude followed by the legacy flags keeps the
+    // first frame compatible with v143, which only understands flag 9.
+    if b[4]==25{wantPNG=true;n.mu.Unlock();continue}
+    if b[4]!=9{wantPNG=b[4]==31}
+    wantBands=b[4]==9||b[4]==15||b[4]==31
     if b[4]==1||b[4]==3||b[4]==7||wantBands{n.info.Channel=n.serial}
-    wantArrow=b[4]==3||b[4]==7||b[4]==15
-    wantScroll=b[4]==7||b[4]==15
+    wantArrow=b[4]==3||b[4]==7||b[4]==15||b[4]==31
+    wantScroll=b[4]==7||b[4]==15||b[4]==31
     requested.extended=true;requested.index=int(b[1]);requested.fps=int(b[2])
     requested.avc=b[3]&1!=0;requested.hide=b[3]&2!=0;requested.fast=b[3]&4!=0
     requested.patch=requested.fast&&b[3]&8!=0
@@ -225,7 +229,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   token:=focusRequest
   focusRequest=editQuery{}
   timing,relay,atlas,separate,scroll:=wantTiming,relayed,wantAtlas,wantArrow,wantScroll
-  bands:=wantBands
+  bands,lossless:=wantBands,wantPNG
   opts:=requested
   idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
   n.mu.Unlock()
@@ -288,6 +292,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   deferred:=false
   if preview&&p.scroll{p.deferred=&deferred}
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
+  p.screenPNG=compact&&lossless
   if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{}}
   img:=grab(p)
   forceDrain=deferred
@@ -323,7 +328,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if p.scroll&&len(img)>=10&&img[0]=='P'&&img[1]=='S'{
    kind=11;img=img[2:]
   }
-  if atlas{layout[7]|=28}
+  if atlas{layout[7]|=60}
   if channel!=0{layout[7]|=2}
   if opts.extended && string(layout)!=prev{
    if packet(c,3,layout)!=nil{return}
