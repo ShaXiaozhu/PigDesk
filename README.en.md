@@ -20,6 +20,16 @@ Control the primary screen of your Windows PC from an Android phone or another W
 3. Select the target under **Online PCs** and click **Connect**. On Android you can also scan the QR code in **My devices** on the PC. If the host has an additional password, enter and save it on first connection.
 4. Click, drag or switch to scrolling mode. Use the toolbar to send text and special keys. Reconnect from the address book after a session ends.
 
+## Session settings
+
+Select the sliders icon during a session. Update both ends for full functionality. Older hosts stream at a fixed quality.
+
+- **Controls** — Tap and drag directly or use the trackpad. Slide to move, tap to click, hold to right-click and scroll with two fingers. View only disables keyboard and pointer input on this client.
+- **Zoom** — Enable Zoom and pan to pinch and drag the viewport. Turn it off to interact while zoomed in. Reset view restores the original scale.
+- **Quality** — Economy, Balanced, High quality and Smooth cap the long edge and FPS at 960 / 15, 1280 / 18, 1920 / 24 and 1280 / 30 respectively. Actual rates vary with network and device performance.
+- **Decoding and metrics** — Choose the Flutter engine or a separate software JPEG decoder. The performance overlay shows resolution, FPS, receive rate, decode time and session round-trip time.
+- **Audio** — Enable system audio sharing in My devices on the host PC, then enable Play remote audio in session settings. Sharing is off by default and resets when the host app exits.
+
 ## Language and updates
 
 Use the globe icon on the home screen to choose System default, 简体中文, 繁體中文 or English. The change takes effect immediately and is saved on this device. Unsupported system languages fall back to English.
@@ -37,7 +47,7 @@ Select **Check for updates** on the home screen. No GitHub token is required. Wi
 
 ## Limitations
 
-Only the primary screen is shared. JPEG frames are limited to 1280 pixels on the longer side and 18 FPS, with at most two frames awaiting acknowledgment. Latency depends on the direct or relayed path. Audio, file transfer, lock-screen login, privilege elevation, secure desktops, system services and complex shortcuts are unsupported. PigDesk has not undergone an independent security audit. Keep another way to recover access to your computer.
+Only the primary screen is shared. Microphone input, file transfer, lock-screen login, privilege elevation, secure desktops, system services and complex shortcuts are unsupported. PigDesk has not undergone an independent security audit. Keep another way to recover access to your computer.
 
 ## Common questions
 
@@ -51,3 +61,4 @@ Only the primary screen is shared. JPEG frames are limited to 1280 pixels on the
 - [Tailscale](https://github.com/tailscale/tailscale) provides [tsnet](https://pkg.go.dev/tailscale.com/tsnet) for embedded networking, peer discovery and identity checks.
 - [Flutter](https://github.com/flutter/flutter) powers the Windows and Android interface. [Go](https://github.com/golang/go) powers networking and desktop streaming.
 - [qr_flutter](https://pub.dev/packages/qr_flutter) generates device QR codes and [mobile_scanner](https://pub.dev/packages/mobile_scanner) scans them on Android.
+- [malgo](https://github.com/gen2brain/malgo) handles Windows audio capture and playback. [image](https://pub.dev/packages/image) provides the alternative JPEG decoder.
