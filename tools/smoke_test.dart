@@ -1,3 +1,4 @@
+import 'dart:io' show zlib;
 import 'dart:ui' as ui;
 import 'dart:typed_data';
 import 'package:pigdesk/language.dart';
@@ -6,6 +7,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk/main.dart';
 import 'package:pigdesk/pig_update.dart';
 void main(){
+ test('relay payloads are bounded, lossless and ordered',(){
+   final input=Uint8List.fromList(List.generate(8192,(i)=>i%127));
+   final data=Uint8List.fromList([12,0,32,0,...zlib.encode(input)]);
+   final (kind,bytes)=unpackRelay(data);
+   expect(kind,12);expect(bytes,orderedEquals(input));
+   data[0]=13;expect(()=>unpackRelay(data),throwsFormatException);
+   data[0]=12;data[2]=16;expect(()=>unpackRelay(data),throwsFormatException);
+   expect(nextBandRow(0,0,1280,720,1280,96),96);
+   expect(nextBandRow(672,672,1280,720,1280,48),0);
+   expect(()=>nextBandRow(96,192,1280,720,1280,96),throwsFormatException);
+   expect(()=>nextBandRow(0,0,1280,720,1279,96),throwsFormatException);
+ });
  test('late session probes retain their original timestamps',(){
    final probes=SessionProbes();
    final first=probes.start(0);

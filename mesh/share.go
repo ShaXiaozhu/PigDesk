@@ -77,7 +77,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  defer func(){n.mu.Lock();n.active=false;n.info.Channel=0;n.info.Pending=0;n.inbox=nil;n.outbox=nil;n.mu.Unlock()}()
  if _,e:=c.Write([]byte{1});e!=nil{return}
  c.SetDeadline(time.Time{})
- var negotiated,wantSound,wantTiming,relayed,wantAtlas,wantArrow,wantScroll bool
+ var negotiated,wantSound,wantTiming,relayed,wantAtlas,wantArrow,wantScroll,wantBands bool
+ initial:=make(chan struct{},1)
  preset:=1
  var stamp uint16
  var requested options
@@ -119,15 +120,17 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    valid:=n.sessions[peer]==id && n.allowed(id)
    if valid && b[0]==10 {
     if int(b[1])<len(profiles) && b[2]<=1{
+     if !negotiated{initial<-struct{}{}}
      negotiated=true;preset=int(b[1]);wantSound=b[2]==1;stamp=binary.BigEndian.Uint16(b[3:])
     }
    }else if valid && b[0]==11{
     requested.width=int(binary.BigEndian.Uint16(b[1:]))
     requested.height=int(binary.BigEndian.Uint16(b[3:]))
    }else if valid && b[0]==12{
-    if b[4]==1||b[4]==3||b[4]==7{n.info.Channel=n.serial}
-    wantArrow=b[4]==3||b[4]==7
-    wantScroll=b[4]==7
+    wantBands=b[4]==9||b[4]==15
+    if b[4]==1||b[4]==3||b[4]==7||wantBands{n.info.Channel=n.serial}
+    wantArrow=b[4]==3||b[4]==7||b[4]==15
+    wantScroll=b[4]==7||b[4]==15
     requested.extended=true;requested.index=int(b[1]);requested.fps=int(b[2])
     requested.avc=b[3]&1!=0;requested.hide=b[3]&2!=0;requested.fast=b[3]&4!=0
     requested.patch=requested.fast&&b[3]&8!=0
@@ -154,6 +157,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    if !valid{return}
   }
  }()
+ // New clients coalesce proof and display settings. Older clients may
+ // wait for the first frame, so never wait an RTT for missing options.
+ select{case <-initial:case <-stopped:return;case <-time.After(18*time.Millisecond):}
  var drain func()[]byte
  var stop func()
  defer func(){if stop!=nil{stop()}}()
@@ -168,6 +174,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var window frameWindow
  var guard linkGuard
  var wire videoWriter
+ var transport relayWriter
  var arrow,lastArrow [5]byte
  var lastVideo time.Time
  var idle,forceDrain,canPreview bool
@@ -218,6 +225,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   token:=focusRequest
   focusRequest=editQuery{}
   timing,relay,atlas,separate,scroll:=wantTiming,relayed,wantAtlas,wantArrow,wantScroll
+  bands:=wantBands
   opts:=requested
   idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
   n.mu.Unlock()
@@ -279,9 +287,12 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   canPreview=p.scroll
   deferred:=false
   if preview&&p.scroll{p.deferred=&deferred}
+  compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
+  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{}}
   img:=grab(p)
   forceDrain=deferred
-  maxCapture=max(maxCapture,time.Since(captureStart))
+  captureElapsed:=time.Since(captureStart)
+  maxCapture=max(maxCapture,captureElapsed)
   if img==nil||len(img)>0xffffff{return}
   if arrow!=lastArrow{
    if packet(c,10,arrow[:])!=nil{return}
@@ -312,7 +323,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if p.scroll&&len(img)>=10&&img[0]=='P'&&img[1]=='S'{
    kind=11;img=img[2:]
   }
-  if atlas{layout[7]|=12}
+  if atlas{layout[7]|=28}
   if channel!=0{layout[7]|=2}
   if opts.extended && string(layout)!=prev{
    if packet(c,3,layout)!=nil{return}
@@ -323,8 +334,19 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   n.mu.Unlock()
   if post!=nil&&packet(c,5,post)!=nil{return}
   started:=time.Now()
-  if wire.send(c,kind,img)!=nil{return}
+  size:=len(img)
+  if p.bands!=nil&&len(p.bands.pixels)>0{
+   var err error
+   size,err=transport.bands(c,&wire,p)
+   if err!=nil{return}
+   maxCapture=max(maxCapture,captureElapsed+p.bands.encode)
+  }else{
+   packetKind:=kind
+   if compact&&(kind==8||kind==9||kind==11){packetKind,img=transport.pack(kind,img)}
+   if wire.send(c,packetKind,img)!=nil{return}
+   size=len(img)
+  }
   lastVideo=time.Now()
-  window.push(kind,len(img),p.adaptive&&(p.patch||p.avc),started)
+  window.push(kind,size,p.adaptive&&(p.patch||p.avc),started)
  }
 }

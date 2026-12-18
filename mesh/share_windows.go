@@ -190,7 +190,7 @@ func(f *captureState)encodeFrame(p video)[]byte{
   // Negotiating new packet types changes neither the raw pixels nor
   // the reference size. Compare the actual captures across that change.
   key:=p
-  key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
+  key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
   if key==f.last{
    if p.patch{
     region:=damage(raw,f.previous,p.width,p.height)
@@ -215,6 +215,11 @@ func(f *captureState)encodeFrame(p video)[]byte{
   buf:=f.encoded
   n:=int(C.encode((*C.uchar)(&raw[0]),C.int(p.width),C.int(p.height),C.int(p.fps),(*C.uchar)(&buf[0]),C.int(len(buf))))
   if n>0&&n<=len(buf){return buf[:n]}
+ }
+ if p.bands!=nil&&rect==full{
+  f.patches=0
+  p.bands.pixels=raw
+  return []byte{'P','B'}
  }
  img:=&image.RGBA{Pix:raw,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
  f.jpeg.Reset()

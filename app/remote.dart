@@ -40,6 +40,40 @@ bool completeJpegAhead(Uint8List bytes,int start){
   return n>=4&&n<=bytes.length-start-4&&bytes[start+4]==255&&bytes[start+5]==216
     &&bytes[start+2+n]==255&&bytes[start+3+n]==217;
 }
+class _BoundedInflate implements Sink<List<int>>{
+  _BoundedInflate(int length):bytes=Uint8List(length);
+  final Uint8List bytes;
+  int used=0;
+  @override void add(List<int> chunk){
+    if(chunk.length>bytes.length-used)throw const FormatException('excess relay data');
+    bytes.setRange(used,used+chunk.length,chunk);
+    used+=chunk.length;
+  }
+  @override void close(){
+    if(used!=bytes.length)throw const FormatException('short relay data');
+  }
+}
+
+(int,Uint8List) unpackRelay(Uint8List data){
+  if(data.length<10)throw const FormatException('relay header');
+  final kind=data[0],length=ByteData.sublistView(data).getUint32(0)&0xffffff;
+  if(!const [8,9,11,12].contains(kind)||length<3072||length>2097152||data.length>=length){
+    throw const FormatException('relay size');
+  }
+  final out=_BoundedInflate(length);
+  final decoder=ZLibDecoder().startChunkedConversion(out);
+  decoder.add(Uint8List.sublistView(data,4));
+  decoder.close();
+  if(out.used!=length)throw const FormatException('incomplete relay data');
+  return (kind,out.bytes);
+}
+
+int nextBandRow(int expected,int y,int width,int height,int w,int h){
+  if(expected!=y||w!=width||h<2||y+h>height||y%16!=0||
+      y+h<height&&(h<96||h%16!=0))throw const FormatException('band order');
+  return y+h==height?0:y+h;
+}
+
 class _Reader {
   final StreamIterator<Uint8List> it;
   Uint8List chunk=Uint8List(0);
@@ -409,7 +443,8 @@ class _RemoteState extends State<_Remote>{
   Timer? ping;
   final probes=SessionProbes();
   final arrow=ValueNotifier<Offset?>(null);
-  bool arrowSupported=false,scrollSupported=false;
+  bool arrowSupported=false,scrollSupported=false,bandsSupported=false;
+  int bandRow=0,bandCost=0;
   Offset cursor=const Offset(.5,.5),origin=Offset.zero;
   final touches=<int>{};
   final viewport=GlobalKey();
@@ -478,7 +513,11 @@ class _RemoteState extends State<_Remote>{
   DateTime pressed=DateTime.now();
   int? capturePeak,gatePeak;
   String route='';
-  void syncOptions()=>batchOps((){
+  void syncOptions({List<int>? proof})=>batchOps((){
+    // Only the proof and display settings may be sent before acceptance.
+    // Keep ready false until the host has verified the proof.
+    if(proof==null&&!ready)return;
+    if(proof!=null)burst!.add(proof);
     final status=_bridge?.read();
     final path=status?['Route'];
     if(monitor){
@@ -487,9 +526,14 @@ class _RemoteState extends State<_Remote>{
       if(ms is int&&ms>0)route+=' · ${Msg.pathProbe.text} $ms ms';
     }
     final stamp=probes.start(clock.elapsedMilliseconds);
-    send(11,config.w,config.h);
-    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|(clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|(monitor?8192:0)|(path=='Relay'?16384:0)|(scrollSupported?7:arrowSupported?3:1));
-    send(10,(quality<<8)|(listen?1:0),stamp);
+    writeOp(11,config.w,config.h);
+    final screen=config.screen<<8|(config.custom?config.fps:0);
+    final flags=(config.hardware?256:0)|(config.hide?512:0)|1024|
+        (clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|
+        (monitor?8192:0)|(path=='Relay'?16384:0);
+    writeOp(12,screen,flags|(bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
+    if(proof!=null)writeOp(12,screen,flags|9);
+    writeOp(10,(quality<<8)|(listen?1:0),stamp);
   });
   void updateOptions(VoidCallback fn){
     cancelGesture();
@@ -552,23 +596,54 @@ class _RemoteState extends State<_Remote>{
       final challenge=await reader.take(48);
       if(!mounted)return;
       if(mode==0 && widget.password.isEmpty){
-        s.add(challenge.sublist(16));
+        syncOptions(proof:challenge.sublist(16));
       }else if(mode==1 && widget.password.isNotEmpty){
         final key=_derive(widget.password,challenge.sublist(0,16));
-        s.add(Hmac(sha256,key).convert(challenge).bytes);
+        syncOptions(proof:Hmac(sha256,key).convert(challenge).bytes);
       }else{throw StateError('access mode changed');}
       if((await reader.take(1))[0]!=1){status=Msg.refused.text;return;}
       if(!mounted)return;
       ready=true;
-      syncOptions();
       ping=Timer.periodic(const Duration(seconds:2),(_)=>syncOptions());
       while(mounted){
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
-        final kind=header>>24,length=header&0xffffff;
-        if(kind>11||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
-        final data=await reader.take(length);
+        var kind=header>>24;
+        final length=header&0xffffff;
+        if(kind>13||kind>=12&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+        var data=await reader.take(length);
         if(!mounted)return;
         meter.bytes+=length+4;
+        if(kind==13){(kind,data)=unpackRelay(data);}
+        if(bandRow!=0&&kind!=12)throw const FormatException('interrupted bands');
+        if(kind==12){
+          final watch=Stopwatch()..start();
+          final y=ByteData.sublistView(data).getUint16(0);
+          final piece=await decodeFrame(Uint8List.sublistView(data,2));
+          if(!mounted){piece.dispose();return;}
+          final w=config.width,h=config.height;
+          try{
+            bandRow=nextBandRow(bandRow,y,w,h,piece.width,piece.height);
+          }catch(_){piece.dispose();rethrow;}
+          if(bandRow==0)send(0);
+          final rebuild=textureShown||layoutChanged||picture?.width!=w||picture?.height!=h;
+          if(y==0&&rebuild){
+            final rec=ui.PictureRecorder();
+            ui.Canvas(rec).drawColor(Colors.black,ui.BlendMode.src);
+            final background=rec.endRecording();
+            try{picture=background.toImageSync(w,h);}finally{background.dispose();}
+          }
+          lastJpeg=null;textureShown=false;
+          layers.append(piece,0,y);
+          bandCost+=watch.elapsedMicroseconds;
+          if(bandRow==0){
+            meter.frame(bandCost/1000);
+            bandCost=0;
+          }
+          if(rebuild||bandRow==0&&(monitor||unread!=shownUnread)){
+            setState((){layoutChanged=false;shownUnread=unread;});
+          }
+          continue;
+        }
         if(kind==10){
           if(!arrowSupported||data[0]>1)throw const FormatException('pointer');
           final cursorData=ByteData.sublistView(data);
@@ -599,6 +674,7 @@ class _RemoteState extends State<_Remote>{
           layoutChanged=true;
           channel=data.length>=8&&(data[7]&2)!=0;
           if(!config.readLayout(data))throw FormatException('screen');
+          bandsSupported=data[7]&16!=0;
           if(!arrowSupported&&data[7]&4!=0){
             arrowSupported=true;scrollSupported=data[7]&8!=0;syncOptions();
           }
