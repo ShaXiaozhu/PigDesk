@@ -376,14 +376,14 @@ class _RemoteState extends State<_Remote>{
   int? capturePeak,gatePeak;
   String route='';
   void syncOptions()=>batchOps((){
+    final path=_bridge?.read()['Route'];
     if(monitor){
-      final path=_bridge?.read()['Route'];
       route=path=='Direct'?Msg.direct.text:path=='Relay'?Msg.relay.text:Msg.pending.text;
     }
     lastPing=clock.elapsedMilliseconds;
     stamp=stamp%65535+1;
     send(11,config.w,config.h);
-    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|(clip==null&&!config.hardware?2048:0)|(adaptive?4096:0)|(monitor?8192:0)|1);
+    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|(clip==null&&!config.hardware?2048:0)|(adaptive?4096:0)|(monitor?8192:0)|(path=='Relay'?16384:0)|1);
     send(10,(quality<<8)|(listen?1:0),stamp);
   });
   void updateOptions(VoidCallback fn){

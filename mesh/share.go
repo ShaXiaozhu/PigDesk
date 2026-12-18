@@ -68,7 +68,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  defer func(){n.mu.Lock();n.active=false;n.info.Channel=0;n.info.Pending=0;n.inbox=nil;n.outbox=nil;n.mu.Unlock()}()
  if _,e:=c.Write([]byte{1});e!=nil{return}
  c.SetDeadline(time.Time{})
- var negotiated,wantSound,wantTiming bool
+ var negotiated,wantSound,wantTiming,relayed bool
  preset:=1
  var stamp uint16
  var requested options
@@ -121,6 +121,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     requested.patch=requested.fast&&b[3]&8!=0
     requested.adaptive=requested.fast&&b[3]&16!=0
     wantTiming=b[3]&32!=0
+    relayed=b[3]&64!=0
    }else if valid && b[0]==16{
     focusRequest=binary.BigEndian.Uint16(b[1:])
    }else if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};x,y:=binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:])
@@ -148,6 +149,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var feedback pressure
  var period time.Duration
  var window frameWindow
+ var guard linkGuard
  var wire videoWriter
  var lastVideo,lastChange time.Time
  var motionLevel int
@@ -156,11 +158,13 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var maxGate,maxCapture time.Duration
  for frame:=0;;frame++{
   gateStart:=time.Now()
-  for window.blocked(){
+  for window.blocked()||guard.drain(&window){
    begin:=time.Now()
    var at time.Time
    select{case at=<-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
-   if window.pop(at){
+   slot:=window.slots[window.head]
+   guard.observe(slot.sent,at,slot.size)
+   if window.pop(at)&&guard.level==0{
     wait:=time.Since(begin)
     if window.congested{
      feedback.observe(period,period)
@@ -199,7 +203,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if channel!=0&&len(n.outbox)>0{post=n.outbox[0];n.outbox=n.outbox[1:]}
   token:=focusRequest
   focusRequest=0
-  timing:=wantTiming
+  timing,relay:=wantTiming,relayed
   opts:=requested
   idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
   n.mu.Unlock()
@@ -218,11 +222,13 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   p,layout:=opts.resolve(list,profiles[idx])
   period=time.Second/time.Duration(p.fps)
   next=time.Now().Add(period)
-  if !p.patch||!p.adaptive||p.avc{motionLevel=0}
+  guard.configure(p.patch&&p.adaptive&&!p.avc,relay,time.Now())
+  if guard.level>0||!p.patch||!p.adaptive||p.avc{motionLevel=0;feedback=pressure{}}
   if idle&&time.Since(lastChange)>450*time.Millisecond{
    motionLevel=0;feedback=pressure{}
   }
   scaleMotion(&p,layout,motionLevel)
+  guard.apply(&p,layout)
   if p.adaptive&&!p.avc{p.quality=feedback.quality(p.quality)}else{feedback=pressure{}}
   idle=false
   state:=byte(0)
