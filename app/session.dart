@@ -1,7 +1,7 @@
 part of 'main.dart';
 
 Uint8List _jpegPixels(Uint8List data){
-  final img=raster.decodeJpg(data);
+  final img=data.isNotEmpty&&data.first==137?raster.decodePng(data):raster.decodeJpg(data);
   if(img==null||img.width>3840||img.height>3840||img.width*img.height>8294400)throw FormatException('jpeg');
   return img.getBytes(order:raster.ChannelOrder.rgba);
 }

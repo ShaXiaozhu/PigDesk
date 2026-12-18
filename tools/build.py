@@ -75,6 +75,7 @@ void captureOps(Uint8List data){
   }
 }
 Map<String,int> checkPrefs(dynamic prefs)=>_validatedPrefs(prefs);
+Uint8List decodeFixture(Uint8List data)=>_jpegPixels(data);
 Widget prefsFixture()=>const _Preferences(true);
 Widget fixture()=>const _Remote('test','','PC','');
 """)
@@ -129,7 +130,7 @@ set_source_files_properties(codec.cpp PROPERTIES COMPILE_OPTIONS "/WX-;/std:c++1
         assert not z.testzip() and {'pigdesk.exe','pigupdate.exe','pigdesk.dll','data/app.so','flutter_windows.dll'}<=set(z.namelist())
 else:
     run('go','test','-mod=mod','./mesh')
-    run('go','test','-mod=mod','-v','-run','^TestRelayBands$','./mesh')
+    run('go','test','-mod=mod','-v','-run','^TestRelay(Bands|Lossless|PacedDesktop|ControlDuringBackpressure)$','./mesh')
     run('bash','build-native.sh','android-arm64')
     a=root/'android/app'
     main=a/'src/main'

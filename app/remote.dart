@@ -443,7 +443,7 @@ class _RemoteState extends State<_Remote>{
   Timer? ping;
   final probes=SessionProbes();
   final arrow=ValueNotifier<Offset?>(null);
-  bool arrowSupported=false,scrollSupported=false,bandsSupported=false;
+  bool arrowSupported=false,scrollSupported=false,bandsSupported=false,pngSupported=false;
   int bandRow=0,bandCost=0;
   Offset cursor=const Offset(.5,.5),origin=Offset.zero;
   final touches=<int>{};
@@ -531,8 +531,11 @@ class _RemoteState extends State<_Remote>{
     final flags=(config.hardware?256:0)|(config.hide?512:0)|1024|
         (clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|
         (monitor?8192:0)|(path=='Relay'?16384:0);
-    writeOp(12,screen,flags|(bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
-    if(proof!=null)writeOp(12,screen,flags|9);
+    writeOp(12,screen,flags|(pngSupported?31:bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
+    if(proof!=null){
+      if(path!='Direct')writeOp(12,screen,flags|25);
+      writeOp(12,screen,flags|9);
+    }
     writeOp(10,(quality<<8)|(listen?1:0),stamp);
   });
   void updateOptions(VoidCallback fn){
@@ -675,6 +678,7 @@ class _RemoteState extends State<_Remote>{
           channel=data.length>=8&&(data[7]&2)!=0;
           if(!config.readLayout(data))throw FormatException('screen');
           bandsSupported=data[7]&16!=0;
+          pngSupported=bandsSupported&&data[7]&32!=0;
           if(!arrowSupported&&data[7]&4!=0){
             arrowSupported=true;scrollSupported=data[7]&8!=0;syncOptions();
           }

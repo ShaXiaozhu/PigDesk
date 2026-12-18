@@ -31,6 +31,7 @@ type video struct{
  display
  width,height int
  avc,hide,fast,patch,adaptive,atlas bool
+ screenPNG bool
  bands *bandFrame
  deferred *bool
  scroll bool
@@ -58,7 +59,7 @@ func (o options)resolve(screens []display,p profile)(video,[]byte){
  if w*d.h>h*d.w{w=h*d.w/d.h}else{h=w*d.h/d.w}
  w=max(w,2);h=max(h,2)
  if o.avc{w &= ^1;h &= ^1}
- v:=video{p,d,w,h,o.avc,o.hide,o.fast,o.patch,o.adaptive,false,nil,nil,false,nil}
+ v:=video{p,d,w,h,o.avc,o.hide,o.fast,o.patch,o.adaptive,false,false,nil,nil,false,nil}
  b:=[]byte{byte(len(screens)),byte(i),byte(w>>8),byte(w),byte(h>>8),byte(h),byte(p.fps),0}
  for _,s:=range screens{b=append(b,byte(s.w>>8),byte(s.w),byte(s.h>>8),byte(s.h))}
  return v,b

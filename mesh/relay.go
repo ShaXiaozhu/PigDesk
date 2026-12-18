@@ -62,9 +62,14 @@ func(g linkGuard) drain(w *frameWindow)bool{
 func(g linkGuard) preview(w *frameWindow)bool{
  if !g.enabled||g.level==0||w.count==0||w.count>=len(w.slots){return false}
  if w.count==1{return !w.slots[w.head].small}
- if !w.pace.expand||w.pace.cooldown!=0||g.drain(w){return false}
+ if w.pace.cooldown!=0||g.drain(w){return false}
+ pending:=0
  for i:=0;i<w.count;i++{
-  if !w.slots[(w.head+i)%len(w.slots)].small{return false}
+  slot:=w.slots[(w.head+i)%len(w.slots)]
+  if !slot.small{return false}
+  pending+=slot.size
  }
- return true
+ // Cold burst: allow at most four patches with <=4 KiB already
+ // outstanding. A preview is itself limited to 4 KiB before commit.
+ return w.pace.expand||w.count<4&&pending<=4096
 }

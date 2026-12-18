@@ -65,6 +65,15 @@ static void rgbaCopy(unsigned char* pixels,const unsigned char* src,int n){
   pixels[i*4]=src[i*4+2];pixels[i*4+1]=src[i*4+1];pixels[i*4+2]=src[i*4];pixels[i*4+3]=255;
  }
 }
+static void currentArrow(int left,int top,int w,int h,unsigned char* arrow){
+ CURSORINFO ci={0};ci.cbSize=sizeof(ci);
+ if(!GetCursorInfo(&ci)||!(ci.flags&CURSOR_SHOWING)||ci.hCursor!=LoadCursorW(NULL,MAKEINTRESOURCEW(32512)))return;
+ int x=ci.ptScreenPos.x-left,y=ci.ptScreenPos.y-top;
+ if(x<0||x>=w||y<0||y>=h)return;
+ unsigned int u=(unsigned int)((int64_t)x*65535/(w>1?w-1:1));
+ unsigned int v=(unsigned int)((int64_t)y*65535/(h>1?h-1:1));
+ arrow[0]=1;arrow[1]=u>>8;arrow[2]=u;arrow[3]=v>>8;arrow[4]=v;
+}
 static int screen(FrameStore* f,unsigned char* pixels,int left,int top,int w,int h,int sw,int sh,int hide,unsigned char* arrow) {
  if(w<1||h<1||sw<1||sh<1)return 0;
  HDC dc=GetDC(NULL);
@@ -134,6 +143,10 @@ import "C"
 import("bytes";"image";"image/jpeg")
 
 func init(){
+ readLiveArrow=func(d display)(a [5]byte){
+  C.currentArrow(C.int(d.x),C.int(d.y),C.int(d.w),C.int(d.h),(*C.uchar)(&a[0]))
+  return
+ }
  editableAt=func(x,y uint16)byte{return byte(C.focusedEdit(C.int(x),C.int(y)))}
 }
 func textFocused()bool{return C.focusedEdit(-1,-1)==3}
@@ -149,6 +162,7 @@ func screens()([]display,display){
 func endEncode(){C.encode(nil,0,0,0,nil,0)}
 // Buffers belong to one verified session. The writer finishes before the next capture.
 type captureState struct{
+ lossless screenPNG
  atlas tileAtlas
  surface C.FrameStore
  current,previous,encoded []byte
@@ -190,7 +204,7 @@ func(f *captureState)encodeFrame(p video)[]byte{
   // Negotiating new packet types changes neither the raw pixels nor
   // the reference size. Compare the actual captures across that change.
   key:=p
-  key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
+  key.screenPNG=false;key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
   if key==f.last{
    if p.patch{
     region:=damage(raw,f.previous,p.width,p.height)
@@ -229,6 +243,9 @@ func(f *captureState)encodeFrame(p video)[]byte{
   img=img.SubImage(rect).(*image.RGBA)
  }else{f.patches=0}
  if jpeg.Encode(&f.jpeg,img,&jpeg.Options{Quality:p.quality})!=nil{return nil}
+ if p.screenPNG&&rect!=full{
+  if data:=f.lossless.smaller(img,f.jpeg.Bytes()[:6],f.jpeg.Len());data!=nil{return data}
+ }
  return f.jpeg.Bytes()
 }
 func control(op byte,x,y uint16){C.event(C.int(op),C.int(x),C.int(y))}

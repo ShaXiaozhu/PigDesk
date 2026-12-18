@@ -1,8 +1,13 @@
+import 'dart:convert' show base64Decode;
 import 'package:pigdesk/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ test('software relay decoder preserves lossless RGB pixels',(){
+   final pixels=decodeFixture(base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNg157+5+8/BggFACzgB4HxukQ8AAAAAElFTkSuQmCC'));
+   expect(pixels,orderedEquals([7,43,151,255,252,253,254,255,7,43,151,255,252,253,254,255]));
+ });
  test('invalid and valid preferences',(){
    final clean=checkPrefs({'mode':9,'tap':-1,'wheel':999,'pinch':false,'hold':3,'fps':120,'width':900,'height':600});
    expect(clean['mode'],0);expect(clean['tap'],0);expect(clean['wheel'],10);expect(clean['hold'],3);
