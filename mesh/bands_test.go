@@ -71,6 +71,12 @@ func TestEarlyProfile(t *testing.T){
  if _,err:=io.ReadFull(b,greeting);err!=nil{t.Fatal(err)}
  go b.Write(append(greeting[17:],11,0,0,0,0,12,0,0,220,1,12,0,0,220,9,10,2,0,0,1))
  if _,err:=io.ReadFull(b,greeting[:1]);err!=nil||greeting[0]!=1{t.Fatal("handshake",err)}
+ // The stream emits the negotiated status before calling capture.
+ // net.Pipe has no buffer, so consume that response like the client.
+ var status [8]byte
+ if _,err:=io.ReadFull(b,status[:]);err!=nil||status[0]!=2||status[3]!=4||status[4]!=2||status[7]!=1{
+  t.Fatal("first profile report",status,err)
+ }
  select{
  case p:=<-got:
   if p.quality!=86||!p.patch||!p.adaptive{t.Fatal("temporary default",p)}
