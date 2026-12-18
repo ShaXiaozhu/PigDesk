@@ -4,6 +4,7 @@ import (
  "bytes"
  "encoding/binary"
  "image"
+ "image/color"
  "image/png"
  "testing"
 )
@@ -43,7 +44,7 @@ func TestRelayLossless(t *testing.T){
     if e!=nil||piece.Bounds().Dx()!=w{t.Fatal("expected lossless text",e)}
     for y:=0;y<piece.Bounds().Dy();y++{
      for x:=0;x<w;x++{
-      if img.At(x,y+rows)!=piece.At(x,y){t.Fatal("pixel mismatch")}
+      if img.RGBAAt(x,y+rows)!=color.RGBAModel.Convert(piece.At(x,y)).(color.RGBA){t.Fatal("pixel mismatch",x,y+rows)}
      }
     }
     rows+=piece.Bounds().Dy()
