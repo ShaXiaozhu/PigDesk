@@ -8,6 +8,7 @@ import (
  "image/jpeg"
  "net"
  "time"
+ "runtime"
 )
 
 // The raw surface stays owned by captureState until the synchronous writer
@@ -45,13 +46,30 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
   start:=time.Now()
   r.jpeg.Reset()
   r.jpeg.Write([]byte{byte(y>>8),byte(y)})
-  strip:=img.SubImage(image.Rect(0,y,p.width,end))
-  if err:=jpeg.Encode(&r.jpeg,strip,&jpeg.Options{Quality:p.quality});err!=nil{return total,err}
+  strip:=img.SubImage(image.Rect(0,y,p.width,end)).(*image.RGBA)
+  // Race two read-only encoders, never two frames. The candidate must
+  // finish before the capture buffer can be reused, including on error.
+  var candidate chan []byte
+  if p.screenPNG&&runtime.GOMAXPROCS(0)>1&&flatScreen(strip){
+   candidate=make(chan []byte,1)
+   go func(y int){
+    candidate<-r.lossless.smaller(strip,[]byte{byte(y>>8),byte(y)},2097152)
+   }(y)
+  }
+  err:=jpeg.Encode(&r.jpeg,strip,&jpeg.Options{Quality:p.quality})
+  if err!=nil{
+   if candidate!=nil{<-candidate}
+   return total,err
+  }
   kind,data:=r.pack(12,r.jpeg.Bytes())
-  if p.screenPNG{
-   if better:=r.lossless.smaller(strip.(*image.RGBA),r.jpeg.Bytes()[:2],len(data));better!=nil{
-    kind,data=12,better
-   }
+  var better []byte
+  if candidate!=nil{
+   better=<-candidate
+  }else if p.screenPNG&&runtime.GOMAXPROCS(0)==1{
+   better=r.lossless.smaller(strip,r.jpeg.Bytes()[:2],len(data))
+  }
+  if better!=nil&&len(better)*100<=len(data)*94{
+   kind,data=12,better
   }
   p.bands.encode+=time.Since(start)
   if err:=wire.send(c,kind,data);err!=nil{return total,err}

@@ -34,7 +34,16 @@ jobs:
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
           sdkmanager "emulator" "system-images;android-34;default;x86_64" "platforms;android-34" "build-tools;34.0.0"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd -n lab -k "system-images;android-34;default;x86_64" --force
+          if ! test -f "$ANDROID_AVD_HOME/lab.ini"; then
+            ini=$(find "$HOME" "$ANDROID_HOME" -name lab.ini -print -quit)
+            test -n "$ini"
+            export ANDROID_AVD_HOME="$(dirname "$ini")"
+          fi
+          emulator -list-avds
           android="$ANDROID_HOME/platforms/android-34/android.jar"
           javac --release 11 -classpath "$android" tools/RelayDecode.java
           "$ANDROID_HOME/build-tools/34.0.0/d8" --lib "$android" --output samples/lab.jar tools/RelayDecode.class
