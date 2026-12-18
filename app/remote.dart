@@ -93,11 +93,11 @@ class _RemoteState extends State<_Remote>{
   }
   final imeFocus=FocusNode();
   final ime=TextEditingController.fromValue(_emptyInput);
-  void commitInput(String text){
+  void commitInput(String text)=>batchOps((){
     for(final u in text.replaceAll('\r\n','\n').codeUnits){
       if(u==10||u==13){send(7,13);}else if(u==9){send(7,9);}else if(u>=32){send(6,u);}
     }
-  }
+  });
   void imeEdit(){
     if(!imeFocus.hasFocus||!mounted||!ready||ModalRoute.of(context)?.isCurrent!=true)return;
     final result=committedEdit(ime.value);
@@ -303,13 +303,13 @@ class _RemoteState extends State<_Remote>{
   Offset lastPos=Offset.zero;
   bool moved=false,dragging=false,multi=false;
   DateTime pressed=DateTime.now();
-  void syncOptions(){
+  void syncOptions()=>batchOps((){
     lastPing=clock.elapsedMilliseconds;
     stamp=stamp%65535+1;
     send(11,config.w,config.h);
     send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|(clip==null&&!config.hardware?2048:0)|(adaptive?4096:0)|1);
     send(10,(quality<<8)|(listen?1:0),stamp);
-  }
+  });
   void updateOptions(VoidCallback fn){
     cancelGesture();
     setState(fn);
@@ -490,9 +490,22 @@ class _RemoteState extends State<_Remote>{
     if(op>=1&&op<=9&&queuedMove!=null)flushMove();
     writeOp(op,x,y);
   }
+  // Flush synchronously, without waiting for a timer or a display frame.
+  void emitOps(Uint8List data){socket?.add(data);}
+  BytesBuilder? burst;
+  void batchOps(VoidCallback action){
+    if(burst!=null){action();return;}
+    final bytes=BytesBuilder();
+    burst=bytes;
+    try{action();}finally{
+      burst=null;
+      if(bytes.isNotEmpty)emitOps(bytes.takeBytes());
+    }
+  }
   void writeOp(int op,int x,int y){
     final b=ByteData(5)..setUint8(0,op)..setUint16(1,x&65535)..setUint16(3,y&65535);
-    socket?.add(b.buffer.asUint8List());
+    if(burst!=null){burst!.add(b.buffer.asUint8List());}
+    else{emitOps(b.buffer.asUint8List());}
   }
   Future<void> typeText({bool paste=false})async{
     if(!ready||typing||modeIndex==3||zoom)return;
@@ -529,7 +542,7 @@ class _RemoteState extends State<_Remote>{
       actions:[TextButton(onPressed:()=>Navigator.pop(c),child:Text(Msg.cancel.text)),
         FilledButton(onPressed:()=>Navigator.pop(c,value),child:Text(Msg.send.text))]));
     if(!mounted||text==null)return;
-    for(final unit in text.codeUnits){send(6,unit);}
+    batchOps((){for(final unit in text.codeUnits){send(6,unit);}});
     }finally{typing=false;if(mounted)keys.requestFocus();}
   }
   Widget desktop(ui.Image? img)=>Center(child:AspectRatio(aspectRatio:hw.id!=null&&hw.visible?hw.width/hw.height:img!.width/img.height,
@@ -541,8 +554,10 @@ class _RemoteState extends State<_Remote>{
         if(action==3){typeText();return;}
         preview(pos);
         if(action==1){point(4,pos);return;}
-        point(2,pos);point(3,pos);
-        if(action==2){point(2,pos);point(3,pos);}
+        batchOps((){
+          point(2,pos);point(3,pos);
+          if(action==2){point(2,pos);point(3,pos);}
+        });
         if(ask&&Platform.isAndroid&&_prefs['ime']==1){
           askedAt=clock.elapsedMilliseconds;send(16,focusId);
         }

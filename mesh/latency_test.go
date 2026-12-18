@@ -29,3 +29,78 @@ func TestPressureRecovery(t *testing.T){
  for i:=0;i<96;i++{q.observe(0,period)}
  if q.quality(68)!=68{t.Fatal("no recovery")}
 }
+
+func TestOrderedPatchCredits(t *testing.T){
+ var w frameWindow
+ for round:=0;round<100;round++{
+  w.pace.expand=true
+  for i:=0;i<4;i++{
+   if w.blocked(){t.Fatal("early stall",round,i)}
+   w.push(8,8192,true,time.Time{})
+  }
+  if !w.blocked(){t.Fatal("unbounded patches")}
+  if w.pop(time.Time{})||w.blocked(){t.Fatal("patch credit")}
+  w.push(0,50000,true,time.Time{})
+  for i:=0;i<3;i++{
+   if !w.blocked()||w.pop(time.Time{}){t.Fatal("full frame must drain in order")}
+  }
+  if w.blocked()||!w.pop(time.Time{}){t.Fatal("lost pressure sample")}
+  for _,kind:=range []byte{0,4,7,8}{
+   w.push(kind,8193,false,time.Time{})
+   w.push(8,400,true,time.Time{})
+   if !w.blocked(){t.Fatal("extended ineligible window",kind)}
+   w.pop(time.Time{});w.pop(time.Time{})
+  }
+ }
+}
+
+func TestPatchPace(t *testing.T){
+ for _,gap:=range []int{17,128}{
+  var p patchPace
+  start:=time.Unix(1000,0)
+  ms:=time.Millisecond
+  p.observe(true,start,start.Add(200*ms))
+  if p.expand{t.Fatal("cold start")}
+  p.observe(true,start.Add(17*ms),start.Add(time.Duration(200+gap)*ms))
+  if p.expand!=(gap==17){t.Fatal("incorrect pacing",gap)}
+  p.observe(true,start.Add(34*ms),start.Add(460*ms))
+  if p.expand||p.cooldown==0{t.Fatal("missed queue growth")}
+  p.observe(true,start.Add(51*ms),start.Add(477*ms))
+  if p.expand{t.Fatal("premature recovery")}
+ }
+}
+
+// Deterministic FIFO link, 4 KiB regions, 200 ms propagation round trip.
+// Exercises the real credit controller; excludes codec and OS scheduling.
+func TestPatchLinkBudget(t *testing.T){
+ simulate:=func(kbps int,legacy bool)(int,time.Duration){
+  var w frameWindow
+  var acks []time.Time
+  start:=time.Unix(1000,0)
+  next,free:=start,start
+  var worst time.Duration
+  count:=0
+  for {
+   for w.blocked(){
+    if next.Before(acks[0]){next=acks[0]}
+    w.pop(acks[0])
+    if legacy{w.pace.expand=false}
+    acks=acks[1:]
+   }
+   if next.Sub(start)>=10*time.Second{return count,worst}
+   if free.Before(next){free=next}
+   free=free.Add(4096*8*time.Millisecond/time.Duration(kbps))
+   worst=max(worst,free.Sub(next))
+   w.push(8,4096,true,next)
+   acks=append(acks,free.Add(200*time.Millisecond))
+   next=next.Add(time.Second/60)
+   count++
+  }
+ }
+ for _,kbps:=range []int{256,10000}{
+  old,prior:=simulate(kbps,true)
+  now,delay:=simulate(kbps,false)
+  t.Logf("%d kbps: %d -> %d updates, peak queue + transmission %v -> %v",kbps,old,now,prior,delay)
+  if delay>prior || now<old || kbps==10000 && now<180{t.Fatal("link regression")}
+ }
+}

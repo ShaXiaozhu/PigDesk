@@ -73,7 +73,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var requested options
  var current,bounds display
  defer endEncode()
- ack:=make(chan struct{},2)
+ ack:=make(chan time.Time,4)
+ changed:=make(chan struct{},1)
  done:=make(chan struct{})
  defer close(done)
  focusResults:=make(chan [3]byte,1)
@@ -102,7 +103,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     if !ok{return}
     continue
    }
-   if b[0]==0{select{case ack<-struct{}{}:case <-done:return};continue}
+   if b[0]==0{select{case ack<-time.Now():case <-done:return};continue}
    n.mu.Lock()
    valid:=n.sessions[peer]==id && n.allowed(id)
    if valid && b[0]==10 {
@@ -125,7 +126,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
      x=coord(x,current.x,current.w,bounds.x,bounds.w)
      y=coord(y,current.y,current.h,bounds.y,bounds.h)
     }
-    input(b[0],x,y)}
+    input(b[0],x,y)
+    select{case changed<-struct{}{}:default:}
+   }
    n.mu.Unlock()
    if !valid{return}
   }
@@ -142,18 +145,33 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var encoding bool
  var feedback pressure
  var period time.Duration
- var heavy [2]bool
- var sent,acked int
+ var window frameWindow
  var lastVideo time.Time
+ var idle bool
  for frame:=0;;frame++{
-  if sent-acked>=2{
+  for window.blocked(){
    begin:=time.Now()
-   select{case <-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
-   if heavy[acked%2]{feedback.observe(time.Since(begin),period)}
-   acked++
+   var at time.Time
+   select{case at=<-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
+   if window.pop(at){feedback.observe(time.Since(begin),period)}
   }
-  heavy[sent%2]=false
-  if wait:=time.Until(next);wait>0{select{case <-time.After(wait):case <-stopped:return}}
+  if wait:=time.Until(next);wait>0{
+   // An unchanged capture used no video bandwidth. Wake on the first
+   // new input, but never advance consecutive transmitted frames.
+   var wake <-chan struct{}
+   if idle && time.Since(lastVideo)>=period{wake=changed}
+   select{
+   case <-time.After(wait):
+   case <-wake:
+    // Bound extra idle probes even when a mouse reports at 1000 Hz.
+    if delay:=time.Until(next.Add(-period+time.Second/60));delay>0{
+     select{case <-time.After(delay):case <-stopped:return}
+    }
+   case <-stopped:return
+   }
+  }
+  idle=false
+  select{case <-changed:default:}
   n.mu.Lock()
   valid:=n.sessions[peer]==id && n.allowed(id)
   channel:=n.info.Channel
@@ -214,10 +232,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    if post!=nil&&packet(c,5,post)!=nil{return}
    // Empty frames also consume a credit. Keep one-second heartbeats while
    // idle so high-RTT links have room for the next real screen change.
-   if p.patch&&post==nil&&time.Since(lastVideo)<time.Second{continue}
+   if p.patch&&post==nil&&time.Since(lastVideo)<time.Second{idle=true;continue}
    if packet(c,7,[]byte{0})!=nil{return}
    lastVideo=time.Now()
-   sent++
+   window.push(7,1,false,time.Now())
    continue
   }
   kind:=byte(0)
@@ -227,7 +245,6 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if p.patch&&!p.avc&&len(img)>6&&img[0]=='P'&&img[1]=='D'{
    kind=8;img=img[2:]
   }
-  heavy[sent%2]=p.adaptive&&!p.avc&&len(img)>12000
   if channel!=0{layout[7]|=2}
   if opts.extended && string(layout)!=prev{
    if packet(c,3,layout)!=nil{return}
@@ -237,8 +254,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   current,bounds=p.display,area
   n.mu.Unlock()
   if post!=nil&&packet(c,5,post)!=nil{return}
+  started:=time.Now()
   if packet(c,kind,img)!=nil{return}
   lastVideo=time.Now()
-  sent++
+  window.push(kind,len(img),p.adaptive&&!p.avc,started)
  }
 }

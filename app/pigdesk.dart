@@ -367,11 +367,15 @@ class _DevicesState extends State<_Devices> {
     pending = id;
     deadline = DateTime.now().add(const Duration(seconds: 12));
     probeTimer?.cancel();
-    probeTimer=Timer.periodic(const Duration(milliseconds:80),(t){
-      if(mounted&&pending==id)refresh();
-      if(!mounted||pending!=id)t.cancel();
-    });
-    refresh();
+    final elapsed=Stopwatch()..start();
+    void poll(){
+      if(!mounted||pending!=id)return;
+      refresh();
+      if(pending==id){
+        probeTimer=Timer(Duration(milliseconds:elapsed.elapsedMilliseconds<1000?24:80),poll);
+      }
+    }
+    poll();
   }
 
 
