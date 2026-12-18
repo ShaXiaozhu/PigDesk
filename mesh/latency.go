@@ -88,12 +88,12 @@ func(p *patchPace)observe(small bool,sent,ack time.Time){
  if !p.sent.IsZero() && sent.Before(p.ack){
   gap:=sent.Sub(p.sent)
   arrival:=ack.Sub(p.ack)
-  if gap>50*time.Millisecond || arrival>gap+max(5*time.Millisecond,gap/4){
+  if arrival>gap+max(5*time.Millisecond,gap/4){
    p.expand=false
    p.cooldown=8
   }else if p.cooldown>0{
    p.cooldown--
-  }else if gap>0 && arrival>0{
+  }else if gap>0 && gap<=50*time.Millisecond && arrival>0{
    p.expand=true
   }
  }else if sent.Sub(p.sent)>500*time.Millisecond{p.expand=false}
