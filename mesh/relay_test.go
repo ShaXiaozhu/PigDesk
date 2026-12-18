@@ -53,3 +53,23 @@ func TestSmallUpdatesShareGuardBudget(t *testing.T){
  w.push(8,8192,true,time.Unix(0,0))
  if !g.drain(&w){t.Fatal("missing byte cap")}
 }
+
+func TestRelayInputReserve(t *testing.T){
+ g:=linkGuard{enabled:true,relay:true,level:4}
+ var w frameWindow
+ for i:=0;i<4;i++{w.push(8,1024,true,time.Now())}
+ if !g.interactive(&w){t.Fatal("input blocked")}
+ w.pace.cooldown=1
+ if g.interactive(&w){t.Fatal("queue growing")}
+ w.pace.cooldown=0
+ w.push(8,4096,true,time.Now())
+ if !g.interactive(&w){t.Fatal("last slot")}
+ w.push(8,1,true,time.Now())
+ if g.interactive(&w){t.Fatal("overflow")}
+ w.pop(time.Now())
+ w.slots[1].size=4096
+ if g.interactive(&w){t.Fatal("past byte ceiling")}
+ w=frameWindow{}
+ w.push(0,50000,true,time.Now())
+ if g.interactive(&w){t.Fatal("full screen pending")}
+}

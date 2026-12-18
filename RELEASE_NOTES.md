@@ -1,11 +1,11 @@
 ## 简体中文
 
-- 低延迟自适应模式下，电脑发送整屏 JPEG 分块时可提前编码下一块，减少慢连接上的分块间等待。最多提前处理一块，保持发送顺序。
-- 支持无损 PNG 的两端可对文字和纯色区域使用精确索引色，减少部分中继画面的传输量。超过 256 色时保留原编码选择。分辨率和 JPEG 质量不变，H.264 沿用原流程。
-- 建议两端同时升级。实际响应仍受中继路线、带宽和设备性能影响。
+- 在低延迟自适应中继会话中，已有多个小块更新等待确认时，点击、滚动和键盘操作可提前触发一次小范围画面回传。检测到队列增长或更新过大时仍等待确认。分辨率和 JPEG 质量不变。
+- 两端升级后，在 JPEG 模式打开性能监控，可查看最近最多 64 个有效样本的输入至下一帧提交时间（P50、P95 和样本数）。检测到路径切换时重新统计。连续输入以采集前最后一次为准，结果不代表应用处理完成或屏幕已实际显示。
+- 实际速度仍取决于两端网络、设备和中继路线。建议控制端和被控端同时升级。
 
 ## English
 
-- In adaptive low-latency mode, the host can encode the next full-screen JPEG band while sending the current one, reducing gaps on slow links. It prepares at most one band ahead and preserves delivery order.
-- When both ends support lossless PNG, text and flat areas can use exact indexed colors to reduce data on some relayed screens. Regions with more than 256 colors retain the previous encoding choices. Resolution, JPEG quality and H.264 behavior remain unchanged.
-- Update both ends for best results. Relay routing, bandwidth and device performance still affect response times.
+- In adaptive low-latency relay sessions, clicks, scrolling and keyboard input can trigger a small screen update while earlier patches await acknowledgment. The host still waits when queues grow or the update is too large. Resolution and JPEG quality are unchanged.
+- After updating both ends, enable the performance monitor in JPEG mode to see input-to-next-frame submission times for up to 64 recent valid samples (P50, P95 and count). Statistics reset on detected route changes. Only the last input before capture is measured. This does not confirm application completion or physical display.
+- Performance still depends on both networks, devices and relay routing. Update both the controller and the host.

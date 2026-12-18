@@ -87,6 +87,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  defer endEncode()
  ack:=make(chan time.Time,6)
  changed:=make(chan struct{},1)
+ interaction:=make(chan struct{},1)
+ var inputID,sentID uint16
  done:=make(chan struct{})
  defer close(done)
  focusResults:=make(chan [3]byte,1)
@@ -102,6 +104,16 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   for {
    c.SetReadDeadline(time.Now().Add(25*time.Second))
    if _,err:=io.ReadFull(c,b[:]);err!=nil{return}
+   // Capability bit 64 allows a two-byte correlation ID on selected
+   // input events. Legacy clients keep the five-byte event format.
+   var tag uint16
+   if b[0]&128!=0{
+    b[0]&=127
+    if !(b[0]>=3&&b[0]<=7||b[0]==13){return}
+    var extra [2]byte
+    if _,err:=io.ReadFull(c,extra[:]);err!=nil{return}
+    tag=binary.BigEndian.Uint16(extra[:])
+   }
    if b[0]==15{
     length:=binary.BigEndian.Uint32(b[1:])
     if length==0||length>maxPost{return}
@@ -156,6 +168,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     clicked=b[0]==3
     if clicked{clickX,clickY=x,y}
     input(b[0],x,y)
+    if tag!=0{inputID=tag}
+    if b[0]>=3&&b[0]<=7||b[0]==13{
+     select{case interaction<-struct{}{}:default:}
+    }
     select{case changed<-struct{}{}:default:}
    }
    n.mu.Unlock()
@@ -186,7 +202,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var maxGate,maxCapture time.Duration
  for frame:=0;;frame++{
   gateStart:=time.Now()
-  preview:=false
+  preview,interactive:=false,false
   for window.count>0{
    var now time.Time
    select{case now=<-ack:default:}
@@ -202,12 +218,20 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // credits are exhausted. Control packets never consume a video ACK.
     timeout:=time.NewTimer(12*time.Second)
     pulse:=time.NewTicker(40*time.Millisecond)
+    var urgent <-chan struct{}
+    if canPreview&&!forceDrain&&guard.interactive(&window){urgent=interaction}
     waitCredit:=func()bool{
      defer timeout.Stop()
      defer pulse.Stop()
      for{
       select{
       case at=<-ack:return true
+      case <-urgent:
+       if time.Since(window.slots[window.head].sent)<10*time.Second{
+        preview,interactive=true,true
+        return true
+       }
+       urgent=nil
       case <-stopped:return false
       case <-timeout.C:return false
       case <-pulse.C:
@@ -241,6 +265,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
      }
     }
     if !waitCredit(){return}
+    if preview{break}
    }
    forceDrain=false
    slot:=window.slots[window.head]
@@ -248,11 +273,20 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    window.pop(at)
   }
   maxGate=max(maxGate,time.Since(gateStart))
+  // A click behind a full credit window may use the next 60 Hz slot.
+  // Keep the user's custom frame interval and the normal cadence for
+  // background changes. Do not let a burst create a catch-up loop.
+  if interactive{
+   n.mu.Lock()
+   automatic:=requested.fps==0
+   n.mu.Unlock()
+   if automatic&&period>time.Second/60{next=next.Add(time.Second/60-period)}
+  }
   if wait:=time.Until(next);wait>0{
    // An unchanged capture used no video bandwidth. Wake on the first
    // new input, but never advance consecutive transmitted frames.
    var wake <-chan struct{}
-   if idle && time.Since(lastVideo)>=period{wake=changed}
+   if idle&&!interactive&&time.Since(lastVideo)>=period{wake=changed}
    select{
    case <-time.After(wait):
    case <-wake:
@@ -265,6 +299,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   select{case <-changed:default:}
   n.mu.Lock()
+  select{case <-interaction:default:}
+  feedback:=inputID
   valid:=n.sessions[peer]==id && n.allowed(id)
   channel:=n.info.Channel
   var post []byte
@@ -371,7 +407,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if p.scroll&&len(img)>=10&&img[0]=='P'&&img[1]=='S'{
    kind=11;img=img[2:]
   }
-  if atlas{layout[7]|=60}
+  if atlas{layout[7]|=124}
   if channel!=0{layout[7]|=2}
   if opts.extended && string(layout)!=prev{
    if packet(c,3,layout)!=nil{return}
@@ -381,6 +417,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   current,bounds=p.display,area
   n.mu.Unlock()
   if post!=nil&&packet(c,5,post)!=nil{return}
+  if feedback!=0&&feedback!=sentID{
+   if packet(c,14,[]byte{byte(feedback>>8),byte(feedback)})!=nil{return}
+   sentID=feedback
+  }
   started:=time.Now()
   size:=len(img)
   if p.bands!=nil&&len(p.bands.pixels)>0{

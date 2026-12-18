@@ -73,3 +73,17 @@ func(g linkGuard) preview(w *frameWindow)bool{
  // outstanding. A preview is itself limited to 4 KiB before commit.
  return w.pace.expand||w.count<4&&pending<=4096
 }
+
+// Two remaining ACK slots are reserved for actual user input. Only tiny
+// outstanding deltas qualify. captureState still enforces the 4 KiB limit
+// and rolls back the raw reference when the next update is too large.
+func(g linkGuard)interactive(w *frameWindow)bool{
+ if !g.enabled||!g.relay||w.count==0||w.count>=len(w.slots)||w.pace.cooldown!=0{return false}
+ pending:=0
+ for i:=0;i<w.count;i++{
+  slot:=w.slots[(w.head+i)%len(w.slots)]
+  if !slot.small{return false}
+  pending+=slot.size
+ }
+ return pending<=8192
+}

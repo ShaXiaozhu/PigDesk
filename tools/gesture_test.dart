@@ -4,6 +4,32 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ testWidgets('feedback requires a matching frame and stable path', (tester)async{
+   final screen=fixture();
+   await tester.pumpWidget(MaterialApp(home:screen));
+   final dynamic state=tester.state(find.byWidget(screen));
+   state.monitor=true;
+   state.inputTimes[7]=state.clock.elapsedMilliseconds;
+   state.frameTag=8;
+   state.frameSubmitted();
+   await tester.pump();
+   expect(state.feedbackMs,isEmpty);
+   state.frameTag=7;
+   state.frameSubmitted();
+   state.routeEpoch++;
+   await tester.pump();
+   expect(state.feedbackMs,isEmpty);
+   state.inputTimes[9]=state.clock.elapsedMilliseconds;
+   state.frameTag=9;
+   state.frameSubmitted();
+   await tester.pump();
+   expect(state.feedbackMs.length,1);
+   state.feedbackMs.clear();
+   state.feedbackMs.addAll(List<int>.generate(20,(i)=>i+1));
+   expect(state.feedbackLabel(),contains('P50 11 / P95 19 ms'));
+   await tester.pumpWidget(const SizedBox());
+   sentOps.clear();writeSizes.clear();
+ });
  test('software relay decoder preserves lossless RGB pixels',(){
    final pixels=decodeFixture(base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNg157+5+8/BggFACzgB4HxukQ8AAAAAElFTkSuQmCC'));
    expect(pixels,orderedEquals([7,43,151,255,252,253,254,255,7,43,151,255,252,253,254,255]));
