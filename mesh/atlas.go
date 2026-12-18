@@ -31,6 +31,7 @@ func(a *tileAtlas)encode(out *bytes.Buffer,now,prior []byte,w,h,q int,region ima
   }
  }
  out.Reset()
+ out.WriteString("PA")
  return a.write(out,now,w,h,q,count,normalArea)
 }
 func(a *tileAtlas)write(out *bytes.Buffer,now []byte,w,h,q,count,normalArea int)bool{
@@ -49,7 +50,7 @@ func(a *tileAtlas)write(out *bytes.Buffer,now []byte,w,h,q,count,normalArea int)
   a.pixels.Rect=image.Rect(0,0,width,height)
   a.pixels.Stride=width*4
  }
- out.Write([]byte{'P','A',byte(count>>8),byte(count)})
+ out.Write([]byte{byte(count>>8),byte(count)})
  for i,id:=range a.ids[:count]{
   out.Write([]byte{byte(id>>8),byte(id)})
   x,y:=id%cols*side,id/cols*side
