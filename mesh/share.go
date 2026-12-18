@@ -13,13 +13,21 @@ import (
 // A stalled accessibility provider must never stall video or spawn unbounded workers.
 var focusSlot=make(chan struct{},1)
 
-func probeFocus(id uint16,done <-chan struct{},out chan<- [3]byte){
+type editQuery struct{
+ id,x,y uint16
+ strict bool
+}
+// Replies 2 and 3 are point-verified non-edit and edit respectively.
+// Zero is inconclusive. Legacy controllers still expect a boolean.
+var editableAt=func(x,y uint16)byte{return 0}
+func probeFocus(q editQuery,done <-chan struct{},out chan<- [3]byte){
+ select{case <-done:return;case <-time.After(125*time.Millisecond):}
  select{case focusSlot<-struct{}{}:default:return}
  defer func(){<-focusSlot}()
- select{case <-done:return;case <-time.After(125*time.Millisecond):}
  var reply [3]byte
- binary.BigEndian.PutUint16(reply[:2],id)
- if textFocused(){reply[2]=1}
+ binary.BigEndian.PutUint16(reply[:2],q.id)
+ reply[2]=editableAt(q.x,q.y)
+ if !q.strict{if reply[2]==3{reply[2]=1}else{reply[2]=0}}
  select{case out<-reply:case <-done:default:}
 }
 
@@ -80,12 +88,13 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  done:=make(chan struct{})
  defer close(done)
  focusResults:=make(chan [3]byte,1)
- var focusRequest uint16
+ var focusRequest editQuery
  stopped:=make(chan struct{})
  go func(){
   defer c.Close()
   defer close(stopped)
-  var held bool
+  var held,clicked bool
+  var clickX,clickY uint16
   defer func(){if held{input(9,0,0)}}()
   var b [5]byte
   for {
@@ -127,12 +136,17 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     relayed=b[3]&64!=0
     wantAtlas=b[3]&128!=0
    }else if valid && b[0]==16{
-    focusRequest=binary.BigEndian.Uint16(b[1:])
+    if clicked{
+     focusRequest=editQuery{binary.BigEndian.Uint16(b[1:]),clickX,clickY,binary.BigEndian.Uint16(b[3:])==1}
+     clicked=false
+    }
    }else if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};x,y:=binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:])
     if b[0]>=1 && b[0]<=4{
      x=coord(x,current.x,current.w,bounds.x,bounds.w)
      y=coord(y,current.y,current.h,bounds.y,bounds.h)
     }
+    clicked=b[0]==3
+    if clicked{clickX,clickY=x,y}
     input(b[0],x,y)
     select{case changed<-struct{}{}:default:}
    }
@@ -202,7 +216,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   var post []byte
   if channel!=0&&len(n.outbox)>0{post=n.outbox[0];n.outbox=n.outbox[1:]}
   token:=focusRequest
-  focusRequest=0
+  focusRequest=editQuery{}
   timing,relay,atlas,separate,scroll:=wantTiming,relayed,wantAtlas,wantArrow,wantScroll
   opts:=requested
   idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
@@ -213,7 +227,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    if packet(c,6,result[:])!=nil{return}
   default:
   }
-  if token!=0{go probeFocus(token,done,focusResults)}
+  if token.id!=0{go probeFocus(token,done,focusResults)}
   if time.Now().After(refresh){
    list,area=screens()
    refresh=time.Now().Add(time.Second)

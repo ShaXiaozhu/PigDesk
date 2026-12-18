@@ -124,16 +124,19 @@ static void event(int op,int x,int y){
  SendInput(1,&e,sizeof(e));
  if(op==4){e.mi.dwFlags=MOUSEEVENTF_RIGHTUP;SendInput(1,&e,sizeof(e));}
 }
-static int focusedEdit(void){
- typedef int (__cdecl *FocusFn)(void);
+static int focusedEdit(int x,int y){
+ typedef int (__cdecl *FocusFn)(int,int);
  FocusFn fn=(FocusFn)GetProcAddress(GetModuleHandleW(NULL),"PigTextFocus");
- return fn?fn():0;
+ return fn?fn(x,y):0;
 }
 */
 import "C"
 import("bytes";"image";"image/jpeg")
 
-func textFocused()bool{return C.focusedEdit()!=0}
+func init(){
+ editableAt=func(x,y uint16)byte{return byte(C.focusedEdit(C.int(x),C.int(y)))}
+}
+func textFocused()bool{return C.focusedEdit(-1,-1)==3}
 func screens()([]display,display){
  var m C.Monitors
  C.getScreens(&m)

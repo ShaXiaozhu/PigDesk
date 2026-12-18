@@ -242,7 +242,7 @@ class _RemoteState extends State<_Remote>{
     if(result.isEmpty){send(7,8);}else{commitInput(result);}
   }
   Widget inputSurface()=>Positioned(left:0,bottom:0,width:1,height:1,child:IgnorePointer(child:ExcludeSemantics(
-    child:Opacity(opacity:0,child:TextField(controller:ime,focusNode:imeFocus,
+    child:Opacity(opacity:0,child:TextField(controller:ime,focusNode:imeFocus,onTapOutside:(_){},
       decoration:null,showCursor:false,enableInteractiveSelection:false,enableSuggestions:false,
       autocorrect:false,enableIMEPersonalizedLearning:false,keyboardType:TextInputType.multiline,
       textInputAction:TextInputAction.newline,maxLines:null,style:const TextStyle(fontSize:1),
@@ -584,11 +584,7 @@ class _RemoteState extends State<_Remote>{
           send(0);continue;
         }
         if(kind==6){
-          if(data[2]==1&&ByteData.sublistView(data).getUint16(0)==focusId&&clock.elapsedMilliseconds-askedAt<1800&&
-            !typing&&pointer==null&&!zoom&&modeIndex!=3&&ModalRoute.of(context)?.isCurrent==true&&
-            WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed){
-            invalidateFocus();unawaited(typeText());
-          }
+          applyEditReply(ByteData.sublistView(data).getUint16(0),data[2]);
           continue;
         }
         if(kind==5){
@@ -716,6 +712,20 @@ class _RemoteState extends State<_Remote>{
     if(burst!=null){burst!.add(b.buffer.asUint8List());}
     else{emitOps(b.buffer.asUint8List());}
   }
+  void applyEditReply(int token,int result){
+    // A legacy positive reply only says an edit somewhere has focus.
+    // Require a hit-tested response for this tap before changing the IME.
+    if(!mounted||!ready||!mobileIme||token!=focusId||askedAt<0||
+       clock.elapsedMilliseconds-askedAt>=1800||typing||pointer!=null||
+       zoom||modeIndex==3||ModalRoute.of(context)?.isCurrent!=true||
+       WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
+    invalidateFocus();
+    if(result==3){
+      if(!imeFocus.hasFocus)unawaited(typeText());
+    }else if(result==2&&imeFocus.hasFocus){
+      keys.requestFocus();
+    }
+  }
   Future<void> typeText({bool paste=false})async{
     if(!ready||typing||modeIndex==3||zoom)return;
     if(mobileIme&&!paste){
@@ -768,7 +778,7 @@ class _RemoteState extends State<_Remote>{
           if(action==2){point(2,pos);point(3,pos);}
         });
         if(ask&&Platform.isAndroid&&_prefs['ime']==1){
-          askedAt=clock.elapsedMilliseconds;send(16,focusId);
+          askedAt=clock.elapsedMilliseconds;send(16,focusId,1);
         }
       }
       return Listener(behavior:HitTestBehavior.opaque,
@@ -776,7 +786,7 @@ class _RemoteState extends State<_Remote>{
         onPointerHover:(e){if(modeIndex==0){panEdge(e.position);point(1,norm(e.localPosition));}},
         onPointerDown:(e){
           if(modeIndex==3)return;
-          invalidateFocus();keys.requestFocus();
+          invalidateFocus();if(!imeFocus.hasFocus)keys.requestFocus();
           touches.add(e.pointer);fingers[e.pointer]=e.position;
           if(pointer!=null||multi){
             if(dragging){send(9);dragging=false;}

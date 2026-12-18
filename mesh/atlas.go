@@ -34,6 +34,8 @@ func(a *tileAtlas)encode(out *bytes.Buffer,now,prior []byte,w,h,q int,region ima
  return a.write(out,now,w,h,q,count,normalArea)
 }
 func(a *tileAtlas)write(out *bytes.Buffer,now []byte,w,h,q,count,normalArea int)bool{
+ const side=32
+ cols:=(w+31)/32
  if count==0{return false}
  width:=min(count,16)*side
  height:=((count+15)/16)*side

@@ -181,31 +181,64 @@ extern "C" __declspec(dllexport) int PigDecode(const B* src,int size,int w,int h
 }
 
 #include <UIAutomation.h>
-// Never read the value or name of a control.
-extern "C" __declspec(dllexport) int PigTextFocus(){
+// UI Automation can retain focus in an edit after a click on the page.
+// Check the physical hit as well. Never read the value or accessible name.
+static int hitEditor(POINT pt){
+  ComPtr<IUIAutomation> client;
+  ComPtr<IUIAutomationElement> focus,hit;
+  if(FAILED(CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(client.GetAddressOf()))) ||
+     FAILED(client->GetFocusedElement(&focus)) || !focus ||
+     FAILED(client->ElementFromPoint(pt,&hit)) || !hit)return 0;
+  CONTROLTYPEID type=0;
+  BOOL enabled=FALSE,active=FALSE,hidden=TRUE;
+  RECT box={};
+  if(FAILED(focus->get_CurrentControlType(&type)) ||
+     FAILED(focus->get_CurrentBoundingRectangle(&box)))return 0;
+  if(type!=UIA_EditControlTypeId || !PtInRect(&box,pt))return 2;
+  if(FAILED(focus->get_CurrentIsEnabled(&enabled)) || !enabled ||
+     FAILED(focus->get_CurrentHasKeyboardFocus(&active)) || !active ||
+     FAILED(focus->get_CurrentIsOffscreen(&hidden)) || hidden)return 0;
+  ComPtr<IUIAutomationValuePattern> pattern;
+  BOOL locked=TRUE;
+  if(FAILED(focus->GetCurrentPatternAs(UIA_ValuePatternId,IID_PPV_ARGS(pattern.GetAddressOf()))) ||
+     !pattern || FAILED(pattern->get_CurrentIsReadOnly(&locked)))return 0;
+  if(locked)return 2;
+  BOOL same=FALSE;
+  if(FAILED(client->CompareElements(focus.Get(),hit.Get(),&same)))return 0;
+  if(same)return 3;
+  // Some providers return the text child. Do not climb through buttons,
+  // list items or unrelated controls inside a composite search box.
+  CONTROLTYPEID child=0;
+  if(FAILED(hit->get_CurrentControlType(&child))||child!=UIA_TextControlTypeId)return 2;
+  ComPtr<IUIAutomationTreeWalker> walker;
+  ComPtr<IUIAutomationElement> parent;
+  if(FAILED(client->get_ControlViewWalker(&walker))||!walker||
+     FAILED(walker->GetParentElement(hit.Get(),&parent))||!parent||
+     FAILED(client->CompareElements(focus.Get(),parent.Get(),&same)))return 0;
+  return same?3:2;
+}
+extern "C" __declspec(dllexport) int PigTextFocus(int x,int y){
+  POINT pt={};
+  if(x<0||y<0||!GetCursorPos(&pt))return 0;
+  const int px=GetSystemMetrics(SM_XVIRTUALSCREEN)+MulDiv(x,GetSystemMetrics(SM_CXVIRTUALSCREEN)-1,65535);
+  const int py=GetSystemMetrics(SM_YVIRTUALSCREEN)+MulDiv(y,GetSystemMetrics(SM_CYVIRTUALSCREEN)-1,65535);
+  if(pt.x<px-2||pt.x>px+2||pt.y<py-2||pt.y>py+2)return 0;
   GUITHREADINFO info={};
   info.cbSize=sizeof(info);
-  if(GetGUIThreadInfo(0,&info) && info.hwndCaret && info.hwndCaret==info.hwndFocus &&
-     info.rcCaret.bottom>info.rcCaret.top && !(GetWindowLongPtrW(info.hwndCaret,GWL_STYLE)&ES_READONLY))return 1;
-  if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 0;
-  int result=0;
-  {
-    ComPtr<IUIAutomation> client;
-    ComPtr<IUIAutomationElement> focus;
-    CONTROLTYPEID type=0;
-    BOOL enabled=FALSE,active=FALSE;
-    if(SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(client.GetAddressOf()))) &&
-       SUCCEEDED(client->GetFocusedElement(&focus)) && focus &&
-       SUCCEEDED(focus->get_CurrentControlType(&type)) && type==UIA_EditControlTypeId &&
-       SUCCEEDED(focus->get_CurrentIsEnabled(&enabled)) && enabled &&
-       SUCCEEDED(focus->get_CurrentHasKeyboardFocus(&active)) && active){
-      ComPtr<IUIAutomationValuePattern> pattern;
-      BOOL locked=FALSE;
-      if(SUCCEEDED(focus->GetCurrentPatternAs(UIA_ValuePatternId,IID_PPV_ARGS(pattern.GetAddressOf()))) && pattern)
-        pattern->get_CurrentIsReadOnly(&locked);
-      result=locked?0:1;
+  HWND hit=WindowFromPoint(pt);
+  if(!hit||GetAncestor(hit,GA_ROOT)!=GetForegroundWindow())return 0;
+  if(GetGUIThreadInfo(0,&info)&&info.hwndFocus==hit&&info.hwndCaret==hit&&
+     info.rcCaret.bottom>info.rcCaret.top&&IsWindowEnabled(hit)){
+    wchar_t cls[64]={};
+    POINT local=pt;
+    RECT area={};
+    if(GetClassNameW(hit,cls,64)&&(!_wcsicmp(cls,L"Edit")||!_wcsnicmp(cls,L"RichEdit",8))&&
+       ScreenToClient(hit,&local)&&GetClientRect(hit,&area)&&PtInRect(&area,local)){
+      return (GetWindowLongPtrW(hit,GWL_STYLE)&ES_READONLY)?2:3;
     }
   }
+  if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 0;
+  int result=hitEditor(pt);
   CoUninitialize();
   return result;
 }

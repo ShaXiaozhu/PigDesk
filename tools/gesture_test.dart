@@ -39,6 +39,39 @@ void main(){
    await tester.pump();expect(sentOps,[6,7]);
    await tester.pumpWidget(const SizedBox());sentOps.clear();
  });
+ testWidgets('point-verified taps keep a single composing IME', (tester)async{
+   final screen=fixture();
+   await tester.pumpWidget(MaterialApp(home:screen));
+   await tester.pump();
+   final dynamic state=tester.state(find.byWidget(screen));
+   void reply(int result){
+     state.askedAt=state.clock.elapsedMilliseconds;
+     state.applyEditReply(state.focusId,result);
+   }
+   reply(1);await tester.pump();
+   expect(tester.testTextInput.isVisible,isFalse);
+   reply(3);await tester.pump();
+   expect(tester.testTextInput.isVisible,isTrue);
+   const composing=TextEditingValue(text:'\u200bni',selection:TextSelection.collapsed(offset:3),
+      composing:TextRange(start:1,end:3));
+   tester.testTextInput.updateEditingValue(composing);
+   await tester.pump();
+   tester.testTextInput.log.clear();
+   for(int i=0;i<3;i++){
+     await tester.tapAt(const Offset(320,300));await tester.pump();
+     reply(3);await tester.pump();
+   }
+   expect(tester.testTextInput.isVisible,isTrue);
+   expect(state.ime.value,composing);
+   expect(tester.testTextInput.log.where((call)=>const ['TextInput.hide','TextInput.show','TextInput.clearClient'].contains(call.method)),isEmpty);
+   final int old=state.focusId;
+   reply(2);await tester.pump();
+   expect(tester.testTextInput.isVisible,isFalse);
+   state.askedAt=state.clock.elapsedMilliseconds;
+   state.applyEditReply(old,3);await tester.pump();
+   expect(tester.testTextInput.isVisible,isFalse);
+   await tester.pumpWidget(const SizedBox());sentOps.clear();writeSizes.clear();
+ });
  testWidgets('touch, right click, wheel, pinch and session menu', (tester)async{
    await tester.pumpWidget(MaterialApp(home:fixture()));
    const a=Offset(320,300),b=Offset(420,300);
