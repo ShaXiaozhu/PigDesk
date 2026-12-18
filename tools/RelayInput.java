@@ -53,7 +53,9 @@ public class RelayInput {
   try(Socket s=new Socket("127.0.0.1",38746)){
    s.setSoTimeout(10000);
    DataInputStream in=new DataInputStream(s.getInputStream());
-   for(int pass=0;pass<5;pass++){
+   int[] frame=new int[1920*1080];
+   int[][] reference=new int[4][];
+   for(int pass=0;pass<13;pass++){
     int y=0,total=0;
     long start=System.nanoTime(),first=0,last=0,cpu=0;
     s.getOutputStream().write(1);
@@ -72,15 +74,23 @@ public class RelayInput {
       try(DataInputStream z=new DataInputStream(new java.util.zip.InflaterInputStream(compressed))){z.readFully(raw);}
       data=raw;
      }
+     if(kind==15){
+      if(pass<9||size!=4||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("reuse order");
+      y+=((data[2]&255)*256+(data[3]&255));
+      continue;
+     }
      if(kind!=12||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("band order");
      Bitmap b=BitmapFactory.decodeByteArray(data,2,data.length-2);
      if(b==null||b.getWidth()!=1920)throw new IOException("invalid strip");
+     if(pass>=4)b.getPixels(frame,y*1920,1920,0,0,1920,b.getHeight());
      y+=b.getHeight();
      b.recycle();
      cpu+=System.nanoTime()-last;
     }
     if(y!=1080)throw new IOException("height");
-    System.out.println("Editor ADB 4Mbps+140ms bytes="+total+" first="+(first-start)/1000000+" received="+(last-start)/1000000+" ready="+(System.nanoTime()-start)/1000000+" decode="+cpu/1000000);
+    if(pass>=5&&pass<9)reference[pass-5]=frame.clone();
+    if(pass>=9&&!Arrays.equals(reference[pass-9],frame))throw new IOException("reconstructed frame changed");
+    System.out.println("Editor ADB 4Mbps+140ms pass="+pass+" bytes="+total+" first="+(first-start)/1000000+" received="+(last-start)/1000000+" ready="+(System.nanoTime()-start)/1000000+" decode="+cpu/1000000);
    }
   }
  }

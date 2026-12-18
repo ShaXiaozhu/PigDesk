@@ -28,3 +28,17 @@ func TestRelayFlatRGB(t *testing.T){
   img.SetRGBA(rect.Min.X,rect.Min.Y,old)
  }
 }
+
+func TestRelayBandReference(t *testing.T){
+ img:=desktopFixture(1281,769)
+ p:=video{profile:profile{quality:68},width:1281,height:769,bands:&bandFrame{pixels:img.Pix,prior:append([]byte(nil),img.Pix...),reuse:true},screenPNG:true}
+ var r relayWriter
+ if b:=r.encodeBand(img,p,0,112);b.kind!=15||len(b.data)!=4{t.Fatal("identical band")}
+ img.Pix[len(img.Pix)-4]^=1
+ if b:=r.encodeBand(img,p,672,112);b.kind==15{t.Fatal("missed last edge pixel")}
+ p.bands.reuse=false
+ if b:=r.encodeBand(img,p,0,112);b.kind==15{t.Fatal("legacy reference")}
+ p.bands.reuse=true
+ p.bands.prior=nil
+ if b:=r.encodeBand(img,p,0,112);b.kind==15{t.Fatal("missing prior")}
+}

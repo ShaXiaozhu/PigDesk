@@ -34,7 +34,7 @@ jobs:
           go test -mod=mod -count=1 -v -run 'Test(Relay|EarlyProfile|Hosted|ScrollMatches)' ./mesh
       - name: Check band ownership under the race detector
         if: runner.os == 'Linux'
-        run: go test -mod=mod -race -count=1 -run '^TestRelay(InterruptedPipeline|Lossless|Palette)$' ./mesh
+        run: go test -mod=mod -race -count=1 -run '^TestRelay(InterruptedPipeline|Lossless|Palette|FlatRGB|BandReference)$' ./mesh
       - name: Decode the synthetic wire samples on Android
         if: runner.os == 'Linux'
         run: |

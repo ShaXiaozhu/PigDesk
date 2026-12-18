@@ -273,6 +273,7 @@ enum Msg {
   submitTime("解码提交", "解碼提交", "Decoder submission"),
   frameTime("解码耗时", "解碼耗時", "Decode time"),
   capturePeak("采集编码峰值","擷取編碼峰值","Peak capture + encode"),
+  bandSpan("上次整帧首包至收齐","上次整幀首包至收齊","Last frame header to final byte"),
   inputFrame("输入至下一帧提交","輸入至下一幀提交","Input to next frame submission"),
   gatePeak("等回包峰值","等回覆峰值","Peak ACK wait"),
   pathProbe("路径探测","路徑探測","Path probe"),

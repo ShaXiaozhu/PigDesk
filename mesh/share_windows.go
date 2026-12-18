@@ -182,8 +182,12 @@ func(f *captureState)capture(p video)[]byte{
  prev,last,count:=f.previous,f.last,f.patches
  deferred:=p.deferred
  p.deferred=nil
+ // A preview may commit only a small delta. If the damage requires a
+ // full image, stop after capture rather than encoding a throwaway JPEG.
+ var probe bandFrame
+ p.bands=&probe
  data:=f.encodeFrame(p)
- if len(data)==0||len(data)<=4096&&data[0]=='P'{return data}
+ if len(data)==0||len(probe.pixels)==0&&len(data)<=4096&&data[0]=='P'{return data}
  f.current,f.previous=f.previous,prev
  f.last,f.patches=last,count
  *deferred=true
@@ -206,6 +210,7 @@ func(f *captureState)encodeFrame(p video)[]byte{
   key:=p
   key.screenPNG=false;key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
   if key==f.last{
+   if p.bands!=nil&&p.bands.reuse&&f.patches==0{p.bands.prior=f.previous}
    if p.patch{
     region:=damage(raw,f.previous,p.width,p.height)
     if region.Empty(){return []byte{}}

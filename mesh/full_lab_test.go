@@ -62,7 +62,23 @@ func serveEditor(t *testing.T,l *net.TCPListener){
  conn,err:=l.Accept()
  if err!=nil{t.Fatal(err)}
  defer conn.Close()
- for i:=0;i<5;i++{
+ for i:=0;i<13;i++{
+  // Two identical four-frame sequences, first independent, then with
+  // reuse. Five bands change (including both edges) and three stay fixed.
+  if i>=5{
+   if i==5||i==9{p=editorVideo()}
+   phase:=(i-5)%4
+   p.bands.prior=append([]byte(nil),p.bands.pixels...)
+   p.bands.reuse=i>=9
+   for _,band:=range []int{0,1,5,6,7}{
+    for y:=band*144;y<min(1080,(band+1)*144);y++{
+     for x:=0;x<1920;x++{
+      offset:=(y*1920+x)*4
+      p.bands.pixels[offset]^=byte(1<<phase)
+     }
+    }
+   }
+  }
   conn.SetReadDeadline(time.Now().Add(10*time.Second))
   var request [1]byte
   if _,err:=io.ReadFull(conn,request[:]);err!=nil{t.Fatal(err)}
