@@ -1,11 +1,11 @@
 ## 简体中文
 
-- 两端升级并开启低延迟自适应后，JPEG 模式会为文字和大面积纯色区域尝试无损 PNG。回包持续稳定且足够快时会停止额外编码。整屏分段只有在比原传输方式至少节省 6% 时才切换。所选分辨率和 JPEG 质量保持不变，录像和 H.264 沿用原流程。
-- 中继或慢连接上，连续的小块更新可以更早发出。检测到队列增长时会收紧发送窗口，避免旧画面积压。
-- 等待画面确认时仍可回传普通箭头位置、输入框检测结果和会话探测回复。同一连接上已经排队的数据和网络往返仍会影响响应时间。
+- 低延迟自适应模式下，电脑发送整屏 JPEG 分块时可提前编码下一块，减少慢连接上的分块间等待。最多提前处理一块，保持发送顺序。
+- 支持无损 PNG 的两端可对文字和纯色区域使用精确索引色，减少部分中继画面的传输量。超过 256 色时保留原编码选择。分辨率和 JPEG 质量不变，H.264 沿用原流程。
+- 建议两端同时升级。实际响应仍受中继路线、带宽和设备性能影响。
 
 ## English
 
-- With both ends updated and adaptive low latency enabled, JPEG mode tries lossless PNG for text and large flat areas. The host stops the extra encoding after sustained fast acknowledgments. Full-screen bands switch only when they save at least 6% over the previous transport. The selected resolution and JPEG quality stay unchanged. Recording and H.264 retain their existing behavior.
-- Small bursts of patches can be sent sooner on relayed or slow connections. The sender tightens its window when the queue grows to limit stale updates.
-- Standard arrow positions, text-field detection results and session probes can now be returned while waiting for video acknowledgments. Data already queued on the same connection and network round trips still affect response time.
+- In adaptive low-latency mode, the host can encode the next full-screen JPEG band while sending the current one, reducing gaps on slow links. It prepares at most one band ahead and preserves delivery order.
+- When both ends support lossless PNG, text and flat areas can use exact indexed colors to reduce data on some relayed screens. Regions with more than 256 colors retain the previous encoding choices. Resolution, JPEG quality and H.264 behavior remain unchanged.
+- Update both ends for best results. Relay routing, bandwidth and device performance still affect response times.

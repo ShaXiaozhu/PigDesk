@@ -15,6 +15,7 @@ import (
 // finishes. Every band starts on a JPEG MCU boundary. One ACK per image.
 type bandFrame struct{ pixels []byte; encode time.Duration }
 type relayWriter struct{
+ spare *relayWriter
  lossless screenPNG
  jpeg,packed bytes.Buffer
  compressor *zlib.Writer
@@ -39,8 +40,41 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
  img:=&image.RGBA{Pix:p.bands.pixels,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
  // Bound decoder work on tall displays. Avoid a one-row final image.
  rows:=max(96,((p.height+127)/128)*16)
+ // Prepare at most one additional strip while Write is blocked. Only
+ // this goroutine touches the connection. Always join before returning
+ // ownership of the GDI capture surface, even when Write fails.
+ if r.spare==nil{r.spare=&relayWriter{}}
+ current,next:=r,r.spare
+ band:=current.encodeBand(img,p,0,rows)
  total:=0
- for y:=0;y<p.height;{
+ ready:=make(chan encodedBand,1)
+ for {
+  p.bands.encode+=band.elapsed
+  if band.err!=nil{return total,band.err}
+  more:=band.end<p.height
+  if more{
+   go func(w *relayWriter,y int){ready<-w.encodeBand(img,p,y,rows)}(next,band.end)
+  }
+  if err:=wire.send(c,band.kind,band.data);err!=nil{
+   if more{<-ready}
+   return total,err
+  }
+  total+=len(band.data)+4
+  if !more{return total,nil}
+  band=<-ready
+  current,next=next,current
+ }
+}
+
+type encodedBand struct{
+ end int
+ kind byte
+ data []byte
+ elapsed time.Duration
+ err error
+}
+
+func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   end:=min(p.height,y+rows)
   if p.height-end<16{end=p.height}
   start:=time.Now()
@@ -59,22 +93,23 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
   err:=jpeg.Encode(&r.jpeg,strip,&jpeg.Options{Quality:p.quality})
   if err!=nil{
    if candidate!=nil{<-candidate}
-   return total,err
+   return encodedBand{err:err}
   }
   kind,data:=r.pack(12,r.jpeg.Bytes())
   var better []byte
   if candidate!=nil{
    better=<-candidate
+   // In parallel mode only the JPEG worker knows the final packed size.
+   // Retry the original RGB path if palette overhead would displace a
+   // previously lossless band.
+   if r.lossless.indexed&&len(better)*100>len(data)*94{
+    better=r.lossless.originalPNG(strip,r.jpeg.Bytes()[:2],len(data))
+   }
   }else if p.screenPNG&&runtime.GOMAXPROCS(0)==1{
    better=r.lossless.smaller(strip,r.jpeg.Bytes()[:2],len(data))
   }
   if better!=nil&&len(better)*100<=len(data)*94{
    kind,data=12,better
   }
-  p.bands.encode+=time.Since(start)
-  if err:=wire.send(c,kind,data);err!=nil{return total,err}
-  total+=len(data)+4
-  y=end
- }
- return total,nil
+  return encodedBand{end:end,kind:kind,data:data,elapsed:time.Since(start)}
 }

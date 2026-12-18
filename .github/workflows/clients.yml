@@ -16,6 +16,10 @@ defaults:
   run:
     shell: bash
 jobs:
+  relay_lab:
+    uses: ./.github/workflows/relay-lab.yml
+    permissions:
+      contents: read
   prepare:
     if: github.repository == 'ShaXiaozhu/PigDesk' && github.ref == 'refs/heads/main' && !github.event.repository.private
     runs-on: ubuntu-latest
@@ -111,7 +115,7 @@ jobs:
           compression-level: 0
           overwrite: true
   release:
-    needs: [prepare, compile]
+    needs: [prepare, compile, relay_lab]
     if: github.repository == 'ShaXiaozhu/PigDesk' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
