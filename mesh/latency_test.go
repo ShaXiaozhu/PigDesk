@@ -2,6 +2,7 @@ package mesh
 
 import (
  "image"
+ "slices"
  "testing"
  "time"
 )
@@ -107,11 +108,16 @@ func TestPatchLinkBudget(t *testing.T){
 
 func TestMotionFIFO(t *testing.T){
  // Same sender rate, size and link. Only the credit policy changes.
- run:=func(kind byte,kbps int,adaptive bool)(int,time.Duration){
+ run:=func(kind byte,kbps int,adaptive bool)(int,time.Duration,time.Duration){
   var w frameWindow
   var acks []time.Time
   start:=time.Unix(12345,0)
   next,free:=start,start
+  // Probe every 10 ms for nine seconds, allowing a one-second tail.
+  // Input takes 100 ms to reach the host. Use the next capture after
+  // arrival and add the return propagation after serialization.
+  input:=start
+  var response []time.Duration
   worst:=time.Duration(0)
   count:=0
   for {
@@ -119,10 +125,18 @@ func TestMotionFIFO(t *testing.T){
     if next.Before(acks[0]){next=acks[0]}
     w.pop(acks[0]);acks=acks[1:]
    }
-   if next.Sub(start)>=10*time.Second{return count,worst}
+   if next.Sub(start)>=10*time.Second{
+    if len(response)!=900{t.Fatal("missing probes",len(response))}
+    slices.Sort(response)
+    return count,worst,response[854]
+   }
    if free.Before(next){free=next}
    free=free.Add(32768*8*time.Millisecond/time.Duration(kbps))
    worst=max(worst,free.Sub(next))
+   for input.Sub(start)<9*time.Second&&!input.Add(100*time.Millisecond).After(next){
+    response=append(response,free.Add(100*time.Millisecond).Sub(input))
+    input=input.Add(10*time.Millisecond)
+   }
    w.push(kind,32768,adaptive,next)
    acks=append(acks,free.Add(200*time.Millisecond))
    next=next.Add(time.Second/30);count++
@@ -130,9 +144,11 @@ func TestMotionFIFO(t *testing.T){
  }
  for _,kind:=range []byte{0,4,8}{
   for _,rate:=range []int{2000,20000}{
-   old,prior:=run(kind,rate,false)
-   now,peak:=run(kind,rate,true)
+   old,prior,old95:=run(kind,rate,false)
+   now,peak,new95:=run(kind,rate,true)
    t.Logf("kind %d %d kbps: %d -> %d, peak queue + transmission %v -> %v",kind,rate,old,now,prior,peak)
+   t.Logf("Input to next received frame P95: %v -> %v",old95,new95)
+   if new95>old95||rate==20000&&new95>=old95{t.Fatal("input latency regression")}
    if peak>prior||now<old||rate==20000&&now<240{t.Fatal("motion regression")}
   }
  }
