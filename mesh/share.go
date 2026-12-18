@@ -11,6 +11,7 @@ import (
 )
 
 // A stalled accessibility provider must never stall video or spawn unbounded workers.
+var readLiveArrow func(display)[5]byte
 var focusSlot=make(chan struct{},1)
 
 type editQuery struct{
@@ -197,7 +198,49 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    }
    at:=now
    if at.IsZero(){
-    select{case at=<-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
+    // Service control traffic on the same ordered writer while video
+    // credits are exhausted. Control packets never consume a video ACK.
+    timeout:=time.NewTimer(12*time.Second)
+    pulse:=time.NewTicker(40*time.Millisecond)
+    waitCredit:=func()bool{
+     defer timeout.Stop()
+     defer pulse.Stop()
+     for{
+      select{
+      case at=<-ack:return true
+      case <-stopped:return false
+      case <-timeout.C:return false
+      case <-pulse.C:
+       n.mu.Lock()
+       valid:=n.sessions[peer]==id&&n.allowed(id)
+       token:=focusRequest
+       focusRequest=editQuery{}
+       live:=wantArrow&&wantAtlas&&requested.patch&&requested.adaptive&&!requested.avc&&!requested.hide
+       report:=negotiated
+       echo:=stamp
+       n.mu.Unlock()
+       if !valid{return false}
+       if token.id!=0{go probeFocus(token,done,focusResults)}
+       select{
+       case result:=<-focusResults:
+        if packet(c,6,result[:])!=nil{return false}
+       default:
+       }
+       if report&&binary.BigEndian.Uint16(last[2:])!=echo{
+        binary.BigEndian.PutUint16(last[2:],echo)
+        if packet(c,2,last[:])!=nil{return false}
+       }
+       if live&&readLiveArrow!=nil&&current.w>0{
+        pos:=readLiveArrow(current)
+        if pos!=lastArrow{
+         if packet(c,10,pos[:])!=nil{return false}
+         lastArrow=pos
+        }
+       }
+      }
+     }
+    }
+    if !waitCredit(){return}
    }
    forceDrain=false
    slot:=window.slots[window.head]

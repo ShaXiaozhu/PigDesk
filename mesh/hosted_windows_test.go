@@ -12,9 +12,13 @@ func TestHostedDesktop(t *testing.T){
  start:=time.Now()
  if cap.capture(p)==nil||len(p.bands.pixels)==0{t.Skip("no accessible GDI desktop")}
  elapsed:=time.Since(start)
+ for _,enabled:=range []bool{false,true}{
+ p.screenPNG=enabled
+ p.bands.encode=0
  var writer relayWriter
  sink:=&wireSink{}
  n,err:=writer.bands(sink,&videoWriter{},p)
  if err!=nil{t.Fatal(err)}
- t.Logf("GDI %dx%d capture=%v encode=%v bytes=%d",p.width,p.height,elapsed,p.bands.encode,n)
+ t.Logf("GDI lossless=%t %dx%d capture=%v encode=%v bytes=%d",enabled,p.width,p.height,elapsed,p.bands.encode,n)
+}
 }
