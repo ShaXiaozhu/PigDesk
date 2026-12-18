@@ -140,12 +140,12 @@ func TestMotionFIFO(t *testing.T){
 func TestMotionBackoff(t *testing.T){
  var p motionPace
  base:=time.Unix(1234,0)
- for i:=0;i<8;i++{
+ for i:=0;i<9;i++{
   sent:=base.Add(time.Duration(i)*30*time.Millisecond)
   p.observe(sent,sent.Add(180*time.Millisecond))
  }
  if p.limit!=6{t.Fatal("no expansion")}
- sent:=base.Add(240*time.Millisecond)
+ sent:=base.Add(270*time.Millisecond)
  if !p.observe(sent,sent.Add(300*time.Millisecond))||p.limit!=2{t.Fatal("no backoff")}
  var w frameWindow
  w.motion.limit=6
