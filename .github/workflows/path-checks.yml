@@ -1,0 +1,17 @@
+name: Mesh path checks
+on:
+  push:
+    branches: [checks/paths-137]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: go1.25.5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: go test -mod=mod -v ./mesh

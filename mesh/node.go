@@ -21,7 +21,7 @@ import (
 )
 
 type Peer struct{ ID,Name,IP,OS string; Online bool; Alias string; Removed bool }
-type Info struct{ Channel,Pending int; AllowSound, Protected, Controlling, NeedsPassword bool; Ticket string;  LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
+type Info struct{ PathMS int; Channel,Pending int; AllowSound, Protected, Controlling, NeedsPassword bool; Ticket string;  LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
  configured bool
  pass []byte
@@ -42,6 +42,8 @@ type Node struct{
  info Info
  ctx context.Context
  stop context.CancelFunc
+ pathStop context.CancelFunc
+ pathSeq uint64
  selectionChanged chan struct{}
  done chan struct{}
  revoke context.CancelFunc
@@ -85,6 +87,7 @@ func (n *Node) Select(id string)bool{
  if id!="" && n.remember(id)!=nil{return false}
  if n.revoke!=nil{n.revoke();n.revoke=nil}
  n.epoch++;n.dialProbe=nil;n.info.Check=""
+ n.info.PathMS=0
  n.info.Selected=id
  n.info.Local=""
  n.info.Route=""
@@ -205,6 +208,7 @@ func (n *Node) run(){
      var l net.Listener
      var dial dialer
      var slot reservation
+     life,stop:=context.WithCancel(n.ctx)
      var ticket [32]byte
      rand.Read(ticket[:])
      {
@@ -215,17 +219,18 @@ func (n *Node) run(){
        if caller!=nil {
         if prepared:=slot.take();prepared!=nil{return prepared,nil}
        }
+       stopPath:=n.startPath(life,addr,id,generation,lc.Ping)
        c,e:=s.Dial(ctx,"tcp",addr)
-       if e!=nil{return nil,e}
+       if e!=nil{stopPath();return nil,e}
+       c=&routeConn{Conn:c,stop:stopPath}
        if caller!=nil {
         if e=preface(c,false);e!=nil{c.Close();return nil,e}
        }
        return c,nil
       }
      }
-     if err!=nil{n.fail("Listen failed")}else{
+     if err!=nil{stop();n.fail("Listen failed")}else{
       current=key
-      life,stop:=context.WithCancel(n.ctx)
       ch:=make(chan struct{})
       closed=ch
       end=func(){stop();slot.discard();<-ch}

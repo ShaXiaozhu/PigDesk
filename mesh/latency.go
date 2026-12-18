@@ -58,8 +58,8 @@ func(w *frameWindow) push(kind byte,size int,adaptive bool,sent time.Time){
  slot:=&w.slots[(w.head+w.count)%len(w.slots)]
  slot.sent=sent
  slot.size=size
- slot.motion=adaptive&&(kind==0||kind==4||kind==8)&&size<=128*1024
- slot.small=kind==8 && size<=8192
+ slot.motion=adaptive&&(kind==0||kind==4||kind==8||kind==9)&&size<=128*1024
+ slot.small=(kind==8||kind==9) && size<=8192
  slot.heavy=adaptive && kind!=4 && size>12000
  w.count++
 }
