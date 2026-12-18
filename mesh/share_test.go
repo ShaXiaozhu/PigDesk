@@ -116,3 +116,41 @@ func TestMonitorMappingAndLimits(t *testing.T){
  v,b=o.resolve(list[:1],profiles[1])
  if v.width!=1280||v.height!=720||v.fps!=18||b[1]!=0{t.Fatal("unsafe request or missing monitor",v)}
 }
+
+func TestExchangeIsolation(t *testing.T){
+ n:=&Node{active:true}
+ const note=`{"Text":"hello"}`
+ if n.Exchange(0,note)!=""{t.Fatal("unnegotiated")}
+ n.info.Channel=3
+ if n.Exchange(2,note)!=""||n.Exchange(3,note)!="ok"{t.Fatal("channel")}
+ if validNote([]byte(`{"Name":"wrong","Data":""}`))||validNote([]byte(`{"Text":""}`)){t.Fatal("empty")}
+ n.active=false
+ if n.Exchange(3,note)!=""{t.Fatal("ended")}
+}
+
+func TestChannelHandshake(t *testing.T){
+ a,b:=net.Pipe();defer b.Close();b.SetDeadline(time.Now().Add(4*time.Second))
+ n:=&Node{configured:true,host:true,info:Info{State:"Running",Peers:[]Peer{{ID:"pc"}}},sessions:map[net.Conn]string{a:"pc"}}
+ go n.stream(a,a,"pc",nil,func(p video)[]byte{return []byte{1}},func(byte,uint16,uint16){})
+ read:=func(size int)[]byte{v:=make([]byte,size);if _,err:=io.ReadFull(b,v);err!=nil{t.Fatal(err)};return v}
+ b.Write(read(49)[17:])
+ if read(1)[0]!=1{t.Fatal("login")}
+ b.Write([]byte{11,5,0,2,208,12,0,25,0,1})
+ posted:=false
+ for i:=0;i<15;i++{
+  h:=read(4);size:=int(h[1])*65536+int(h[2])*256+int(h[3])
+  data:=read(size)
+  switch h[0]{
+  case 0:b.Write([]byte{0,0,0,0,0})
+  case 3:
+   if len(data)<12||data[7]&2==0||data[6]!=25{t.Fatal("layout",data)}
+   msg:=[]byte(`{"Text":"test"}`)
+   b.Write(append([]byte{15,0,0,0,byte(len(msg))},msg...))
+   if n.Exchange(1,string(msg))!="ok"{t.Fatal("post")};posted=true
+  case 5:
+   if !posted||string(data)!=`{"Text":"test"}`||n.Exchange(1,"")!=string(data){t.Fatal("chat")}
+   return
+  }
+ }
+ t.Fatal("no chat received")
+}

@@ -31,6 +31,7 @@ dependencies:
   flutter:
     sdk: flutter
   image: 4.5.4
+  file_picker: 8.3.7
   crypto: 3.0.6
   ffi: 2.1.3
   path_provider: 2.1.5

@@ -86,6 +86,20 @@ class _RemoteState extends State<_Remote>{
   bool software=false,listen=false,monitor=false,zoom=false,enhanced=false,rightNext=false;
   final config=_SessionConfig();
   final hw=_Accelerator();
+  final messages=<Map<String,dynamic>>[];
+  _Clip? clip;
+  Uint8List? lastJpeg;
+  void saveClip(){
+    final c=clip;
+    if(c==null)return;
+    setState(()=>clip=null);
+    if(c.frames.isNotEmpty){
+      final data=makeClip(c.frames,c.w,c.h,c.watch.elapsedMilliseconds);
+      _saveAs(context,'PigDesk-${DateTime.now().millisecondsSinceEpoch}.avi',data);
+    }
+  }
+  bool channel=false;
+  int unread=0;
   bool full=false;
   int jpegWait=0;
   void fallback(){
@@ -114,7 +128,7 @@ class _RemoteState extends State<_Remote>{
     lastPing=clock.elapsedMilliseconds;
     stamp=stamp%65535+1;
     send(11,config.w,config.h);
-    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0));
+    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1);
     send(10,(quality<<8)|(listen?1:0),stamp);
   }
   void updateOptions(VoidCallback fn){
@@ -176,11 +190,20 @@ class _RemoteState extends State<_Remote>{
       while(mounted){
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         final kind=header>>24,length=header&0xffffff;
-        if(kind>4||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4)throw StateError('invalid packet');
+        if(kind>5||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4)throw StateError('invalid packet');
         final data=await reader.take(length);
         if(!mounted)return;
         meter.bytes+=length+4;
+        if(kind==5){
+          if(!channel)throw FormatException('channel');
+          final item=jsonDecode(utf8.decode(data)) as Map<String,dynamic>;
+          if(item['Text'] is String && item['Text'].length<=8192 || item['Name'] is String && item['Name'].length<=512 && item['Data'] is String){
+            item.remove('mine');messages.add(item);_trim(messages);unread++;
+          }
+          continue;
+        }
         if(kind==3){
+          channel=data.length>=8&&(data[7]&2)!=0;
           if(!config.readLayout(data))throw FormatException('screen');
           continue;
         }
@@ -211,6 +234,10 @@ class _RemoteState extends State<_Remote>{
         }else{
           if(config.hardware && ++jpegWait>=15)fallback();
           image=await decodeFrame(data);
+          if(mounted){
+            lastJpeg=data;
+            if(clip!=null&&!clip!.add(data,image.width,image.height))saveClip();
+          }
         }
         if(!mounted){image.dispose();return;}
         meter.frame(watch.elapsedMilliseconds);
@@ -221,7 +248,7 @@ class _RemoteState extends State<_Remote>{
       }
     }catch(_){status=ready?Msg.disconnected.text:Msg.networkError.text;}
     finally{
-      hw.close();ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;
+      if(mounted)saveClip();hw.close();ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;
       if(mounted)setState((){picture?.dispose();picture=null;});
     }
   }
@@ -338,23 +365,29 @@ class _RemoteState extends State<_Remote>{
     final locked=modeIndex==3||zoom;
     return Scaffold(backgroundColor:Colors.black,appBar:full?null:AppBar(title:Text(widget.name,overflow:TextOverflow.ellipsis),actions:[
       IconButton(tooltip:Msg.sessionSettings.text,onPressed:options,icon:const Icon(Icons.tune)),
+      if(channel&&modeIndex!=3)IconButton(tooltip:Msg.chatFiles.text,icon:Badge(isLabelVisible:unread>0,child:const Icon(Icons.forum_outlined)),onPressed:(){
+        cancelGesture();Navigator.push(context,MaterialPageRoute<void>(builder:(_)=>_Chat(remote:this)));
+      }),
       if(!locked)IconButton(tooltip:Msg.input.text,onPressed:typeText,icon:const Icon(Icons.keyboard)),
       if(!locked)PopupMenuButton<int>(tooltip:Msg.toolbar.text,onSelected:(v){
         if(v==1001){typeText(paste:true);}
         else if(v>2000){send(13,v-2000);}
         else if(v==1000){setState(()=>rightNext=true);}else{send(7,v);}
       },itemBuilder:(_)=>[
+        PopupMenuItem(value:1000,child:Text(Msg.rightClick.text)),
         PopupMenuItem(value:1001,child:Text(Msg.pasteText.text)),
         for(final k in 'ACVXZYS'.codeUnits) PopupMenuItem(value:2000+k,child:Text('Ctrl + ${String.fromCharCode(k)}')),
         const PopupMenuItem(value:2009,child:Text('Alt + Tab')),
         for(int i=1;i<=12;i++)PopupMenuItem(value:111+i,child:Text('F$i')),
-        PopupMenuItem(value:1000,child:Text(Msg.rightClick.text)),
         for(final e in {8:Msg.backspace.text,9:'Tab',13:Msg.enter.text,27:'Esc',37:'←',38:'↑',39:'→',40:'↓',46:Msg.remove.text}.entries)
           PopupMenuItem(value:e.key,child:Text(e.value))])
     ]),body:img==null&&!(hw.visible&&hw.id!=null)?Center(child:Text(status,style:const TextStyle(color:Colors.white))):
       KeyboardListener(focusNode:keys,autofocus:true,onKeyEvent:onKey,child:Stack(fit:StackFit.expand,children:[
         InteractiveViewer(key:viewport,transformationController:transform,panEnabled:zoom,scaleEnabled:zoom,maxScale:5,
           child:IgnorePointer(ignoring:locked,child:desktop(img))),
+        if(clip!=null)Positioned(bottom:12,right:12,child:SafeArea(child:FilledButton.icon(
+          style:FilledButton.styleFrom(backgroundColor:Colors.red.shade800),onPressed:saveClip,
+          icon:const Icon(Icons.stop),label:Text('REC ${clip!.watch.elapsed.inSeconds}s')))),
         if(full)Positioned(right:8,top:8,child:SafeArea(child:IconButton.filledTonal(onPressed:()=>setState(()=>full=false),icon:const Icon(Icons.fullscreen_exit)))),
         if(monitor||locked||rightNext)Positioned(left:6,top:6,right:6,child:IgnorePointer(child:Align(alignment:Alignment.topLeft,
           child:Container(padding:const EdgeInsets.all(7),color:Colors.black87,

@@ -102,11 +102,19 @@ class _SessionMenuState extends State<_SessionMenu>{
           subtitle:h.config.custom?Text('${h.config.w} × ${h.config.h} · ${h.config.fps} FPS'):null,
           trailing:const Icon(Icons.tune),onTap:custom),
         if(!h.enhanced)Text(Msg.oldHost.text),
-        choices(Msg.decoding,[Msg.engine.text,Msg.software.text,if(h.config.displays.isNotEmpty)Msg.accel.text],
+        if(h.clip==null)choices(Msg.decoding,[Msg.engine.text,Msg.software.text,if(h.config.displays.isNotEmpty)Msg.accel.text],
           h.config.hardware?2:h.software?1:0,(v){
             if(v!=2)h.hw.close();
             h.config.hardware=v==2;h.software=v==1;h.jpegWait=0;h.syncOptions();
           }),
+        if(!h.config.hardware)Wrap(spacing:8,children:[
+          TextButton.icon(onPressed:h.lastJpeg==null?null:()=>_saveAs(context,'PigDesk-${DateTime.now().millisecondsSinceEpoch}.jpg',h.lastJpeg!),icon:const Icon(Icons.photo_camera),label:Text(Msg.snapshot.text)),
+          TextButton.icon(onPressed:(){
+            Navigator.pop(context);
+            if(h.clip!=null){h.saveClip();}else{h.updateOptions(()=>h.clip=_Clip());}
+          },icon:const Icon(Icons.fiber_manual_record,color:Colors.red),label:Text(h.clip!=null?Msg.finishClip.text:Msg.startClip.text))
+        ]),
+        Text(Msg.clipLimits.text,style:Theme.of(context).textTheme.bodySmall),
         if(h.config.hardware)Text(h.hw.visible?'H.264 · GPU':Msg.verifying.text),
         if(h.config.displays.isNotEmpty)SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.hidePointer.text),
           value:h.config.hide,onChanged:(v)=>change((){h.config.hide=v;h.syncOptions();})),

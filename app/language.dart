@@ -274,6 +274,14 @@ enum Msg {
   immersive("隐藏工具栏", "隱藏工具列", "Hide toolbar"),
   pasteText("粘贴本机文本", "貼上本機文字", "Paste local text"),
   gestureHint("双指轻点右击，双指滑动滚动，捏合缩放。触控板轻点两次并按住可拖动。", "雙指輕點右擊，雙指滑動捲動，捏合縮放。觸控板點兩下並按住可拖曳。", "Two-finger tap to right-click, swipe to scroll or pinch to zoom. Double-tap and hold to drag on the trackpad."),
+  chatFiles("会话聊天与文件", "對話與檔案", "Chat and files"),
+  fileSaved("文件已保存", "檔案已儲存", "File saved"),
+  fileLimit("每个文件最大 4 MB，部分类型以 .bin 保存", "單檔上限 4 MB，部分類型以 .bin 儲存", "Up to 4 MB per file. Some types save as .bin"),
+  exchangeError("发送失败，请检查连接和文件大小", "傳送失敗，請檢查連線與檔案大小", "Could not send. Check the connection and file size."),
+  snapshot("截图", "螢幕截圖", "Screenshot"),
+  finishClip("停止并保存", "停止並儲存", "Stop and save"),
+  startClip("录制短片", "錄製短片", "Record clip"),
+  clipLimits("截图与无声录像仅适用于 JPEG。录像最长 2 分钟或 32 MB，离开会话前请停止保存。", "截圖及無聲錄影僅適用於 JPEG。最長 2 分鐘或 32 MB，離開前請停止儲存。", "JPEG only. Silent clips up to 2 min or 32 MB. Stop and save before leaving."),
   bytes('{0} 字节','{0} 位元組','{0} bytes');
 
   final String hans,hant,en;

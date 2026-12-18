@@ -1,4 +1,5 @@
 import 'language.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:image/image.dart' as raster;
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -25,6 +26,8 @@ import 'pig_update.dart';
 part 'remote.dart';
 part 'session.dart';
 part 'video.dart';
+part 'exchange.dart';
+part 'record.dart';
 
 // A QR contains a stable node identifier only. Never pass scanned text to
 // connect(), a URL launcher or a network dialer.
@@ -57,6 +60,7 @@ class _Bridge {
       ? DynamicLibrary.open('${File(Platform.resolvedExecutable).parent.path}\\pigdesk.dll')
       : DynamicLibrary.open('libpigdesk.so');
 
+  late final post=lib.lookupFunction<Pointer<Utf8> Function(Int32,Pointer<Utf8>),Pointer<Utf8> Function(int,Pointer<Utf8>)>('PigExchange');
   late final allowSound=lib.lookupFunction<Void Function(Int32),void Function(int)>('PigAllowSound');
   late final audio=lib.lookupFunction<Int32 Function(Pointer<Uint8>,Int32),int Function(Pointer<Uint8>,int)>('PigAudio');
   late final derive=lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>,Pointer<Utf8>),Pointer<Utf8> Function(Pointer<Utf8>,Pointer<Utf8>)>('PigDerive');
@@ -585,6 +589,9 @@ class _DevicesState extends State<_Devices> {
               _bridge?.mode(0);_receive=false;refresh();
               await File('${(await _root()).path}/paused').writeAsString('1');
             },child:Text(Msg.stop.text)))),
+          if (Platform.isWindows && (info['Channel']??0)>0)
+            TextButton.icon(icon:const Icon(Icons.forum),label:Text('${Msg.chatFiles.text} (${info["Pending"]})'),
+              onPressed:(){final id=info['Channel'] as int;Navigator.push(context,MaterialPageRoute<void>(builder:(_)=>_Chat(channel:id)));}),
           if (Platform.isWindows && (info['LastDesktop'] ?? '') != '')
             Text(Msg.lastSession.fmt(sessionText(info['LastDesktop']))),
           if (warning!=null) Text(warning!,style:TextStyle(color:Theme.of(context).colorScheme.error)),

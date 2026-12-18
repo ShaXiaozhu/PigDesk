@@ -48,9 +48,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  }
  n.mu.Lock()
  if !n.configured || n.sessions[peer]!=id || !n.allowed(id) || n.active || !hmac.Equal(n.pass,pass){n.mu.Unlock();return}
- n.active=true
+ n.active=true;n.serial++
  n.mu.Unlock()
- defer func(){n.mu.Lock();n.active=false;n.mu.Unlock()}()
+ defer func(){n.mu.Lock();n.active=false;n.info.Channel=0;n.info.Pending=0;n.inbox=nil;n.outbox=nil;n.mu.Unlock()}()
  if _,e:=c.Write([]byte{1});e!=nil{return}
  c.SetDeadline(time.Time{})
  var negotiated,wantSound bool
@@ -72,6 +72,20 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   for {
    c.SetReadDeadline(time.Now().Add(25*time.Second))
    if _,err:=io.ReadFull(c,b[:]);err!=nil{return}
+   if b[0]==15{
+    length:=binary.BigEndian.Uint32(b[1:])
+    if length==0||length>maxPost{return}
+    msg:=make([]byte,length)
+    if _,e:=io.ReadFull(c,msg);e!=nil||!validNote(msg){return}
+    n.mu.Lock()
+    ok:=n.sessions[peer]==id && n.allowed(id) && n.info.Channel!=0
+    if ok && len(n.inbox)<32 && (len(msg)<16384||len(n.inbox)<8){
+     n.inbox=append(n.inbox,msg);n.info.Pending=len(n.inbox)
+    }else{ok=false}
+    n.mu.Unlock()
+    if !ok{return}
+    continue
+   }
    if b[0]==0{select{case ack<-struct{}{}:case <-done:return};continue}
    n.mu.Lock()
    valid:=n.sessions[peer]==id && n.allowed(id)
@@ -83,6 +97,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     requested.width=int(binary.BigEndian.Uint16(b[1:]))
     requested.height=int(binary.BigEndian.Uint16(b[3:]))
    }else if valid && b[0]==12{
+    if b[4]==1{n.info.Channel=n.serial}
     requested.extended=true;requested.index=int(b[1]);requested.fps=int(b[2])
     requested.avc=b[3]&1!=0;requested.hide=b[3]&2!=0
    }else if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};x,y:=binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:])
@@ -112,6 +127,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if wait:=time.Until(next);wait>0{select{case <-time.After(wait):case <-stopped:return}}
   n.mu.Lock()
   valid:=n.sessions[peer]==id && n.allowed(id)
+  channel:=n.info.Channel
+  var post []byte
+  if channel!=0&&len(n.outbox)>0{post=n.outbox[0];n.outbox=n.outbox[1:]}
   opts:=requested
   idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
   n.mu.Unlock()
@@ -156,6 +174,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if p.avc && len(img)>4 && img[0]==0 && img[1]==0{
    kind=4;layout[7]=1
   }
+  if channel!=0{layout[7]|=2}
   if opts.extended && string(layout)!=prev{
    if packet(c,3,layout)!=nil{return}
    prev=string(layout)
@@ -163,6 +182,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   n.mu.Lock()
   current,bounds=p.display,area
   n.mu.Unlock()
+  if post!=nil&&packet(c,5,post)!=nil{return}
   if packet(c,kind,img)!=nil{return}
  }
 }

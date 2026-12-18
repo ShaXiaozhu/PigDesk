@@ -1,9 +1,17 @@
+import 'dart:typed_data';
 import 'package:pigdesk/language.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk/main.dart';
 import 'package:pigdesk/pig_update.dart';
 void main(){
+ test('MJPEG index alignment',(){
+   final clip=makeClip([Uint8List(7),Uint8List(8)],640,480,100);
+   final data=ByteData.sublistView(clip);
+   expect(data.getUint32(4,Endian.little),clip.length-8);
+   expect(String.fromCharCodes(clip.sublist(256,260)),'idx1');
+   expect(data.getUint32(288,Endian.little),20);
+ });
  test("custom profile bounds",(){expect(validProfile(3840,2160,60),isTrue);expect(validProfile(2160,3840,1),isTrue);expect(validProfile(8192,200,10),isFalse);expect(validProfile(3840,3840,30),isFalse);expect(validProfile(1280,720,61),isFalse);});
  testWidgets('offline home and directory', (tester)async{
   await tester.pumpWidget(const MaterialApp(home:Home()));

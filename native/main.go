@@ -107,3 +107,10 @@ func PigAllowSound(value C.int){
  lock.Lock();defer lock.Unlock()
  if node!=nil{node.AllowSound(value==1)}
 }
+
+//export PigExchange
+func PigExchange(id C.int,value *C.char)*C.char{
+ lock.Lock();defer lock.Unlock()
+ if node==nil||value==nil{return nil}
+ return C.CString(node.Exchange(int(id),C.GoString(value)))
+}
