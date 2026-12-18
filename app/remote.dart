@@ -116,6 +116,32 @@ class DesktopLayers extends ChangeNotifier {
     for(final t in _tiles){canvas.drawImage(t.$1,t.$2,paint);}
     canvas.restore();
   }
+  void applyAtlas(ui.Image atlas,List<int> ids){
+    final img=base;
+    if(img==null||ids.isEmpty||ids.length>512||
+        atlas.width!=min(16,ids.length)*32||atlas.height!=((ids.length+15)~/16)*32){
+      throw const FormatException('atlas shape');
+    }
+    final cols=(img.width+31)~/32;
+    final total=cols*((img.height+31)~/32);
+    int previous=-1;
+    for(final id in ids){
+      if(id<=previous||id>=total)throw const FormatException('tile index');
+      previous=id;
+    }
+    final rec=ui.PictureRecorder();
+    final canvas=ui.Canvas(rec);
+    draw(canvas,ui.Size(img.width.toDouble(),img.height.toDouble()),exact:true);
+    final paint=ui.Paint()..isAntiAlias=false..filterQuality=ui.FilterQuality.none;
+    for(int i=0;i<ids.length;i++){
+      final x=(ids[i]%cols)*32,y=(ids[i]~/cols)*32;
+      final w=min(32,img.width-x).toDouble(),h=min(32,img.height-y).toDouble();
+      canvas.drawImageRect(atlas,ui.Rect.fromLTWH((i%16)*32.0,(i~/16)*32.0,w,h),
+          ui.Rect.fromLTWH(x.toDouble(),y.toDouble(),w,h),paint);
+    }
+    final pic=rec.endRecording();
+    try{replace(pic.toImageSync(img.width,img.height));}finally{pic.dispose();}
+  }
   ui.Image snapshot(){
     final img=base!;
     if(_tiles.isEmpty)return img.clone();
@@ -242,6 +268,18 @@ class _RemoteState extends State<_Remote>{
     final tile=await decodeFrame(Uint8List.sublistView(data,4));
     if(!mounted||base!=picture){tile.dispose();return;}
     layers.append(tile,x,y);
+  }
+  Future<void> mergeAtlas(Uint8List data)async{
+    final img=picture;
+    if(img==null||img.width!=config.width||img.height!=config.height)throw const FormatException('atlas base');
+    final b=ByteData.sublistView(data);
+    final n=b.getUint16(0);
+    if(n<1||n>512||data.length<2*n+6)throw const FormatException('atlas length');
+    final ids=List<int>.generate(n,(i)=>b.getUint16(2+2*i));
+    final tile=await decodeFrame(Uint8List.sublistView(data,2+n*2));
+    try{
+      if(mounted&&img==picture)layers.applyAtlas(tile,ids);
+    }finally{tile.dispose();}
   }
   void present(Stopwatch watch,{bool rebuild=false}){
     final sampled=meter.elapsed.elapsedMilliseconds>=1000;
@@ -376,14 +414,17 @@ class _RemoteState extends State<_Remote>{
   int? capturePeak,gatePeak;
   String route='';
   void syncOptions()=>batchOps((){
-    final path=_bridge?.read()['Route'];
+    final status=_bridge?.read();
+    final path=status?['Route'];
     if(monitor){
       route=path=='Direct'?Msg.direct.text:path=='Relay'?Msg.relay.text:Msg.pending.text;
+      final ms=status?['PathMS'];
+      if(ms is int&&ms>0)route+=' · ${Msg.pathProbe.text} $ms ms';
     }
     lastPing=clock.elapsedMilliseconds;
     stamp=stamp%65535+1;
     send(11,config.w,config.h);
-    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|(clip==null&&!config.hardware?2048:0)|(adaptive?4096:0)|(monitor?8192:0)|(path=='Relay'?16384:0)|1);
+    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|(clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|(monitor?8192:0)|(path=='Relay'?16384:0)|1);
     send(10,(quality<<8)|(listen?1:0),stamp);
   });
   void updateOptions(VoidCallback fn){
@@ -460,7 +501,7 @@ class _RemoteState extends State<_Remote>{
       while(mounted){
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         final kind=header>>24,length=header&0xffffff;
-        if(kind>8||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+        if(kind>9||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
         final data=await reader.take(length);
         if(!mounted)return;
         meter.bytes+=length+4;
@@ -518,8 +559,8 @@ class _RemoteState extends State<_Remote>{
         }
         final watch=Stopwatch()..start();
         ui.Image? image;
-        if(kind==8){
-          await mergePatch(data);
+        if(kind==8||kind==9){
+          if(kind==9){await mergeAtlas(data);}else{await mergePatch(data);}
           if(!mounted)return;
           lastJpeg=null;
           present(watch);

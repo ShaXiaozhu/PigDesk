@@ -50,6 +50,23 @@ void main(){
    expect(pixels.getUint8(5*8*4+2),255);
    expect(()=>layers.append(solid(2,0xff000000),7,7),throwsFormatException);
    merged.dispose();layers.dispose();
+   final page=DesktopLayers()..replace(solid(65,0xff0000ff));
+   final recorder=ui.PictureRecorder();
+   final canvas=ui.Canvas(recorder);
+   canvas.drawColor(const ui.Color(0xffff0000),ui.BlendMode.src);
+   canvas.drawRect(const ui.Rect.fromLTWH(32,0,32,32),ui.Paint()..color=const ui.Color(0xff00ff00));
+   final pic=recorder.endRecording();
+   final atlas=pic.toImageSync(64,32);pic.dispose();
+   expect(()=>page.applyAtlas(atlas,[0,9]),throwsFormatException);
+   expect(()=>page.applyAtlas(atlas,[1,1]),throwsFormatException);
+   page.applyAtlas(atlas,[0,8]);
+   atlas.dispose();
+   final snap=page.snapshot();
+   final rgba=(await snap.toByteData())!;
+   expect(rgba.getUint8(0),255);
+   expect(rgba.getUint8((32*65+32)*4+2),255);
+   expect(rgba.getUint8((64*65+64)*4+1),255);
+   snap.dispose();page.dispose();
  });
 
  test('GitHub release page backup metadata is versioned and platform specific',(){

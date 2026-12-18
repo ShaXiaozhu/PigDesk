@@ -274,6 +274,7 @@ enum Msg {
   frameTime("解码耗时", "解碼耗時", "Decode time"),
   capturePeak("采集编码峰值","擷取編碼峰值","Peak capture + encode"),
   gatePeak("等回包峰值","等回覆峰值","Peak ACK wait"),
+  pathProbe("路径探测","路徑探測","Path probe"),
   roundTrip("会话往返", "工作階段往返", "Session round trip"),
   oldHost("等待电脑响应，请确认被控端也已升级", "等待電腦回應，請確認遠端也已更新", "Waiting for the PC. Check that it is updated."),
   zoomPan("缩放与平移", "縮放與平移", "Zoom and pan"),

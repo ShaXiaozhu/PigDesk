@@ -136,6 +136,7 @@ func screens()([]display,display){
 func endEncode(){C.encode(nil,0,0,0,nil,0)}
 // Buffers belong to one verified session. The writer finishes before the next capture.
 type captureState struct{
+ atlas tileAtlas
  surface C.FrameStore
  current,previous,encoded []byte
  patches int
@@ -161,7 +162,14 @@ func(f *captureState)capture(p video)[]byte{
    if p.patch{
     region:=damage(raw,f.previous,p.width,p.height)
     if region.Empty(){return []byte{}}
-    if f.patches<120&&region.Dx()*region.Dy()*5<p.width*p.height*3{rect=region}
+    if f.patches<120{
+     if region.Dx()*region.Dy()*5<p.width*p.height*3{rect=region}
+     if p.atlas&&f.atlas.encode(&f.jpeg,raw,f.previous,p.width,p.height,p.quality,region,rect.Dx()*rect.Dy()){
+      f.previous,f.current=raw,f.previous
+      f.patches++
+      return f.jpeg.Bytes()
+     }
+    }
    }else if bytes.Equal(raw,f.previous){return []byte{}}
   }
   f.previous,f.current=raw,f.previous

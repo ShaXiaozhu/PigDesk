@@ -1,13 +1,13 @@
 ## 简体中文
 
-- 开启「低延迟自适应」后，检测到中继时，JPEG 局部刷新先将回传画面长边限制在 960 像素以内，减少启动时的大图排队。
-- 即使两帧相隔数秒，电脑端也会根据画面确认耗时调整清晰度。严重卡顿时长边可临时降到 640 像素，文字可能变模糊。大图尚未确认时减少后续画面积压。
-- 桌面短暂停顿后保持当前档位，确认传输稳定后逐级提高清晰度。若更看重小字清晰度，可关闭「低延迟自适应」。
-- 建议控制端和被控端一起升级。此策略不改变电脑屏幕分辨率、录像或 H.264 的回传尺寸。
+- 连接已核验的电脑时，PigDesk 会在后台探测直连路径。尚未直连时逐步降低重试频率，保留可用的中继连接。能否直连取决于两端网络。
+- 性能监控新增「路径探测」，显示独立小包的往返时间。「会话往返」仍反映远控会话内的响应。两者都不代表点击到画面上屏的完整耗时。
+- JPEG 模式下，光标、文字等分散变化可以打包成一张小图发送，无需重传中间的大块静止区域。大面积变化时沿用原来的刷新方式。
+- 建议两端同步升级以启用分块打包。旧客户端、录像和 H.264 会话继续使用原有画面格式。
 
 ## English
 
-- With Adaptive low latency enabled, JPEG patch mode starts with a 960-pixel long-edge cap when a relay is detected to reduce early queuing.
-- The host now responds to slow frame acknowledgments even when updates are seconds apart. During severe stalls, the long edge may temporarily drop to 640 pixels and text may look softer. Large pending images limit further queuing.
-- Short desktop pauses no longer reset this limit. Detail returns in steps after sustained recovery. Turn off Adaptive low latency if fine text matters more.
-- Update both ends. This policy leaves the physical display resolution, recording dimensions and H.264 stream dimensions unchanged.
+- PigDesk now probes for direct paths in the background when connecting to a verified computer. Retries slow down if a direct path is unavailable, and the relay remains usable. Connectivity depends on both networks.
+- The performance overlay now shows the round trip of a separate small path probe alongside session response time. Neither measures the full delay from input to display.
+- In JPEG mode, scattered cursor and text changes can travel in one small image without retransmitting the unchanged area between them. Larger changes use the existing refresh method.
+- Update both ends to enable tile packing. Older clients, recording and H.264 sessions retain their existing frame format.
