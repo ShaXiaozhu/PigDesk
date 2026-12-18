@@ -4,11 +4,11 @@ package mesh
 #cgo LDFLAGS: -lgdi32 -luser32
 #include <windows.h>
 #include <stdint.h>
-static int screen(unsigned char* pixels,int* width,int* height) {
+static int screen(unsigned char* pixels,int* width,int* height,int edge) {
  int w=GetSystemMetrics(SM_CXSCREEN), h=GetSystemMetrics(SM_CYSCREEN);
  if(w<1 || h<1)return 0;
- int scale=max(1280,max(w,h));
- int sw=w*1280/scale,sh=h*1280/scale;
+ int scale=max(edge,max(w,h));
+ int sw=w*edge/scale,sh=h*edge/scale;
  HDC screen=GetDC(NULL);
  if(!screen)return 0;
  HDC mem=CreateCompatibleDC(screen);
@@ -64,14 +64,14 @@ static void event(int op,int x,int y){
 import "C"
 import("bytes";"image";"image/jpeg";"sync")
 
-var cache=sync.Pool{New:func()any{return make([]byte,1280*1280*4)}}
-func capture()[]byte{
+var cache=sync.Pool{New:func()any{return make([]byte,1920*1920*4)}}
+func capture(p profile)[]byte{
  raw:=cache.Get().([]byte);defer cache.Put(raw)
  var w,h C.int
- if C.screen((*C.uchar)(&raw[0]),&w,&h)==0{return nil}
+ if C.screen((*C.uchar)(&raw[0]),&w,&h,C.int(p.edge))==0{return nil}
  img:=&image.RGBA{Pix:raw,Stride:int(w)*4,Rect:image.Rect(0,0,int(w),int(h))}
  var out bytes.Buffer
- if jpeg.Encode(&out,img,&jpeg.Options{Quality:68})!=nil{return nil}
+ if jpeg.Encode(&out,img,&jpeg.Options{Quality:p.quality})!=nil{return nil}
  return out.Bytes()
 }
 func control(op byte,x,y uint16){C.event(C.int(op),C.int(x),C.int(y))}

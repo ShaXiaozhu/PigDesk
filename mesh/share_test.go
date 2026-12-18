@@ -25,7 +25,7 @@ func fullSession(t *testing.T,password bool){
  done:=make(chan struct{})
  go func(){
   defer close(done)
-  n.stream(a,a,"pc",key,func()[]byte{return []byte{99}},func(op byte,x,y uint16){if op==1{input<-x}})
+  n.stream(a,a,"pc",key,func(profile)[]byte{return []byte{99}},func(op byte,x,y uint16){if op==1{input<-x}})
  }()
  challenge:=make([]byte,49)
  if _,e:=io.ReadFull(b,challenge);e!=nil{t.Fatal(e)}
@@ -75,4 +75,32 @@ func TestLocalTicket(t *testing.T){
   if localAccess(a,key)!=valid{t.Fatal("ticket mismatch")}
   a.Close();b.Close()
  }
+}
+
+func TestMediaNegotiation(t *testing.T){
+ a,b:=net.Pipe();defer b.Close()
+ b.SetDeadline(time.Now().Add(4*time.Second))
+ n:=&Node{configured:true,host:true,info:Info{State:"Running",Peers:[]Peer{{ID:"pc"}}},sessions:map[net.Conn]string{a:"pc"}}
+ go n.stream(a,a,"pc",nil,func(p profile)[]byte{return []byte{byte(p.quality),byte(p.fps)}},func(byte,uint16,uint16){})
+ read:=func(size int)[]byte{
+  buf:=make([]byte,size);if _,e:=io.ReadFull(b,buf);e!=nil{t.Fatal(e)};return buf
+ }
+ g:=read(49)
+ b.Write(g[17:])
+ if read(1)[0]!=1{t.Fatal("login")}
+ if !bytes.Equal(read(6),[]byte{0,0,0,2,68,18}){t.Fatal("legacy default")}
+ // Settings cannot enable capture without permission from the host.
+ b.Write([]byte{10,2,1,1,9})
+ b.Write([]byte{0,0,0,0,0})
+ for i:=0;i<3;i++{
+  head:=read(4)
+  if head[0]==2{
+   if !bytes.Equal(read(4),[]byte{2,2,1,9}){t.Fatal("permission or ping")}
+   if !bytes.Equal(read(6),[]byte{0,0,0,2,86,24}){t.Fatal("profile not applied")}
+   return
+  }
+  if head[0]!=0{t.Fatal("audio without permission")}
+  read(2);b.Write([]byte{0,0,0,0,0})
+ }
+ t.Fatal("missing negotiation")
 }

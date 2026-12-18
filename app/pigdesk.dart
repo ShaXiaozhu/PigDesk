@@ -1,4 +1,6 @@
 import 'language.dart';
+import 'package:flutter/foundation.dart' show compute;
+import 'package:image/image.dart' as raster;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -21,6 +23,7 @@ import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:crypto/crypto.dart';
 import 'pig_update.dart';
 part 'remote.dart';
+part 'session.dart';
 
 // A QR contains a stable node identifier only. Never pass scanned text to
 // connect(), a URL launcher or a network dialer.
@@ -53,6 +56,8 @@ class _Bridge {
       ? DynamicLibrary.open('${File(Platform.resolvedExecutable).parent.path}\\pigdesk.dll')
       : DynamicLibrary.open('libpigdesk.so');
 
+  late final allowSound=lib.lookupFunction<Void Function(Int32),void Function(int)>('PigAllowSound');
+  late final audio=lib.lookupFunction<Int32 Function(Pointer<Uint8>,Int32),int Function(Pointer<Uint8>,int)>('PigAudio');
   late final derive=lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>,Pointer<Utf8>),Pointer<Utf8> Function(Pointer<Utf8>,Pointer<Utf8>)>('PigDerive');
   late final password=lib.lookupFunction<Int32 Function(Pointer<Utf8>),int Function(Pointer<Utf8>)>('PigPassword');
   void setKey(String key){
@@ -617,6 +622,9 @@ class _DevicesState extends State<_Devices> {
                     if(mounted && bridge==_bridge){bridge.mode(1);setState(()=>_receive=true);}
                   }catch(_){if(mounted)setState(()=>warning=Msg.saveError.text);}
                 }),
+              if(!inline)SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.hostSound.text),
+                subtitle:Text(Msg.audioScope.text),value:info['AllowSound']==true,
+                onChanged:(v){_bridge?.allowSound(v?1:0);refresh();}),
               if(!inline)TextButton.icon(icon: const Icon(Icons.qr_code), label: Text(showQR ? Msg.hideCode.text : Msg.showCode.text),
                 onPressed: () => setState(() => showQR = !showQR)),
               if (showQR) Center(child: QrImageView(data: 'pigdesk:v1:${info["Self"]}', size: 192, backgroundColor: Colors.white)),

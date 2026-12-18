@@ -94,3 +94,16 @@ func PigDerive(value,salt *C.char)*C.char{
  if e!=nil{return nil}
  return C.CString(base64.StdEncoding.EncodeToString(k))
 }
+
+//export PigAudio
+func PigAudio(data *C.uchar,size C.int) C.int{
+ if size<0||size>9600||size%2!=0||size>0&&data==nil{return 0}
+ if mesh.Play(C.GoBytes(unsafe.Pointer(data),size)){return 1}
+ return 0
+}
+
+//export PigAllowSound
+func PigAllowSound(value C.int){
+ lock.Lock();defer lock.Unlock()
+ if node!=nil{node.AllowSound(value==1)}
+}

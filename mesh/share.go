@@ -30,7 +30,7 @@ func proof(key,nonce []byte)[]byte{
 func(n *Node)share(c,peer net.Conn,id string,pass []byte){
  n.stream(c,peer,id,pass,capture,control)
 }
-func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func()[]byte,input func(byte,uint16,uint16)){
+func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(profile)[]byte,input func(byte,uint16,uint16)){
  defer c.Close()
  c.SetDeadline(time.Now().Add(20*time.Second))
  // Ownership was established by WhoIs. The nonce echo only confirms readiness.
@@ -53,6 +53,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func()[]byte,inpu
  defer func(){n.mu.Lock();n.active=false;n.mu.Unlock()}()
  if _,e:=c.Write([]byte{1});e!=nil{return}
  c.SetDeadline(time.Time{})
+ var negotiated,wantSound bool
+ preset:=1
+ var stamp uint16
  ack:=make(chan struct{},2)
  done:=make(chan struct{})
  defer close(done)
@@ -69,23 +72,60 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func()[]byte,inpu
    if b[0]==0{select{case ack<-struct{}{}:case <-done:return};continue}
    n.mu.Lock()
    valid:=n.sessions[peer]==id && n.allowed(id)
-   if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};input(b[0],binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:]))}
+   if valid && b[0]==10 {
+    if int(b[1])<len(profiles) && b[2]<=1{
+     negotiated=true;preset=int(b[1]);wantSound=b[2]==1;stamp=binary.BigEndian.Uint16(b[3:])
+    }
+   }else if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};input(b[0],binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:]))}
    n.mu.Unlock()
    if !valid{return}
   }
  }()
- tick:=time.NewTicker(time.Second/18);defer tick.Stop()
- var header [4]byte
+ var drain func()[]byte
+ var stop func()
+ defer func(){if stop!=nil{stop()}}()
+ var failed bool
+ var last [4]byte
+ var next time.Time
  for frame:=0;;frame++{
-  if frame>=2 {
+  if frame>=2{
    select{case <-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
   }
-  <-tick.C
-  img:=grab()
+  if wait:=time.Until(next);wait>0{select{case <-time.After(wait):case <-stopped:return}}
+  n.mu.Lock()
+  valid:=n.sessions[peer]==id && n.allowed(id)
+  idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
+  n.mu.Unlock()
+  if !valid{return}
+  p:=profiles[idx]
+  next=time.Now().Add(time.Second/time.Duration(p.fps))
+  state:=byte(0)
+  if !audio||!allowed{
+   if stop!=nil{stop();stop=nil}
+   failed=false
+   if audio{state=2}
+  }else{
+   if stop==nil && !failed{
+    var err error
+    drain,stop,err=loopback()
+    failed=err!=nil
+   }
+   state=1
+   if failed{state=3}
+  }
+  status:=[4]byte{byte(idx),state,byte(echo>>8),byte(echo)}
+  if report && (status!=last||frame==0||frame%30==0){
+   if packet(c,2,status[:])!=nil{return}
+   last=status
+  }
+  if stop!=nil{
+   if pcm:=drain();len(pcm)>0{
+    n.mu.Lock();ok:=n.info.AllowSound&&n.allowed(id)&&n.sessions[peer]==id;n.mu.Unlock()
+    if ok&&packet(c,1,pcm)!=nil{return}
+   }
+  }
+  img:=grab(p)
   if len(img)==0||len(img)>4000000{return}
-  binary.BigEndian.PutUint32(header[:],uint32(len(img)))
-  c.SetWriteDeadline(time.Now().Add(12*time.Second))
-  if _,e:=c.Write(header[:]);e!=nil{return}
-  if _,e:=c.Write(img);e!=nil{return}
+  if packet(c,0,img)!=nil{return}
  }
 }

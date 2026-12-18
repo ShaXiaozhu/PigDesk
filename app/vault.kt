@@ -14,6 +14,30 @@ import javax.crypto.spec.GCMParameterSpec
 
 // Per-pair secrets with one optional startup target. No export or plaintext password on disk.
 internal fun installPigVault(ctx: Context, messenger: BinaryMessenger) {
+    var player: android.media.AudioTrack? = null
+    MethodChannel(messenger,"pigdesk/sound").setMethodCallHandler { call,result ->
+        try {
+            if(call.method=="stop"){
+                player?.release()
+                player=null
+                result.success(true)
+            }else if(call.method=="write"){
+                val pcm=call.arguments as ByteArray
+                require(pcm.size in 2..9600 && pcm.size%2==0)
+                if(player==null){
+                    val min=android.media.AudioTrack.getMinBufferSize(24000,4,2)
+                    require(min>0)
+                    val track=android.media.AudioTrack.Builder()
+                        .setAudioFormat(android.media.AudioFormat.Builder().setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(24000).setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
+                        .setBufferSizeInBytes(maxOf(9600,min)).build()
+                    player=track
+                    track.play()
+                }
+                result.success(player!!.write(pcm,0,pcm.size,android.media.AudioTrack.WRITE_NON_BLOCKING)>=0)
+            }else result.notImplemented()
+        }catch(e:Exception){player?.release();player=null;result.success(false)}
+    }
     val prefs = ctx.getSharedPreferences("pigdesk-connection", Context.MODE_PRIVATE)
     val alias = "pigdesk.pair.v1"
     MethodChannel(messenger, "pigdesk/pair").setMethodCallHandler { call, result ->
