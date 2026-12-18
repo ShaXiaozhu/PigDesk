@@ -13,7 +13,6 @@ import (
  "time"
 )
 
-const desktop = "127.0.0.1:21118"
 const port = "32118"
 
 var pool = netip.MustParsePrefix("100.64.0.0/10")

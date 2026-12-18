@@ -35,17 +35,15 @@ func (n *Node) incoming(lc *local.Client) dialer {
   if err!=nil{return nil,err}
   if !readRequest(c){return nil,errors.New("not a desktop request")}
   n.mu.Lock()
-  authorized:=n.allowed(id)
-  n.mu.Unlock()
-  if !authorized {n.report("设备已移除或已暂停接收");return nil,errors.New("device no longer authorized")}
-  dst,err:=localDesktop(ctx)
-  if err!=nil{n.report("本机 21118 未返回桌面握手，请检查直接访问和安全软件记录");return nil,err}
-  n.report("已收到本机桌面握手，正在转发")
-  n.mu.Lock()
-  if !n.allowed(id){n.mu.Unlock();dst.Close();return nil,errors.New("device no longer authorized")}
+  defer n.mu.Unlock()
+  if !n.allowed(id) || len(n.pass)!=48 || n.active || time.Now().Before(n.nextAttempt) {
+   return nil,errors.New("desktop unavailable")
+  }
+  n.nextAttempt=time.Now().Add(2*time.Second)
   if n.sessions==nil{n.sessions=map[net.Conn]string{}}
   n.sessions[c]=id
-  n.mu.Unlock()
+  dst,host:=net.Pipe()
+  go n.share(host,c,id,n.pass)
   return &session{Conn:dst,report:n.report,release:func(){n.mu.Lock();delete(n.sessions,c);n.mu.Unlock()}},nil
  }
 }
@@ -57,7 +55,7 @@ func (n *Node) report(msg string){
 }
 type session struct{net.Conn; report func(string); release func()}
 func (s *session) Close()error{s.release();return s.Conn.Close()}
-func (s *session) CloseWrite()error{return s.Conn.(*greeted).Conn.(*net.TCPConn).CloseWrite()}
+func (s *session) CloseWrite()error{return s.Conn.Close()}
 
 // Called with mu held.
 func (n *Node) allowed(id string) bool{

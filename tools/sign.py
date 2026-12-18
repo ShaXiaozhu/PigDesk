@@ -1,0 +1,69 @@
+"""Sign both verified build outputs. Never log signing material."""
+import base64,hashlib,os
+from pathlib import Path
+FILES = ("PigDesk-Directory.apk", "PigDesk-windows-x64.zip")
+def require(ok,message):
+    if not ok: raise ValueError(message)
+
+def identity(seed):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+    from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
+    import datetime as dt
+    import hmac
+    require(len(seed)==32, 'Expected 32 random bytes')
+    def derive(label):
+        return hmac.digest(seed, label, 'sha256')
+    windows=ed25519.Ed25519PrivateKey.from_private_bytes(derive(b'PigDesk/windows/v1'))
+    android=ec.derive_private_key(int.from_bytes(derive(b'PigDesk/android/v1'),'big'),ec.SECP256R1())
+    name=x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'PigDesk')])
+    cert=(x509.CertificateBuilder().subject_name(name).issuer_name(name)
+          .public_key(android.public_key()).serial_number(1)
+          .not_valid_before(dt.datetime(2020,1,1)).not_valid_after(dt.datetime(2070,1,1))
+          .sign(android,hashes.SHA256(),ecdsa_deterministic=True))
+    return windows,android.private_bytes(Encoding.DER,PrivateFormat.PKCS8,NoEncryption()),cert.public_bytes(Encoding.DER)
+
+
+def sign(files,version):
+    import io, subprocess, tempfile, zipfile
+    win,key,cert=identity(base64.b64decode(os.environ.pop('PIGDESK_SIGNING_SEED').strip(),validate=True))
+    env={k:v for k,v in os.environ.items() if k!='GH_TOKEN'}
+    tool=Path(os.environ['ANDROID_HOME'])/'build-tools/34.0.0/apksigner'
+    with tempfile.TemporaryDirectory() as tmp:
+        p=Path(tmp)
+        (p/'key.pk8').write_bytes(key)
+        (p/'cert.der').write_bytes(cert)
+        (p/'input.apk').write_bytes(files[FILES[0]][0])
+        subprocess.run([tool,'sign','--key',p/'key.pk8','--cert',p/'cert.der','--out',p/'signed.apk',p/'input.apk'],check=True,env=env)
+        info=subprocess.check_output([tool,'verify','--print-certs',p/'signed.apk'],text=True,env=env)
+        fingerprint=hashlib.sha256(cert).hexdigest()
+        require('Signer #1 certificate SHA-256 digest: '+fingerprint in info and 'Signer #2' not in info,'APK signature')
+        apk=(p/'signed.apk').read_bytes()
+    buf=io.BytesIO(files[FILES[1]][0])
+    with zipfile.ZipFile(buf,'a') as z:
+        require('pigupdate.exe' in z.namelist() and 'pigdesk.pub' not in z.namelist() and not z.testzip(),'Invalid ZIP')
+        z.writestr(zipfile.ZipInfo('pigdesk.pub'),win.public_key().public_bytes_raw())
+    for name,data in zip(FILES,[apk,buf.getvalue()]):
+        files[name]=(data,'sha256:'+hashlib.sha256(data).hexdigest())
+    message=('PigDesk/'+version+'/'+files[FILES[1]][1][7:]).encode()
+    signature=win.sign(message)
+    win.public_key().verify(signature,message)
+    return 'Android SHA256: '+fingerprint+'\n\nPigDesk-Windows-Ed25519: '+base64.b64encode(signature).decode()
+
+
+if __name__=="__main__":
+    files={}
+    for name,expected in zip(FILES,["APK_SHA","ZIP_SHA"]):
+        data=Path(name+".part").read_bytes()
+        require(0<len(data)<250000000 and hashlib.sha256(data).hexdigest()==os.environ[expected],"Input digest")
+        files[name]=(data,None)
+    version=os.environ["VERSION"]
+    proof=sign(files,version)
+    out=Path("signed")
+    out.mkdir()
+    notes=["仅通过 Tailscale 连接。请同时更新两端，设置 Windows 本机密码。更换签名后首次安装请先备份，安卓需卸载旧版，Windows 解压到新目录运行 pigdesk.exe。",proof]
+    for name,(data,digest) in files.items():
+        (out/name).write_bytes(data)
+        notes.append(name+" · "+digest)
+    Path("release.md").write_text("\n\n".join(notes),encoding="utf8")

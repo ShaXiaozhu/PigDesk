@@ -19,8 +19,11 @@ import (
 )
 
 type Peer struct{ ID,Name,IP,OS string; Online bool; Alias string; Removed bool }
-type Info struct{ LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
+type Info struct{ Protected, Controlling bool;  LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
+ pass []byte
+ active bool
+ nextAttempt time.Time
  stopInbound context.CancelFunc
  sessions map[net.Conn]string
  host bool
@@ -62,7 +65,7 @@ func New(dir string,host bool)(*Node,error){
 func (n *Node) Close(){n.stop();<-n.done}
 func (n *Node) JSON()string{
  n.mu.Lock();defer n.mu.Unlock()
- data,_:=json.Marshal(n.info)
+ n.info.Protected=len(n.pass)==48; n.info.Controlling=n.active; data,_:=json.Marshal(n.info)
  return string(data)
 }
 func (n *Node) Select(id string)bool{
@@ -160,7 +163,7 @@ func (n *Node) run(){
    n.info.Self=self
    n.info.Account=""
    if st.Self!=nil {n.info.Account=st.User[st.Self.UserID].LoginName}
-   enabled:=host && st.BackendState=="Running" && self!="" && st.Self.UserID!=0 && !st.Self.Expired && !st.Self.IsTagged() && n.info.Signout==""
+   enabled:=host && len(n.pass)==48 && st.BackendState=="Running" && self!="" && st.Self.UserID!=0 && !st.Self.Expired && !st.Self.IsTagged() && n.info.Signout==""
    if n.stopInbound==nil && receiving!="" {receiving="stopping"}
    n.info.Saved=""
    if self!="" && self==n.saved.Owner{n.info.Saved=n.saved.Peer}

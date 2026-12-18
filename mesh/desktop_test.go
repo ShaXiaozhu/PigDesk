@@ -45,23 +45,3 @@ func TestDesktopGreetingAndHandoff(t *testing.T){
  }
 }
 
-func TestRetryBeforeGreeting(t *testing.T){
- l,err:=net.Listen("tcp4","127.0.0.1:0")
- if err!=nil{t.Fatal(err)}
- defer l.Close()
- go func(){
-  for i:=0;i<2;i++ {
-   c,e:=l.Accept()
-   if e!=nil{return}
-   if i==1 {c.Write([]byte("welcome"))}
-   c.Close()
-  }
- }()
- ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second)
- defer cancel()
- c,err:=dialGreeting(ctx,l.Addr().String())
- if err!=nil{t.Fatal(err)}
- defer c.Close()
- data,err:=io.ReadAll(c)
- if err!=nil||string(data)!="welcome"{t.Fatal("incorrect greeting after retry",err)}
-}

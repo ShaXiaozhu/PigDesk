@@ -19,7 +19,7 @@ func TestExtract(t *testing.T) {
  for _,extra:=range []string{"safe","../outside","evil:stream","unsigned"} {
   var buf bytes.Buffer
   z:=zip.NewWriter(&buf)
-  for _,name:=range []string{"pigupdate.exe","rustdesk.exe","pigdesk.dll","librustdesk.dll","data/app.so","pigdesk.pub",extra} {
+  for _,name:=range []string{"pigupdate.exe","pigdesk.exe","pigdesk.dll","data/app.so","pigdesk.pub",extra} {
    w,e:=z.Create(name);must(e);_,e=w.Write(pub);must(e)
   }
   must(z.Close())

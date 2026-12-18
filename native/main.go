@@ -3,6 +3,9 @@ package main
 // #include <stdlib.h>
 import "C"
 import (
+ "crypto/pbkdf2"
+ "crypto/sha256"
+ "encoding/base64"
  "sync"
  "unsafe"
  "github.com/ShaXiaozhu/PigDesk/mesh"
@@ -71,4 +74,23 @@ func PigEditDevice(cmd *C.char) C.int{
  lock.Lock();defer lock.Unlock()
  if node!=nil && cmd!=nil && node.Edit(C.GoString(cmd)){return 1}
  return 0
+}
+
+//export PigPassword
+func PigPassword(value *C.char) C.int{
+ if value==nil{return 0}
+ b,err:=base64.StdEncoding.DecodeString(C.GoString(value))
+ lock.Lock();defer lock.Unlock()
+ if err==nil && node!=nil && node.Password(b){return 1}
+ return 0
+}
+
+//export PigDerive
+func PigDerive(value,salt *C.char)*C.char{
+ if value==nil||salt==nil{return nil}
+ s,e:=base64.StdEncoding.DecodeString(C.GoString(salt))
+ if e!=nil || len(s)!=16{return nil}
+ k,e:=pbkdf2.Key(sha256.New,C.GoString(value),s,200000,32)
+ if e!=nil{return nil}
+ return C.CString(base64.StdEncoding.EncodeToString(k))
 }

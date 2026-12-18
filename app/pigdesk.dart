@@ -10,9 +10,15 @@ import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:qr_flutter/qr_flutter.dart';
-import 'package:qr_code_scanner/qr_code_scanner.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 
-import 'common.dart' show connect;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'dart:math';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'package:crypto/crypto.dart';
+import 'pig_update.dart';
+part 'remote.dart';
 
 // A QR contains a stable node identifier only. Never pass scanned text to
 // connect(), a URL launcher or a network dialer.
@@ -29,35 +35,14 @@ class _Scan extends StatefulWidget {
 }
 
 class _ScanState extends State<_Scan> {
-  final key = GlobalKey(debugLabel: 'pigdesk-camera');
-  QRViewController? controller;
-  StreamSubscription<Barcode>? codes;
-  bool done = false;
-
-  @override
-  void dispose() {
-    codes?.cancel();
-    controller?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('扫描电脑上的 PigDesk 二维码')),
-    body: QRView(key: key, onQRViewCreated: (c) {
-      controller = c;
-      codes = c.scannedDataStream.listen((scan) {
-        if (!mounted || done || scan.code == null) return;
-        done = true;
-        Navigator.pop(context, scan.code);
-      });
-    }, onPermissionSet: (_, allowed) {
-      if (!allowed && mounted && !done) {
-        done = true;
-        Navigator.pop(context, '');
-      }
-    }),
-  );
+  bool done=false;
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:const Text('扫描电脑上的 PigDesk 二维码')),
+    body: MobileScanner(onDetect:(capture){
+      if(done || !mounted || capture.barcodes.isEmpty)return;
+      final value=capture.barcodes.first.rawValue;
+      if(value!=null){done=true;Navigator.pop(context,value);}
+    }));
 }
 
 class _Bridge {
@@ -66,6 +51,12 @@ class _Bridge {
       ? DynamicLibrary.open('${File(Platform.resolvedExecutable).parent.path}\\pigdesk.dll')
       : DynamicLibrary.open('libpigdesk.so');
 
+  late final derive=lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>,Pointer<Utf8>),Pointer<Utf8> Function(Pointer<Utf8>,Pointer<Utf8>)>('PigDerive');
+  late final password=lib.lookupFunction<Int32 Function(Pointer<Utf8>),int Function(Pointer<Utf8>)>('PigPassword');
+  void setKey(String key){
+    final p=key.toNativeUtf8();
+    try{if(password(p)!=1)throw StateError('key');}finally{malloc.free(p);}
+  }
   late final edit = lib.lookupFunction<Int32 Function(Pointer<Utf8>),int Function(Pointer<Utf8>)>('PigEditDevice');
   late final logout = lib.lookupFunction<Void Function(), void Function()>('PigLogout');
   late final protect = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>,Pointer<Utf8>,Int32),
@@ -121,7 +112,11 @@ Future<void> _begin() async {
     final b = _Bridge();
     if (b.send(d.path, init: true) == 0) throw StateError('start');
     _bridge = b;
-    if (Platform.isWindows) b.mode(_receive ? 1 : 0);
+    if (Platform.isWindows) {
+      b.mode(_receive ? 1 : 0);
+      try{b.setKey(await _credential('read','desktop:host') ?? '');}catch(_){b.setKey('');}
+    }
+    try{await _credential('forget',_releaseKey);}catch(_){}
     await File('${d.path}/auto-login').writeAsString('1', flush:true);
   } finally { _starting = false; }
 }
@@ -239,14 +234,6 @@ class _DevicesState extends State<_Devices> {
   String? pending;
   DateTime? deadline;
   bool probing = false;
-  String? fallbackPeer;
-  final fallback = TextEditingController();
-
-  String? get backupId {
-    final value = fallback.text.replaceAll(' ', '');
-    return fallbackPeer == pending && RegExp(r'^[0-9]{6,16}$').hasMatch(value) ? value : null;
-  }
-
   Future<void> scan() async {
     final code = await Navigator.of(context).push<String>(
       MaterialPageRoute(builder: (_) => const _Scan()));
@@ -288,19 +275,18 @@ class _DevicesState extends State<_Devices> {
         actions: [
           if (!first) TextButton(onPressed: () => Navigator.pop(ctx,'forget'), child: const Text('清除密码')),
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          if (first) TextButton(onPressed: () => Navigator.pop(ctx,'manual'), child: const Text('手动验证')),
           ElevatedButton(onPressed: password.text.isEmpty ? null : () => Navigator.pop(ctx,'save'),
             child: Text(first ? '保存并连接' : '更新密码')),
         ],
       )));
     try {
       if (!mounted || pair != target || action == null) return false;
-      if (action == 'manual') return true;
+      
       await _credential(action,target,secret:password.text,auto:auto);
       if (mounted) setState(() => warning = action == 'save' ? '已保存。如提示密码错误，请在设备旁修改。' : '已清除该电脑密码');
       return true;
     } catch (_) {
-      if (mounted) setState(() => warning = '本机密钥库操作失败，可清除后重试或使用手动验证。');
+      if (mounted) setState(() => warning = '本机密钥库操作失败，可清除后重试。');
       return false;
     } finally { password.clear(); }
   }
@@ -330,27 +316,20 @@ class _DevicesState extends State<_Devices> {
     }
   }
 
-  Future<void> openDesktop(String local, {bool relay = false}) async {
-    if (opening) return;
-    opening = true;
-    final target = pair;
-    String? secret;
-    if (!relay) {
-      try {
-        secret = await _credential('read',target);
-      } catch (_) { secret = null; }
-    }
-    opening = false;
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-    final now = _bridge?.read() ?? {};
-    if (!relay && (now['Local'] != local || now['Check'] != 'Ready' ||
-        '${now["Self"]}:${now["Selected"]}' != target)) {
-      setState(() => warning = '连接已变化，请重新选择设备。');
-      return;
-    }
-    final home = Navigator.of(context).context;
-    if (widget.tab==0) Navigator.of(context).pop();
-    connect(home, local, forceRelay: relay, password: secret);
+  Future<void> openDesktop(String local) async {
+    if(opening)return;
+    opening=true;
+    final target=pair;
+    try{
+      final secret=await _credential('read',target);
+      if(!mounted || ModalRoute.of(context)?.isCurrent!=true)return;
+      final now=_bridge?.read()??{};
+      if(secret==null || secret.isEmpty || now['Local']!=local || now['Check']!='Ready' ||
+         '${now["Self"]}:${now["Selected"]}'!=target)throw StateError('changed');
+      final peer=(now['Peers'] as List).firstWhere((p)=>p['ID']==now['Selected']);
+      await Navigator.push(context,MaterialPageRoute<void>(builder:(_)=>_Remote(local,secret,_label(peer))));
+    }catch(_){warning='无法读取密码或连接已变化，请重新选择设备。';}
+    finally{opening=false;if(mounted)refresh();}
   }
 
   void quick(String id) {
@@ -358,10 +337,6 @@ class _DevicesState extends State<_Devices> {
     if (info['Selected'] != id) return;
     probing = false;
     pending = id;
-    if (fallbackPeer == id && backupId == null) {
-      setState(() { warning = '请输入有效的 RustDesk 数字 ID。'; pending = null; });
-      return;
-    }
     deadline = DateTime.now().add(const Duration(seconds: 12));
     refresh();
   }
@@ -381,7 +356,7 @@ class _DevicesState extends State<_Devices> {
 
   @override
   void dispose() {
-    fallback.dispose();
+
     timer?.cancel();
     super.dispose();
   }
@@ -408,17 +383,12 @@ class _DevicesState extends State<_Devices> {
     }
     if (probing && info['Check']=='DesktopUnavailable') {
       pending = null;
-      warning = '私网已连接，但未收到电脑的桌面握手。请检查被控端是否启用接收、是否已从设备列表移除此设备，以及本机 21118 端口。';
+      warning = '私网已连接，但未收到电脑的桌面握手。请检查被控端是否启用接收、是否已从设备列表移除此设备，以及双方版本是否匹配。';
       return;
     }
     if (DateTime.now().isAfter(deadline!) || (probing && info['Check'] == 'Unavailable')) {
-      final backup = backupId;
-      pending = null;
-      if (backup != null) {
-        openDesktop(backup, relay: true);
-      } else {
-        warning = '未收到回应。请确认对方已登录同一账号并开启接收，或检查私网访问策略。';
-      }
+      pending=null;
+      warning='未收到回应，请确认对方已登录同一账号、设置密码并开启接收。';
       return;
     }
     if ((info['Local'] ?? '').isEmpty) return;
@@ -449,10 +419,6 @@ class _DevicesState extends State<_Devices> {
   void choose(String id) {
     resumePair = null;
     pending = null;
-    if (id != info['Selected']) {
-      fallbackPeer = null;
-      fallback.clear();
-    }
     warning = _bridge!.send(id) == 1 ? null : '设备列表已变化，请重新选择。';
     refresh();
   }
@@ -508,7 +474,7 @@ class _DevicesState extends State<_Devices> {
       } finally {malloc.free(cmd);}
       if (remove) {
         if (resumePair=='$owner:$id') resumePair=null;
-        if (fallbackPeer==id) { fallbackPeer=null;fallback.clear(); }
+
         try { await _credential('forget','$owner:$id'); }
         catch (_) {warning='设备已移除，但清除密码失败。请在退出登录时清除全部快捷密码。';}
       }
@@ -572,6 +538,12 @@ class _DevicesState extends State<_Devices> {
     final body=SingleChildScrollView(padding:inline?const EdgeInsets.symmetric(horizontal:12):EdgeInsets.zero,
       child:Column(mainAxisSize: MainAxisSize.min,crossAxisAlignment: CrossAxisAlignment.stretch,children:[
           if (inline) Text(widget.tab==2?'可访问的设备':'地址簿',style:Theme.of(context).textTheme.titleMedium),
+          if (info['Controlling']==true) Card(color:Colors.red.shade900,child:ListTile(
+            title:const Text('正在共享本机桌面',style:TextStyle(color:Colors.white)),
+            trailing:FilledButton(onPressed:()async{
+              _bridge?.mode(0);_receive=false;refresh();
+              await File('${(await _root()).path}/paused').writeAsString('1');
+            },child:const Text('立即停止')))),
           if (Platform.isWindows && (info['LastDesktop'] ?? '') != '')
             Text('最近接收记录 · ${info["LastDesktop"]}'),
           if (warning!=null) Text(warning!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
@@ -597,8 +569,11 @@ class _DevicesState extends State<_Devices> {
                 }
               }, child: const Text('在浏览器中登录 Tailscale')),
             if (!inline && running && Platform.isWindows) ...[
+              ListTile(contentPadding:EdgeInsets.zero,
+                title:Text(info['Protected']==true?'本机访问密码已设置':'请先设置本机访问密码'),
+                trailing:TextButton(onPressed:()=>_setPassword(context),child:const Text('设置密码'))),
               SwitchListTile(contentPadding: EdgeInsets.zero,title: const Text('接收同账号设备连接'),
-                subtitle: Text(!_receive ? '已暂停' : info['Inbound']=='ready' ? '私网已就绪 · 需启用本机 IP 访问 21118' : '正在准备接收连接'),
+                subtitle: Text(!_receive ? '已暂停' : info['Protected']!=true?'未设置密码，禁止接收':info['Inbound']=='ready' ? '仅通过 Tailscale 接收' : '正在准备接收连接'),
                 value: _receive, onChanged: (v) async {
                   _bridge!.mode(v ? 1 : 0);
                   setState(() => _receive=v);
@@ -631,13 +606,6 @@ class _DevicesState extends State<_Devices> {
             if (!inline && selected.isNotEmpty && !removed) ...[
               Text('路径 · $route'),
               if (info['Check']=='Ready') Text('桌面握手 ${info["Millis"]} ms'),
-              CheckboxListTile(contentPadding: EdgeInsets.zero,title: const Text('握手失败时改用 RustDesk 中继'),
-                subtitle: const Text('仅本次有效，不会传递保存的密码'),
-                value: fallbackPeer == selected, onChanged: busy ? null : (v) => setState(() {
-                  fallback.clear(); fallbackPeer = v == true ? selected : null;
-                })),
-              if (fallbackPeer == selected) TextField(controller:fallback,enabled:!busy,keyboardType:TextInputType.number,
-                decoration:const InputDecoration(labelText:'电脑的 RustDesk 数字 ID')),
               TextButton(onPressed: () => choose(''),child: const Text('断开当前连接')),
             ],
             if (!inline && (running || info['Signout']=='failed')) TextButton(onPressed: busy ? null : logout,child:const Text('退出登录并清除本机快捷密码')),
@@ -655,5 +623,35 @@ class _DevicesState extends State<_Devices> {
 
 
 const _releaseKey = 'pigdesk-release-v1';
-Future<String?> pigReleaseKey(String method, {String secret = ''}) =>
-    _credential(method, _releaseKey, secret: secret);
+void main(){
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(MaterialApp(debugShowCheckedModeBanner:false,title:'PigDesk',
+    theme:ThemeData(colorSchemeSeed:const Color(0xff1369cf),useMaterial3:true),
+    darkTheme:ThemeData(colorSchemeSeed:const Color(0xff479cff),brightness:Brightness.dark,useMaterial3:true),
+    home:const Home()));
+}
+class Home extends StatefulWidget{
+  const Home({super.key});
+  @override State<Home> createState()=>_HomeState();
+}
+class _HomeState extends State<Home>{
+  bool online=true;
+  @override void initState(){
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_)async{
+      await resumePigDesk(context);
+      if(mounted && ModalRoute.of(context)?.isCurrent==true)checkPigUpdate(context,silent:true);
+    });
+  }
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:const Text('PigDesk',style:TextStyle(fontWeight:FontWeight.w700)),
+      actions:[const PigDeskButton(),IconButton(tooltip:'检查更新 · $pigVersion',onPressed:()=>checkPigUpdate(context),icon:const Icon(Icons.system_update_alt)),const SizedBox(width:8)]),
+    body:SafeArea(child:Align(alignment:Alignment.topCenter,child:ConstrainedBox(
+      constraints:const BoxConstraints(maxWidth:960),child:Column(children:[
+        Padding(padding:const EdgeInsets.symmetric(vertical:12),child:SegmentedButton<bool>(
+          segments:const [ButtonSegment(value:true,label:Text('在线电脑'),icon:Icon(Icons.computer)),ButtonSegment(value:false,label:Text('地址簿'),icon:Icon(Icons.contacts_outlined))],
+          selected:{online},onSelectionChanged:(s)=>setState(()=>online=s.first))),
+        Expanded(child:PigDeskDirectory(key:ValueKey(online),onlineOnly:online)),
+        TextButton(onPressed:()=>checkPigUpdate(context),child:const Text('PigDesk $pigVersion  ·  检查更新')),
+      ])))));
+}

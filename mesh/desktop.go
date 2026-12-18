@@ -66,25 +66,3 @@ func (r *reservation) take() net.Conn {
  return c
 }
 
-// Retry only before forwarding anything, never replay a login or input.
-func localDesktop(ctx context.Context)(net.Conn,error){
- return dialGreeting(ctx,desktop)
-}
-func dialGreeting(ctx context.Context,addr string)(net.Conn,error){
- for attempt:=0;attempt<3;attempt++ {
-  if attempt>0 {
-   select{case <-ctx.Done():return nil,ctx.Err();case <-time.After(time.Duration(attempt)*250*time.Millisecond):}
-  }
-  c,err:=(&net.Dialer{Timeout:time.Second}).DialContext(ctx,"tcp4",addr)
-  if err!=nil{continue}
-  g:=&greeted{Conn:c,reader:bufio.NewReader(c)}
-  c.SetReadDeadline(time.Now().Add(1800*time.Millisecond))
-  _,err=g.reader.Peek(1)
-  if err==nil && ctx.Err()==nil {
-   c.SetReadDeadline(time.Time{})
-   return g,nil
-  }
-  c.Close()
- }
- return nil,errGreeting
-}

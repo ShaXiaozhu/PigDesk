@@ -12,8 +12,8 @@ import (
 func preface(c net.Conn, probe bool) error {
     c.SetDeadline(time.Now().Add(4*time.Second))
     defer c.SetDeadline(time.Time{})
-    op := "PD1D"
-    if probe { op = "PD1P" }
+    op := "PD2D"
+    if probe { op = "PD2P" }
     if _,err := io.WriteString(c,op); err != nil { return err }
     if !probe { return nil }
     var ack [2]byte
@@ -28,9 +28,9 @@ func readRequest(c net.Conn) bool {
     var msg [4]byte
     if _,err := io.ReadFull(c,msg[:]); err != nil {return false}
     switch string(msg[:]) {
-    case "PD1P":
+    case "PD2P":
         _,_ = io.WriteString(c,"OK")
-    case "PD1D":
+    case "PD2D":
         return true
     }
     return false

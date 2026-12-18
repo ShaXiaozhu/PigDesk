@@ -45,7 +45,7 @@ func extract(root, stage, file, version, encoded string) []string {
   _,err=io.Copy(out,r); closeErr:=out.Close();r.Close();must(err);must(closeErr)
   names=append(names,n)
  }
- for _,n:=range []string{"pigupdate.exe","rustdesk.exe","pigdesk.dll","librustdesk.dll","data/app.so"} {
+ for _,n:=range []string{"pigupdate.exe","pigdesk.exe","pigdesk.dll","data/app.so"} {
   info,e:=os.Stat(filepath.Join(stage,n));must(e);require(info.Size()>0)
  }
  key,err:=os.ReadFile(filepath.Join(stage,"pigdesk.pub"));must(err);require(bytes.Equal(key,pub))
@@ -53,7 +53,7 @@ func extract(root, stage, file, version, encoded string) []string {
 }
 
 func launch(root string) error {
- cmd:=exec.Command(filepath.Join(root,"rustdesk.exe"))
+ cmd:=exec.Command(filepath.Join(root,"pigdesk.exe"))
  cmd.Dir=root
  return cmd.Start()
 }

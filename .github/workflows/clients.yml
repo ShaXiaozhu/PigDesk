@@ -1,234 +1,141 @@
 name: PigDesk clients
 on:
   workflow_dispatch:
-    inputs:
-      target:
-        description: Client platform
-        type: choice
-        options: [both, windows, android]
-        default: both
-      upload:
-        description: Save test bundles to a private release draft
-        type: boolean
-        default: true
   push:
-    paths: ['.github/workflows/clients.yml', 'packaging/**']
+    branches: [main]
+    paths-ignore: ['**.md']
 permissions:
   contents: read
+concurrency:
+  group: pigdesk-production
+  cancel-in-progress: false
+env:
+  GOTOOLCHAIN: go1.25.5
+  GH_REPO: ShaXiaozhu/PigDesk
+defaults:
+  run:
+    shell: bash
 jobs:
   prepare:
-    if: github.repository == 'ShaXiaozhu/PigDesk' && github.event.repository.private && github.ref == 'refs/heads/main'
+    if: github.repository == 'ShaXiaozhu/PigDesk' && github.ref == 'refs/heads/main' && !github.event.repository.private
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
-      id: ${{ steps.draft.outputs.result }}
+      version: ${{ steps.draft.outputs.version }}
+      id: ${{ steps.draft.outputs.id }}
     steps:
       - id: draft
-        if: github.event_name == 'push' || inputs.upload
-        uses: actions/github-script@v8
-        with:
-          script: |
-            const version = '0.1.' + context.runNumber + '+' + process.env.GITHUB_RUN_ATTEMPT
-            const {data} = await github.rest.repos.createRelease({
-              ...context.repo, target_commitish: context.sha,
-              tag_name: 'pigdesk-v' + version,
-              name: 'PigDesk ' + version + ' · Android / Windows',
-              draft: true, prerelease: true,
-              body: '测试版，尚未完成跨网真机验证。Android 使用临时签名。Windows 请完整解压后在独立环境测试。源代码 ' + context.sha
-            })
-            core.info(data.html_url)
-            return data.id
-  clients:
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="0.1.$((100 + GITHUB_RUN_NUMBER))+1"
+          id=$(gh api "repos/$GH_REPO/releases" -f tag_name="pigdesk-v$v" -f target_commitish="$GITHUB_SHA" -f name="PigDesk $v" -F draft=true -F prerelease=true --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+  compile:
     needs: prepare
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((inputs.target == 'windows' || startsWith(github.event.head_commit.message, '[windows]')) && '["windows-2022"]' || (inputs.target == 'android' || startsWith(github.event.head_commit.message, '[android]')) && '["ubuntu-22.04"]' || '["ubuntu-22.04","windows-2022"]') }}
+        os: [windows-2022, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 100
+    timeout-minutes: 55
+    outputs:
+      apk: ${{ steps.stage.outputs.apk }}
+      zip: ${{ steps.stage.outputs.zip }}
     env:
-      CARGO_PROFILE_RELEASE_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_RELEASE_LTO: 'false'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      VCPKG_BINARY_SOURCES: clear
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - name: Reserve scratch space on the disposable Linux runner
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
         if: runner.os == 'Linux'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Flutter and Go
         run: |
-          set -euo pipefail
-          test "${{ runner.environment }}" = github-hosted
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift
-          docker image prune --all --force >/dev/null
-          df -h /
-      - uses: actions/checkout@v6
+          go version
+          git config --global core.longpaths true
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            git clone -q --depth 1 --branch 3.29.3 https://github.com/flutter/flutter.git C:/flutter-pd
+            echo 'C:\flutter-pd\bin' >> "$GITHUB_PATH"
+            where.exe gcc
+          else
+            git clone -q --depth 1 --branch 3.29.3 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+            echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+            echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - name: Test and build
+        id: build
+        run: |
+          flutter config --no-analytics
+          python -X utf8 tools/build.py
+      - name: Stage verified output in unpublished draft
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ needs.prepare.outputs.id }}
+          SHA: ${{ steps.build.outputs.digest }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then name=PigDesk-windows-x64.zip; else name=PigDesk-Directory.apk; fi
+          mv "bundle/$name" "bundle/$name.part"
+          gh release upload "pigdesk-v$VERSION" "bundle/$name.part" --clobber
+          echo "${name##*.}=$SHA" >> "$GITHUB_OUTPUT"
+  release:
+    needs: [prepare, compile]
+    if: github.repository == 'ShaXiaozhu/PigDesk' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      ID: ${{ needs.prepare.outputs.id }}
+      APK_SHA: ${{ needs.compile.outputs.apk }}
+      ZIP_SHA: ${{ needs.compile.outputs.zip }}
+    steps:
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          repository: rustdesk/rustdesk
-          ref: 7d06de00fb29fcc2cfc93a722a1fe506923b1f74
-          path: upstream
-          submodules: recursive
-          persist-credentials: false
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.25.x'
-          cache: false
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.24.5'
-          channel: stable
-      - name: Prepare integration and resolve Flutter dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          python overlay/apply.py upstream
-          cd upstream/flutter
-          git -C "$FLUTTER_ROOT" apply --ignore-space-change "$(pwd)/../.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
-          flutter pub get
-          dart analyze lib/pigdesk.dart
-          dart analyze lib/pig_update.dart
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Check pinned Rust dependencies
-        working-directory: upstream
-        run: cargo metadata --locked --format-version 1 > metadata.json
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-multilib g++-multilib libc6-dev clang llvm-dev libclang-dev nasm ninja-build libgtk-3-dev libasound2-dev libpulse-dev libxdo-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev
-      - name: Generate Flutter bindings
-        shell: bash
-        working-directory: upstream
-        run: |
-          set -euo pipefail
-          cargo install cargo-expand --version 1.0.95 --locked
-          cargo install flutter_rust_bridge_codegen --version 1.80.1 --features uuid --locked
-          flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
-      - uses: lukka/run-vcpkg@v11
-        with:
-          vcpkgDirectory: ${{ github.workspace }}/vcpkg
-          vcpkgGitCommitId: 120deac3062162151622ca4860575a33844ba10b
-          doNotCache: true
-      - if: runner.os == 'Linux'
-        uses: nttld/setup-ndk@v1
-        id: ndk
-        with:
-          ndk-version: r27c
-      - if: runner.os == 'Linux'
-        name: Assemble Android preview
+      - name: Fetch exact draft inputs
         env:
-          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          df -h /
-          bash build-native.sh android-arm64
-          go clean -cache -modcache
-          df -h /
-      - if: runner.os == 'Linux'
-        name: Build Android media dependencies
+          gh api "repos/$GH_REPO/releases/$ID" > draft.json
+          jq -e --arg sha "$GITHUB_SHA" --arg v "pigdesk-v$VERSION" '.draft and .target_commitish==$sha and .tag_name==$v' draft.json
+          for name in PigDesk-Directory.apk.part PigDesk-windows-x64.zip.part; do
+            asset=$(jq -er --arg n "$name" '.assets[]|select(.name==$n)|.id' draft.json)
+            gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > "$name"
+          done
+      - name: Prepare signing tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/sign"
+          "$RUNNER_TEMP/sign/bin/pip" install --only-binary=:all: cryptography==45.0.7
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0"
+      - name: Sign both packages
         env:
-          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
-        run: |
-          set -euo pipefail
-          cd upstream
-          rustup target add aarch64-linux-android
-          cargo install cargo-ndk --version 3.1.2 --locked
-          bash flutter/build_android_deps.sh arm64-v8a > "$RUNNER_TEMP/media.log" 2>&1 || { tail -80 "$RUNNER_TEMP/media.log"; exit 1; }
-          test "$(realpath "$VCPKG_ROOT")" = "$(realpath "$GITHUB_WORKSPACE/vcpkg")"
-          rm -rf "$VCPKG_ROOT/buildtrees" "$VCPKG_ROOT/packages" "$VCPKG_ROOT/downloads"
-          df -h /
-      - if: runner.os == 'Linux'
-        name: Compile Android desktop engine and assemble APK
+          PIGDESK_SIGNING_SEED: ${{ secrets.PIGDESK_SIGNING_SEED }}
+        run: '"$RUNNER_TEMP/sign/bin/python" -I tools/sign.py'
+      - name: Check both digests and publish
         env:
-          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          cd upstream
-          # Bindgen must use the same libc headers as the arm64 compiler.
-          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot --target=aarch64-linux-android21"
-          bash flutter/ndk_arm64.sh
-          libs=flutter/android/app/src/main/jniLibs/arm64-v8a
-          mkdir -p "$libs"
-          cp ../out/libpigdesk.so "$libs/"
-          cp target/aarch64-linux-android/release/liblibrustdesk.so "$libs/librustdesk.so"
-          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$libs/"
-          rm -rf target/aarch64-linux-android/release/deps target/release/build
-          df -h /
-          export JAVA_HOME="$JAVA_HOME_17_X64"
-          export PATH="$JAVA_HOME/bin:$PATH"
-          cd flutter
-          sed -i 's/signingConfigs.release/signingConfigs.debug/g' android/app/build.gradle
-          # Keep the separately signed network test alongside the original preview.
-          sed -i 's/applicationId "io.github.shaxiaozhu.pigdesk"/applicationId "io.github.shaxiaozhu.pigdesk.directory"/' android/app/build.gradle
-          sed -i 's/android:label="PigDesk"/android:label="PigDesk Directory"/' android/app/src/main/AndroidManifest.xml
-          grep -F 'applicationId "io.github.shaxiaozhu.pigdesk.directory"' android/app/build.gradle
-          flutter build apk --release --target-platform android-arm64 --split-per-abi
-          mkdir -p ../../bundle
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ../../bundle/PigDesk-Directory.apk
-          unzip -t ../../bundle/PigDesk-Directory.apk >/dev/null
-          unzip -Z1 ../../bundle/PigDesk-Directory.apk | grep 'lib/arm64-v8a/libpigdesk.so'
-      - if: runner.os == 'Windows'
-        name: Build Windows network DLL with MinGW
-        shell: pwsh
-        run: |
-          $env:CGO_ENABLED='1'
-          $env:CC='gcc'
-          go test -mod=mod ./native
-          if ($LASTEXITCODE) {exit 1}
-          go build -mod=mod -trimpath -buildmode=c-shared -o pigdesk.dll ./native
-          if ($LASTEXITCODE) {exit 1}
-          go clean -cache -modcache
-      - if: runner.os == 'Windows'
-        name: Build Windows media dependencies with MSVC
-        shell: pwsh
-        run: |
-          cd upstream
-          $env:VCPKG_DEFAULT_HOST_TRIPLET='x64-windows-static'
-          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static "--x-install-root=$env:VCPKG_ROOT/installed"
-          if ($LASTEXITCODE) {exit 1}
-          if ((Resolve-Path $env:VCPKG_ROOT).Path -eq (Resolve-Path ../vcpkg).Path) {
-            foreach ($folder in @("buildtrees","packages","downloads")) {
-              Remove-Item -LiteralPath (Join-Path $env:VCPKG_ROOT $folder) -Recurse -Force -ErrorAction SilentlyContinue
-            }
-          }
-          Get-PSDrive -PSProvider FileSystem
-      - if: runner.os == 'Windows'
-        name: Build desktop engine with Windows SDK and assemble portable bundle
-        shell: pwsh
-        run: |
-          cd upstream
-          if ($env:CC -eq 'gcc') {throw "Unexpected MinGW override in MSVC step"}
-          $env:LIBCLANG_PATH='C:\Program Files\LLVM\bin'
-          python -m unittest discover -s .. -p test_package_windows.py
-          if ($LASTEXITCODE) {exit 1}
-          python ../package_windows.py .
-          if ($LASTEXITCODE) {exit 1}
-      - name: Upload verified bundle to the private draft
-        if: needs.prepare.outputs.id != ''
-        uses: actions/github-script@v8
-        env:
-          DRAFT_ID: ${{ needs.prepare.outputs.id }}
-        with:
-          script: |
-            const fs = require('node:fs')
-            const crypto = require('node:crypto')
-            const release_id = Number(process.env.DRAFT_ID)
-            const opts = {...context.repo, release_id}
-            const {data: release} = await github.rest.repos.getRelease(opts)
-            if (!release.draft || release.target_commitish !== context.sha ||
-                !(await github.rest.repos.get(context.repo)).data.private) throw Error('Unexpected draft or visibility')
-            const name = process.platform === 'win32' ? 'PigDesk-windows-x64.zip' : 'PigDesk-Directory.apk'
-            const data = fs.readFileSync('bundle/' + name)
-            const hash = crypto.createHash('sha256').update(data).digest('hex')
-            const {data: asset} = await github.rest.repos.uploadReleaseAsset({...opts, name, data})
-            if (!data.length || asset.size !== data.length || asset.state !== 'uploaded' ||
-                (asset.digest && asset.digest !== 'sha256:' + hash)) throw Error('Asset verification failed')
-            core.info(JSON.stringify({name, size: asset.size, hash, url: release.html_url}))
+          tag="pigdesk-v$VERSION"
+          gh release upload "$tag" signed/* --clobber
+          gh api "repos/$GH_REPO/releases/$ID" > uploaded.json
+          jq -e '.draft and (.assets|length==4)' uploaded.json
+          for f in signed/*; do
+            sha=$(sha256sum "$f"|cut -d' ' -f1)
+            jq -e --arg n "$(basename "$f")" --arg d "sha256:$sha" '.assets[]|select(.name==$n)|(.digest==$d and .state=="uploaded")' uploaded.json
+          done
+          for a in $(jq -r '.assets[]|select(.name|endswith(".part"))|.id' uploaded.json); do
+            gh api -X DELETE "repos/$GH_REPO/releases/assets/$a"
+          done
+          gh api "repos/$GH_REPO/releases/$ID" --jq '.assets|length' | grep -x 2
+          gh release edit "$tag" --draft=false --prerelease --notes-file release.md
+

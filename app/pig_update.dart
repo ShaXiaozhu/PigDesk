@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'pigdesk.dart' show pigReleaseKey;
+
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -42,16 +42,15 @@ class _Result {
   _Result(this.message, [this.release]);
 }
 
-Future<_Result> _read(HttpClient client, String token) async {
+Future<_Result> _read(HttpClient client) async {
   final req = await client.getUrl(Uri.https('api.github.com', '/repos/$_repo/releases', {'per_page':'100'}));
   req.followRedirects = false;
   req.headers.set('Accept', 'application/vnd.github+json');
-  req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
   final response = await req.close();
   if (response.statusCode != 200) throw const HttpException('Access denied');
   final data = jsonDecode(await utf8.decoder.bind(response).join()) as List;
   final latest = pigLatest(data, _asset);
-  if (latest == null) return _Result('暂时没有适用的版本。');
+  if (latest == null || pigOrder(latest)! < 2001) return _Result('暂时没有适用的版本。');
   if (pigOrder(latest)! <= pigOrder(pigVersion)!) return _Result('当前已是最新版本。');
   final row = data.firstWhere((e) => e['tag_name'] == 'pigdesk-v$latest' && e['draft'] == false);
   final a = (row['assets'] as List).singleWhere((e) => e['name'] == _asset);
@@ -64,23 +63,15 @@ Future<_Result> _read(HttpClient client, String token) async {
       _Release(latest,digest.substring(7),sig,a['id'],a['size']));
 }
 
-Future<_Result> _query({String? save}) async {
+Future<_Result> _query() async {
   final client = HttpClient()..userAgent = 'PigDesk/$pigVersion';
   try {
-    if (save == '') {
-      await pigReleaseKey('forget');
-      return _Result('已移除更新令牌。');
-    }
-    final key = save ?? await pigReleaseKey('read');
-    if (key == null || key.isEmpty) return _Result('首次更新请在下方配置 PigDesk 仓库只读令牌。');
-    if (!RegExp(r'^github_pat_[A-Za-z0-9_]+$').hasMatch(key)) return _Result('请使用 GitHub 细粒度令牌。');
-    final result = await _read(client,key).timeout(const Duration(seconds:20));
-    if (save != null) await pigReleaseKey('save',secret:key);
+    final result = await _read(client).timeout(const Duration(seconds:20));
     return result;
   } on HttpException {
-    return _Result('请检查令牌有效期、仓库读取权限和访问频率。');
+    return _Result('请检查GitHub 网络连接和访问频率。');
   } catch (_) {
-    return _Result('检查失败，请检查网络和本机密钥库。');
+    return _Result('检查失败，请检查网络。');
   } finally { client.close(force:true); }
 }
 
@@ -92,7 +83,6 @@ Future<void> _download(HttpClient client, _Release v, File file, void Function(d
   final req = await client.getUrl(Uri.https('api.github.com','/repos/$_repo/releases/assets/${v.id}'));
   req.followRedirects = false;
   req.headers.set('Accept','application/octet-stream');
-  req.headers.set(HttpHeaders.authorizationHeader,'Bearer ${await pigReleaseKey("read")}');
   var response = await req.close();
   if (response.statusCode == 302) {
     final uri = Uri.parse(response.headers.value(HttpHeaders.locationHeader)!);
@@ -139,8 +129,8 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
       builder:(ctx,change) => FutureBuilder<_Result>(future:result, builder:(_,s) {
         final waiting = s.connectionState != ConnectionState.done;
         final v = waiting ? null : s.data?.release;
-        void refresh([String? key]) => change(() {
-          result = _query(save:key);
+        void refresh() => change(() {
+          result = _query();
           status = '';
           cached = null;
         });
@@ -174,7 +164,7 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
               exit(0);
             }
           } catch (_) {
-            status = cached == null ? '下载或校验失败，请检查网络和令牌后重试。' : '安装失败，请检查签名、磁盘空间和安装权限。';
+            status = cached == null ? '下载或校验失败，请检查网络后重试。' : '安装失败，请检查签名、磁盘空间和安装权限。';
             cached = null;
           } finally {
             client.close(force:true);
@@ -189,10 +179,6 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
             if (v!=null) Text(Platform.isWindows ? '请先结束远控会话。更新后将重启 PigDesk。' : '下载完成后需确认系统安装提示。'),
             if (status.isNotEmpty) Text(status),
             if (waiting || busy) LinearProgressIndicator(value:progress),
-            TextButton(onPressed:busy || waiting ? null : () async {
-              final key = await _askKey(ctx);
-              if (key != null && ctx.mounted) refresh(key);
-            },child:const Text('私有更新设置')),
           ]),
           actions:[
             TextButton(onPressed:busy ? null : () => Navigator.pop(ctx),child:const Text('关闭')),
@@ -204,23 +190,3 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
   } finally { _showing = false; }
 }
 
-Future<String?> _askKey(BuildContext context) async {
-  String value = '';
-  return showDialog<String>(context: context, builder: (c) => AlertDialog(
-    scrollable: true,
-    title: const Text('私有更新设置'),
-    content: Column(mainAxisSize: MainAxisSize.min, children: [
-      const Text('只使用限定到 ShaXiaozhu/PigDesk 的 GitHub 细粒度令牌，Contents 设为只读。仅发送给 api.github.com，验证后加密保存在本机。无需提供 Tailscale 或桌面密码。'),
-      TextField(obscureText: true, enableSuggestions: false, autocorrect: false,
-        onChanged: (v) => value = v.trim(),
-        decoration: const InputDecoration(labelText: '只读令牌')),
-    ]),
-    actions: [
-      TextButton(onPressed: () => Navigator.pop(c), child: const Text('取消')),
-      TextButton(onPressed: () => Navigator.pop(c, ''), child: const Text('清除本机令牌')),
-      TextButton(onPressed: () {
-        if (value.isNotEmpty) Navigator.pop(c, value);
-      }, child: const Text('验证并保存')),
-    ],
-  ));
-}
