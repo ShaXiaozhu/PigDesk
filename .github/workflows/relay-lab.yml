@@ -66,5 +66,20 @@ jobs:
           trap 'adb emu kill || true' EXIT
           timeout 180 adb wait-for-device || { tail -20 /tmp/emulog; exit 1; }
           for i in {1..90}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
-          adb push samples /data/local/tmp/pigdesk-relay-lab
+          adb shell mkdir /data/local/tmp/pigdesk-relay-lab
+          adb push samples/. /data/local/tmp/pigdesk-relay-lab/
           adb shell CLASSPATH=/data/local/tmp/pigdesk-relay-lab/lab.jar app_process /system/bin RelayDecode
+      - name: Package the tested samples for a USB phone
+        if: runner.os == 'Linux'
+        run: |
+          mkdir phone
+          cp -r samples tools/TestPhone.cmd phone/
+          echo "$GITHUB_SHA" > phone/source.txt
+          test "$(find phone/samples -type f | wc -l)" = 17
+          sed -i 's/$/\r/' phone/TestPhone.cmd
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: PigDesk-Android-USB-check
+          path: phone/
+          retention-days: 30
