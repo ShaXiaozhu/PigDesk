@@ -167,3 +167,33 @@ extern "C" __declspec(dllexport) int PigEncode(const B* src,int w,int h,int fps,
 extern "C" __declspec(dllexport) int PigDecode(const B* src,int size,int w,int h,B* out){
  return process(false,src,size,w,h,30,out,w*h*4);
 }
+
+#include <UIAutomation.h>
+// Never read the value or name of a control.
+extern "C" __declspec(dllexport) int PigTextFocus(){
+  GUITHREADINFO info={};
+  info.cbSize=sizeof(info);
+  if(GetGUIThreadInfo(0,&info) && info.hwndCaret && info.hwndCaret==info.hwndFocus &&
+     info.rcCaret.bottom>info.rcCaret.top && !(GetWindowLongPtrW(info.hwndCaret,GWL_STYLE)&ES_READONLY))return 1;
+  if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 0;
+  int result=0;
+  {
+    ComPtr<IUIAutomation> client;
+    ComPtr<IUIAutomationElement> focus;
+    CONTROLTYPEID type=0;
+    BOOL enabled=FALSE,active=FALSE;
+    if(SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(client.GetAddressOf()))) &&
+       SUCCEEDED(client->GetFocusedElement(&focus)) && focus &&
+       SUCCEEDED(focus->get_CurrentControlType(&type)) && type==UIA_EditControlTypeId &&
+       SUCCEEDED(focus->get_CurrentIsEnabled(&enabled)) && enabled &&
+       SUCCEEDED(focus->get_CurrentHasKeyboardFocus(&active)) && active){
+      ComPtr<IUIAutomationValuePattern> pattern;
+      BOOL locked=FALSE;
+      if(SUCCEEDED(focus->GetCurrentPatternAs(UIA_ValuePatternId,IID_PPV_ARGS(pattern.GetAddressOf()))) && pattern)
+        pattern->get_CurrentIsReadOnly(&locked);
+      result=locked?0:1;
+    }
+  }
+  CoUninitialize();
+  return result;
+}

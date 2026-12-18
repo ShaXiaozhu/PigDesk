@@ -10,6 +10,19 @@ import (
  "time"
 )
 
+// A stalled accessibility provider must never stall video or spawn unbounded workers.
+var focusSlot=make(chan struct{},1)
+
+func probeFocus(id uint16,done <-chan struct{},out chan<- [3]byte){
+ select{case focusSlot<-struct{}{}:default:return}
+ defer func(){<-focusSlot}()
+ select{case <-done:return;case <-time.After(125*time.Millisecond):}
+ var reply [3]byte
+ binary.BigEndian.PutUint16(reply[:2],id)
+ if textFocused(){reply[2]=1}
+ select{case out<-reply:case <-done:default:}
+}
+
 func(n *Node) Password(b []byte) bool {
  if len(b)!=48 && len(b)!=0{return false}
  n.mu.Lock();defer n.mu.Unlock()
@@ -62,6 +75,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  ack:=make(chan struct{},2)
  done:=make(chan struct{})
  defer close(done)
+ focusResults:=make(chan [3]byte,1)
+ var focusRequest uint16
  stopped:=make(chan struct{})
  go func(){
   defer c.Close()
@@ -100,6 +115,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     if b[4]==1{n.info.Channel=n.serial}
     requested.extended=true;requested.index=int(b[1]);requested.fps=int(b[2])
     requested.avc=b[3]&1!=0;requested.hide=b[3]&2!=0
+   }else if valid && b[0]==16{
+    focusRequest=binary.BigEndian.Uint16(b[1:])
    }else if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};x,y:=binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:])
     if b[0]>=1 && b[0]<=4{
      x=coord(x,current.x,current.w,bounds.x,bounds.w)
@@ -130,10 +147,18 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   channel:=n.info.Channel
   var post []byte
   if channel!=0&&len(n.outbox)>0{post=n.outbox[0];n.outbox=n.outbox[1:]}
+  token:=focusRequest
+  focusRequest=0
   opts:=requested
   idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
   n.mu.Unlock()
   if !valid{return}
+  select{
+  case result:=<-focusResults:
+   if packet(c,6,result[:])!=nil{return}
+  default:
+  }
+  if token!=0{go probeFocus(token,done,focusResults)}
   if time.Now().After(refresh){
    list,area=screens()
    refresh=time.Now().Add(time.Second)

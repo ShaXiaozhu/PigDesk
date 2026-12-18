@@ -10,7 +10,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show SystemChrome, SystemUiMode, Clipboard, ClipboardData, MethodChannel, KeyEvent, KeyUpEvent, LogicalKeyboardKey, HardwareKeyboard;
+import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome, SystemUiMode, Clipboard, ClipboardData, MethodChannel, KeyEvent, KeyUpEvent, LogicalKeyboardKey, HardwareKeyboard;
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -24,6 +24,7 @@ import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:crypto/crypto.dart';
 import 'pig_update.dart';
 part 'remote.dart';
+part 'preferences.dart';
 part 'session.dart';
 part 'video.dart';
 part 'exchange.dart';
@@ -679,6 +680,7 @@ const _releaseKey = 'pigdesk-release-v1';
 Future<void> main()async{
   WidgetsFlutterBinding.ensureInitialized();
   await loadLanguage();
+  await _loadPrefs();
   runApp(const PigApp());
 }
 class PigApp extends StatefulWidget{
@@ -721,7 +723,7 @@ class _HomeState extends State<Home>{
       Image.asset('branding/PigDesk.png',width:32,height:32,excludeFromSemantics:true),
       const SizedBox(width:8),
       const Flexible(child:FittedBox(fit:BoxFit.scaleDown,child:Text('PigDesk',style:TextStyle(fontWeight:FontWeight.w700))))]),
-      actions:[PigDeskButton(),LanguageMenu(),IconButton(tooltip:Msg.updates.fmt(pigVersion),onPressed:()=>checkPigUpdate(context),icon:const Icon(Icons.system_update_alt)),const SizedBox(width:8)]),
+      actions:[if(MediaQuery.sizeOf(context).width<470)IconButton(tooltip:Msg.devices.text,icon:const Icon(Icons.devices),onPressed:()=>showPigDesk(context))else PigDeskButton(),IconButton(tooltip:Msg.preferences.text,onPressed:()=>_settings(context),icon:const Icon(Icons.settings_outlined)),LanguageMenu(),IconButton(tooltip:Msg.updates.fmt(pigVersion),onPressed:()=>checkPigUpdate(context),icon:const Icon(Icons.system_update_alt)),const SizedBox(width:8)]),
     body:SafeArea(child:Align(alignment:Alignment.topCenter,child:ConstrainedBox(
       constraints:const BoxConstraints(maxWidth:960),child:Column(children:[
         Padding(padding:const EdgeInsets.symmetric(vertical:12),child:SegmentedButton<bool>(

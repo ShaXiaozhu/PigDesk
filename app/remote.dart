@@ -106,11 +106,14 @@ class _RemoteState extends State<_Remote>{
   bool channel=false;
   int unread=0;
   bool full=false,follow=true;
-  void fullscreen(bool next){
+  void fullscreen(bool next,{bool landscape=false}){
+    cancelGesture();
     full=next;
     if(Platform.isWindows){
       DynamicLibrary.executable().lookupFunction<Void Function(Int32),void Function(int)>('PigFullscreen')(next?1:0);
     }else if(Platform.isAndroid){
+      SystemChrome.setPreferredOrientations(next&&landscape?
+        [DeviceOrientation.landscapeLeft,DeviceOrientation.landscapeRight]:[]);
       SystemChrome.setEnabledSystemUIMode(next?SystemUiMode.immersiveSticky:SystemUiMode.edgeToEdge);
     }
   }
@@ -148,7 +151,62 @@ class _RemoteState extends State<_Remote>{
   final viewport=GlobalKey();
   final fingers=<int,Offset>{};
   double separation=0,startZoom=1;
-  bool pinch=false;
+  int intent=0,focusId=0;
+  bool pan=false,typing=false;
+  double remainder=0;
+  Offset startPoint=Offset.zero,lastCenter=Offset.zero,initialA=Offset.zero,initialB=Offset.zero;
+  int askedAt=-10000;
+  void invalidateFocus(){focusId=focusId%65535+1;askedAt=-10000;}
+  void place(double scale,Offset offset,Size size){
+    final box=viewport.currentContext?.findRenderObject() as RenderBox?;
+    if(box==null)return;
+    double bound(double delta,double screen,double image){
+      final margin=(screen-image)*scale/2;
+      if(image*scale<=screen)return screen*(1-scale)/2;
+      return delta.clamp(screen*(1-scale)+margin,-margin).toDouble();
+    }
+    transform.value=Matrix4.identity()..translate(bound(offset.dx,box.size.width,size.width),
+      bound(offset.dy,box.size.height,size.height))..scale(scale);
+  }
+  void shift(Offset delta,Size size){
+    final old=transform.value.getTranslation();
+    place(transform.value.getMaxScaleOnAxis(),Offset(old.x,old.y)+delta,size);
+  }
+  void twoMove(Size size){
+    if(fingers.length!=2||intent==3)return;
+    final a=fingers.values.first,b=fingers.values.last;
+    final center=(a+b)/2,gap=(a-b).distance;
+    final travel=center-pivot;
+    final spread=(gap-separation).abs();
+    final da=(a-initialA).distance,db=(b-initialB).distance;
+    if(max(da,db)>6)moved=true;
+    if(intent==0){
+      if(min(da,db)<2&&max(da,db)<32)return;
+      final parallel=(a.dy-initialA.dy)*(b.dy-initialB.dy)>0&&travel.dy.abs()>6;
+      if(_prefs['pinch']==1&&separation>10&&!parallel&&spread>max(11,separation*.04)&&spread>travel.distance*1.3){
+        intent=2;
+      }else if((_prefs['pairPan']==1?travel.distance:travel.dy.abs())>=8){
+        intent=1;
+      }else{return;}
+      moved=true;
+    }
+    if(intent==2){
+      final scale=(startZoom*gap/separation).clamp(1.0,5.0).toDouble();
+      final box=viewport.currentContext?.findRenderObject() as RenderBox?;
+      if(box!=null){
+        final anchor=transform.toScene(box.globalToLocal(lastCenter));
+        place(scale,box.globalToLocal(center)-anchor*scale,size);
+      }
+    }else if(_prefs['pairPan']==1){
+      shift(center-lastCenter,size);
+    }else{
+      remainder+=(center.dy-lastCenter.dy)*6*(_prefs['wheel']!/10)*(_prefs['reverse']==1?-1:1);
+      final amount=remainder.round();
+      remainder-=amount;
+      if(amount!=0)send(5,amount.clamp(-600,600).toInt());
+    }
+    lastCenter=center;
+  }
   Offset pivot=Offset.zero;
   DateTime? lastTap;
   Offset lastPos=Offset.zero;
@@ -167,7 +225,7 @@ class _RemoteState extends State<_Remote>{
   }
   void cancelGesture(){
     if(dragging)send(9);
-    dragging=false;pointer=null;multi=false;touches.clear();fingers.clear();pinch=false;rightNext=false;
+    dragging=false;pointer=null;multi=false;touches.clear();fingers.clear();intent=0;invalidateFocus();lastTap=null;rightNext=false;
   }
   void options()async{
     cancelGesture();
@@ -193,7 +251,15 @@ class _RemoteState extends State<_Remote>{
     }finally{descriptor.dispose();}
   }
   int? pointer;
-  @override void initState(){super.initState();run();}
+  @override void initState(){super.initState();run();
+    modeIndex=_prefs['mode']!;quality=_prefs['quality']!;
+    monitor=_prefs['monitor']==1;listen=_prefs['listen']==1;
+    software=_prefs['decode']==1;config.hardware=_prefs['decode']==2;
+    config.speed=_prefs['speed']!/10;
+    if(_prefs['fps']!=0){
+      config.custom=true;config.w=_prefs['width']!;config.h=_prefs['height']!;config.fps=_prefs['fps']!;
+    }
+  }
   @override void dispose(){if(full)fullscreen(false);hw.close();ping?.cancel();transform.dispose();_play(null);keys.dispose();socket?.destroy();picture?.dispose();super.dispose();}
   Future<void> run()async{
     try{
@@ -220,10 +286,18 @@ class _RemoteState extends State<_Remote>{
       while(mounted){
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         final kind=header>>24,length=header&0xffffff;
-        if(kind>5||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4)throw StateError('invalid packet');
+        if(kind>6||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4)throw StateError('invalid packet');
         final data=await reader.take(length);
         if(!mounted)return;
         meter.bytes+=length+4;
+        if(kind==6){
+          if(data[2]==1&&ByteData.sublistView(data).getUint16(0)==focusId&&clock.elapsedMilliseconds-askedAt<1800&&
+            !typing&&pointer==null&&!zoom&&modeIndex!=3&&ModalRoute.of(context)?.isCurrent==true&&
+            WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed){
+            invalidateFocus();unawaited(typeText());
+          }
+          continue;
+        }
         if(kind==5){
           if(!channel)throw FormatException('channel');
           final item=jsonDecode(utf8.decode(data)) as Map<String,dynamic>;
@@ -278,7 +352,7 @@ class _RemoteState extends State<_Remote>{
       }
     }catch(_){status=ready?Msg.disconnected.text:Msg.networkError.text;}
     finally{
-      if(mounted)saveClip();hw.close();ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;
+      if(mounted){saveClip();if(full)fullscreen(false);}hw.close();ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;
       if(mounted)setState((){picture?.dispose();picture=null;});
     }
   }
@@ -288,6 +362,9 @@ class _RemoteState extends State<_Remote>{
     socket?.add(b.buffer.asUint8List());
   }
   Future<void> typeText({bool paste=false})async{
+    if(typing)return;
+    invalidateFocus();typing=true;
+    try{
     String value='';
     if(paste){
       value=(await Clipboard.getData('text/plain'))?.text??'';
@@ -295,68 +372,75 @@ class _RemoteState extends State<_Remote>{
       if(value.length>1024)value=value.substring(0,1024);
     }
     final text=await showDialog<String>(context:context,builder:(c)=>AlertDialog(
-      title:Text(Msg.sendText.text),content:TextFormField(initialValue:value,autofocus:true,maxLength:1024,onChanged:(v)=>value=v),
+      scrollable:true,title:Text(Msg.sendText.text),content:TextFormField(initialValue:value,autofocus:true,maxLength:1024,
+        enableSuggestions:false,autocorrect:false,onFieldSubmitted:(s)=>Navigator.pop(c,s),onChanged:(v)=>value=v),
       actions:[TextButton(onPressed:()=>Navigator.pop(c),child:Text(Msg.cancel.text)),
         FilledButton(onPressed:()=>Navigator.pop(c,value),child:Text(Msg.send.text))]));
     if(!mounted||text==null)return;
     for(final unit in text.codeUnits){send(6,unit);}
+    }finally{typing=false;if(mounted)keys.requestFocus();}
   }
   Widget desktop(ui.Image? img)=>Center(child:AspectRatio(aspectRatio:hw.id!=null&&hw.visible?hw.width/hw.height:img!.width/img.height,
     child:LayoutBuilder(builder:(context,size){
       Offset norm(Offset p)=>Offset(p.dx/size.maxWidth,p.dy/size.maxHeight);
       void point(int op,Offset p)=>send(op,(p.dx*65535).clamp(0,65535).round(),(p.dy*65535).clamp(0,65535).round());
+      void act(int action,Offset pos,{bool ask=false}){
+        if(action==4)return;
+        if(action==3){typeText();return;}
+        if(action==1){point(4,pos);return;}
+        point(2,pos);point(3,pos);
+        if(action==2){point(2,pos);point(3,pos);}
+        if(ask&&Platform.isAndroid&&_prefs['ime']==1){
+          askedAt=clock.elapsedMilliseconds;send(16,focusId);
+        }
+      }
       return Listener(behavior:HitTestBehavior.opaque,
         onPointerSignal:(e){if(e is PointerScrollEvent)send(5,e.scrollDelta.dy>0?-120:120);},
         onPointerHover:(e){if(modeIndex==0){panEdge(e.position);point(1,norm(e.localPosition));}},
         onPointerDown:(e){
           if(modeIndex==3)return;
-          keys.requestFocus();
+          invalidateFocus();keys.requestFocus();
           touches.add(e.pointer);fingers[e.pointer]=e.position;
-          if(pointer!=null){
+          if(pointer!=null||multi){
             if(dragging){send(9);dragging=false;}
+            if(multi||fingers.length!=2){intent=3;moved=true;}
             multi=true;
-            if(fingers.length==2){
+            if(fingers.length==2&&intent!=3){
               separation=(fingers.values.first-fingers.values.last).distance;
               startZoom=transform.value.getMaxScaleOnAxis();
-              pivot=e.position;
+              initialA=fingers.values.first;initialB=fingers.values.last;
+              lastCenter=pivot=(initialA+initialB)/2;remainder=0;
             }
             return;
           }
-          moved=false;multi=false;pinch=false;
+          moved=false;multi=false;intent=0;startPoint=e.position;
+          pan=e.kind==ui.PointerDeviceKind.touch&&_prefs['pan']==1&&transform.value.getMaxScaleOnAxis()>1.001;
           pressed=DateTime.now();origin=e.localPosition;
           if(e.buttons==2||rightNext){
             point(4,modeIndex==1?cursor:norm(origin));
-            setState(()=>rightNext=false);return;
+            touches.remove(e.pointer);fingers.remove(e.pointer);setState(()=>rightNext=false);return;
           }
           pointer=e.pointer;
           if(modeIndex==0 && e.kind!=ui.PointerDeviceKind.touch){dragging=true;point(2,norm(origin));}
-          if(modeIndex==1&&lastTap!=null&&pressed.difference(lastTap!).inMilliseconds<320&&(origin-lastPos).distance<32){
+          if(!pan&&modeIndex==1&&lastTap!=null&&pressed.difference(lastTap!).inMilliseconds<320&&(origin-lastPos).distance<32){
             point(2,cursor);dragging=true;lastTap=null;
           }
         },
         onPointerMove:(e){
           if(!touches.contains(e.pointer))return;
           fingers[e.pointer]=e.position;
-          if(multi){
-            if(fingers.length!=2)return;
-            final gap=(fingers.values.first-fingers.values.last).distance;
-            if(separation>10 && (gap-separation).abs()>14)pinch=true;
-            if(pinch){
-              final scale=(startZoom*gap/separation).clamp(1.0,5.0).toDouble();
-              final box=viewport.currentContext?.findRenderObject() as RenderBox?;
-              if(box!=null){
-                final center=box.globalToLocal(pivot);
-                final r=scale/transform.value.getMaxScaleOnAxis();
-                final old=transform.value.getTranslation();
-                final dx=(center.dx+(old.x-center.dx)*r).clamp(box.size.width*(1-scale),0.0).toDouble();
-                final dy=(center.dy+(old.y-center.dy)*r).clamp(box.size.height*(1-scale),0.0).toDouble();
-                transform.value=Matrix4.identity()..translate(dx,dy)..scale(scale);
-              }
-            }else if(e.localDelta.dy.abs()>.4){moved=true;send(5,(-e.localDelta.dy*3).round().clamp(-480,480).toInt());}
-            return;
-          }
+          if(multi){twoMove(size.biggest);return;}
           if(e.pointer!=pointer)return;
-          if((e.localPosition-origin).distance>5)moved=true;
+          final travel=e.position-startPoint;
+          if(pan&&!dragging){
+            if(!moved&&travel.distance<=6)return;
+            if(!moved&&modeIndex==0&&DateTime.now().difference(pressed).inMilliseconds>500){
+              dragging=true;point(2,norm(origin));
+            }else{
+              shift(moved?e.delta:travel,size.biggest);moved=true;return;
+            }
+          }
+          if(travel.distance>5)moved=true;
           if(modeIndex==2){
             send(5,(e.localDelta.dy*6).round().clamp(-600,600).toInt());
           }else if(modeIndex==1){
@@ -374,7 +458,7 @@ class _RemoteState extends State<_Remote>{
           final pos=modeIndex==1?cursor:norm(e.localPosition);
           if(multi){
             if(touches.isEmpty){
-              if(!moved&&!pinch&&duration<360)point(4,modeIndex==1?cursor:norm(origin));
+              if(!moved&&intent==0&&duration<360)act(_prefs['pair']!,modeIndex==1?cursor:norm(origin));
               multi=false;pointer=null;lastTap=null;
             }
             return;
@@ -382,8 +466,9 @@ class _RemoteState extends State<_Remote>{
           if(e.pointer!=pointer)return;
           if(dragging){point(3,pos);dragging=false;}
           else if(modeIndex!=2&&!moved){
-            if(duration>500){point(4,pos);}
-            else{point(2,pos);point(3,pos);lastTap=DateTime.now();lastPos=origin;}
+            final action=_prefs[duration>500?'hold':'tap']!;
+            act(action,pos,ask:duration<=500);
+            if(action==0&&duration<=500){lastTap=DateTime.now();lastPos=origin;}
           }
           pointer=null;
         },
@@ -418,7 +503,10 @@ class _RemoteState extends State<_Remote>{
         if(clip!=null)Positioned(bottom:12,right:12,child:SafeArea(child:FilledButton.icon(
           style:FilledButton.styleFrom(backgroundColor:Colors.red.shade800),onPressed:saveClip,
           icon:const Icon(Icons.stop),label:Text('REC ${clip!.watch.elapsed.inSeconds}s')))),
-        if(full)Positioned(right:8,top:8,child:SafeArea(child:IconButton.filledTonal(onPressed:()=>setState(()=>fullscreen(false)),icon:const Icon(Icons.fullscreen_exit)))),
+        if(full)Positioned(right:8,top:8,child:SafeArea(child:Row(mainAxisSize:MainAxisSize.min,children:[
+          if(!locked&&Platform.isAndroid)IconButton.filledTonal(onPressed:typeText,icon:const Icon(Icons.keyboard)),
+          IconButton.filledTonal(onPressed:options,icon:const Icon(Icons.tune)),
+          IconButton.filledTonal(onPressed:()=>setState(()=>fullscreen(false)),icon:const Icon(Icons.fullscreen_exit))]))),
         if(monitor||locked||rightNext)Positioned(left:6,top:6,right:6,child:IgnorePointer(child:Align(alignment:Alignment.topLeft,
           child:Container(padding:const EdgeInsets.all(7),color:Colors.black87,
             child:Text([

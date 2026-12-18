@@ -3,6 +3,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ test('invalid and valid preferences',(){
+   final clean=checkPrefs({'mode':9,'tap':-1,'wheel':999,'pinch':false,'hold':3,'fps':120,'width':900,'height':600});
+   expect(clean['mode'],0);expect(clean['tap'],0);expect(clean['wheel'],10);expect(clean['hold'],3);
+   expect(clean['pinch'],1);expect(clean['fps'],0);
+   expect(checkPrefs({'width':1280,'height':720,'fps':45})['fps'],45);
+   expect(checkPrefs(clean),clean);
+ });
+ testWidgets('custom gestures fit a narrow display', (tester)async{
+   await tester.binding.setSurfaceSize(const Size(320,560));
+   addTearDown(()=>tester.binding.setSurfaceSize(null));
+   await tester.pumpWidget(MaterialApp(home:prefsFixture()));
+   expect(find.byType(SwitchListTile),findsWidgets);
+   expect(tester.takeException(),isNull);
+ });
  testWidgets('touch, right click, wheel, pinch and session menu', (tester)async{
    await tester.pumpWidget(MaterialApp(home:fixture()));
    const a=Offset(320,300),b=Offset(420,300);
@@ -17,7 +31,17 @@ void main(){
    final u=await tester.startGesture(a,pointer:13);
    final v=await tester.startGesture(b,pointer:14);
    await u.moveBy(const Offset(0,10));await v.moveBy(const Offset(0,10));
+   await u.moveBy(const Offset(-35,18));await v.moveBy(const Offset(28,19));
    await u.up();await v.up();
+   await tester.pump();
+   expect(wheelOps.first,greaterThan(0));
+   expect(tester.widget<InteractiveViewer>(find.byType(InteractiveViewer)).transformationController!.value.getMaxScaleOnAxis(),1);
+   wheelOps.clear();
+   final r=await tester.startGesture(a,pointer:21);
+   final s=await tester.startGesture(b,pointer:22);
+   await r.moveBy(const Offset(0,-15));await s.moveBy(const Offset(0,-15));
+   await s.up();await r.up();
+   expect(wheelOps.first,lessThan(0));
    expect(sentOps,contains(5));
    expect(sentOps, isNot(contains(2)));
    sentOps.clear();
@@ -27,6 +51,13 @@ void main(){
    await tester.pump();
    expect(sentOps,isEmpty);
    expect(tester.widget<InteractiveViewer>(find.byType(InteractiveViewer)).transformationController!.value.getMaxScaleOnAxis(),greaterThan(1));
+   final view=tester.widget<InteractiveViewer>(find.byType(InteractiveViewer)).transformationController!;
+   final before=view.value.getTranslation().x;
+   await tester.dragFrom(a,const Offset(80,0));await tester.pump();
+   expect(view.value.getTranslation().x,greaterThan(before));
+   expect(sentOps,isEmpty);
+   await tester.tapAt(a);
+   expect(sentOps,[2,3]);
    await tester.tap(find.byIcon(Icons.tune));await tester.pumpAndSettle();
    expect(find.text('切换显示器'),findsOneWidget);
    expect(find.text('硬件解码'),findsOneWidget);

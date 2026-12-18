@@ -64,7 +64,9 @@ original=(root/'lib/main.dart').read_text(encoding='utf8')
 remote=(root/'lib/remote.dart').read_text(encoding='utf8')
 try:
     save(root/'lib/main.dart',original+"""
-final sentOps=<int>[];
+final sentOps=<int>[],wheelOps=<int>[];
+Map<String,int> checkPrefs(dynamic prefs)=>_validatedPrefs(prefs);
+Widget prefsFixture()=>const _Preferences(true);
 Widget fixture()=>const _Remote('test','','PC','');
 """)
     save(root/'lib/remote.dart',remote.replace("super.initState();run();","""super.initState();
@@ -73,7 +75,7 @@ Widget fixture()=>const _Remote('test','','PC','');
       picture=rec.endRecording().toImageSync(640,360);
       ready=true; enhanced=true;
       config.displays=['1 · 640×360','2 · 1920×1080'];
-    """).replace("socket?.add(b.buffer.asUint8List());","sentOps.add(op);"))
+    """).replace("socket?.add(b.buffer.asUint8List());","sentOps.add(op);if(op==5)wheelOps.add(x);"))
     shutil.copy2('tools/gesture_test.dart',root/'test/gesture_test.dart')
     run('flutter','test','test/gesture_test.dart',cwd=root)
 finally:

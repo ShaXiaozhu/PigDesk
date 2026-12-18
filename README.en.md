@@ -31,7 +31,9 @@ Download from the [official releases](https://github.com/ShaXiaozhu/PigDesk/rele
 Select the sliders icon during a session. Update both ends for full functionality. Older hosts stream at a fixed quality.
 
 - **Displays and quality** — Choose a physical screen and set a stream size limit up to 3840 × 2160 and 1–60 FPS. Aspect ratio and Windows display settings are preserved. Actual FPS varies with hardware and network conditions.
-- **Gestures** — Tap with two fingers for right-click, scroll with two fingers or pinch to zoom. Double-tap and hold to drag in trackpad mode. Pointer speed and edge panning are adjustable.
+- **Settings** — Use the home gear to save quality, resolution limits, frame rate, decoding, playback, monitoring and input mode for new sessions. Android also supports custom taps, long presses, two-finger taps, scroll direction and speed.
+- **Touch** — Swipe down with two fingers to scroll up, or up to scroll down. Pinch to zoom and pan with one finger. In direct mode, hold for half a second before dragging an object. Select landscape fullscreen in session settings.
+- **Typing** — When an updated Windows host detects a text field, Android opens a composer. Confirm to send. Use the keyboard icon for custom fields that are not detected.
 - **Hardware decoding** — Requires H.264 encoding on the Windows host and compatible Windows D3D11 or Android 10+ hardware. The overlay shows the active path. JPEG is the fallback.
 - **Chat and files** — Send text and files up to 4 MB each. Recipients save manually. Some names receive a .bin suffix. Open only trusted files.
 - **Capture** — JPEG mode supports screenshots and silent AVI clips up to 2 minutes or 32 MB each. Stop and save before leaving.

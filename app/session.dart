@@ -88,7 +88,16 @@ class _SessionMenuState extends State<_SessionMenu>{
           IconButton(icon:const Icon(Icons.close),onPressed:()=>Navigator.pop(context))]),
         choices(Msg.operation,[Msg.directTouch.text,Msg.trackpad.text,Msg.scroll.text,Msg.watchOnly.text],h.modeIndex,(v)=>h.modeIndex=v),
         if(h.modeIndex==1)Text(Msg.trackHelp.text),
-        Text(Msg.gestureHint.text),
+        if(Platform.isAndroid)...[
+          OutlinedButton.icon(icon:const Icon(Icons.screen_rotation),label:Text(Msg.landscapeMode.text),onPressed:(){
+            Navigator.pop(context);change(()=>h.fullscreen(true,landscape:true));
+          }),
+          TextButton.icon(icon:const Icon(Icons.gesture),label:Text(Msg.gestureSettings.text),onPressed:()async{
+            await _settings(context,gestures:true);
+            if(mounted)change((){});
+          }),
+          if(_prefs['pan']==1&&h.modeIndex==0)Text(Msg.panHelp.text),
+        ]else Text(Msg.gestureHint.text),
         if(h.modeIndex==1)...[
           Text('${Msg.pointerSpeed.text} · ${h.config.speed.toStringAsFixed(1)}×'),
           Slider(min:.4,max:3,divisions:26,value:h.config.speed,onChanged:(v)=>change(()=>h.config.speed=v))],
