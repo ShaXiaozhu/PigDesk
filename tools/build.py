@@ -144,10 +144,12 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         video=PigVideo(flutterEngine)
         installPigVault(this, flutterEngine.dartExecutor.binaryMessenger)
+        installUpdateNet(flutterEngine.dartExecutor.binaryMessenger)
     }
 }
 ''')
     shutil.copy2('app/Video.kt',kt.with_name('Video.kt'))
+    shutil.copy2("app/UpdateNet.kt",kt.with_name("UpdateNet.kt"))
     shutil.copy2('app/vault.kt',kt.with_name('Vault.kt'))
     m=main/'AndroidManifest.xml'
     edit(m,'<application','''<uses-permission android:name="android.permission.INTERNET" />

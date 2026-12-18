@@ -66,6 +66,15 @@ String? committedEdit(TextEditingValue v){
   if(v.text==_emptyInput.text)return null;
   return v.text.startsWith(_emptyInput.text)?v.text.substring(1):v.text;
 }
+Future<ui.Image> composeRegion(ui.Image base,ui.Image tile,int x,int y)async{
+  final recorder=ui.PictureRecorder();
+  final canvas=ui.Canvas(recorder);
+  final paint=ui.Paint()..blendMode=ui.BlendMode.src..filterQuality=ui.FilterQuality.none;
+  canvas.drawImage(base,Offset.zero,paint);
+  canvas.drawImage(tile,Offset(x.toDouble(),y.toDouble()),paint);
+  final recorded=recorder.endRecording();
+  try{return await recorded.toImage(base.width,base.height);}finally{recorded.dispose();}
+}
 class _Remote extends StatefulWidget {
   final String local,password,name,ticket;
   const _Remote(this.local,this.password,this.name,this.ticket);
@@ -74,6 +83,14 @@ class _Remote extends StatefulWidget {
 class _RemoteState extends State<_Remote>{
   bool get mobileIme=>Platform.isAndroid;
   final keys=FocusNode();
+  final pointerPreview=ValueNotifier<Offset?>(null);
+  Timer? clearPreview;
+  void preview(Offset pos){
+    if(!mobileIme||modeIndex==3||zoom)return;
+    pointerPreview.value=pos;
+    clearPreview?.cancel();
+    clearPreview=Timer(const Duration(milliseconds:340),(){pointerPreview.value=null;});
+  }
   final imeFocus=FocusNode();
   final ime=TextEditingController.fromValue(_emptyInput);
   void commitInput(String text){
@@ -141,15 +158,39 @@ class _RemoteState extends State<_Remote>{
   final messages=<Map<String,dynamic>>[];
   _Clip? clip;
   Uint8List? lastJpeg;
+  Future<void> snapshot()async{
+    final current=picture;
+    if(current==null)return;
+    final jpg=lastJpeg;
+    final name='PigDesk-'+DateTime.now().millisecondsSinceEpoch.toString();
+    if(jpg!=null){_saveAs(context,name+'.jpg',jpg);return;}
+    final copy=current.clone();
+    try{
+      final bytes=await copy.toByteData(format:ui.ImageByteFormat.png);
+      if(mounted&&bytes!=null)_saveAs(context,name+'.png',Uint8List.sublistView(bytes));
+    }finally{copy.dispose();}
+  }
+  Future<ui.Image> mergePatch(Uint8List data)async{
+    final base=picture;
+    if(base==null||base.width!=config.width||base.height!=config.height)throw const FormatException('base');
+    final header=ByteData.sublistView(data);
+    final x=header.getUint16(0),y=header.getUint16(2);
+    final tile=await decodeFrame(Uint8List.sublistView(data,4));
+    try{
+      if(!mounted||base!=picture||x+tile.width>base.width||y+tile.height>base.height)throw const FormatException('tile');
+      return composeRegion(base,tile,x,y);
+    }finally{tile.dispose();}
+  }
   void saveClip(){
     final c=clip;
     if(c==null)return;
-    setState(()=>clip=null);
+    setState(()=>clip=null);if(ready)syncOptions();
     if(c.frames.isNotEmpty){
       final data=makeClip(c.frames,c.w,c.h,c.watch.elapsedMilliseconds);
       _saveAs(context,'PigDesk-${DateTime.now().millisecondsSinceEpoch}.avi',data);
     }
   }
+  bool adaptive=_prefs['adaptive']==1;
   bool textureShown=false;
   int shownUnread=0;
   bool channel=false;
@@ -265,7 +306,7 @@ class _RemoteState extends State<_Remote>{
     lastPing=clock.elapsedMilliseconds;
     stamp=stamp%65535+1;
     send(11,config.w,config.h);
-    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|1);
+    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|(clip==null&&!config.hardware?2048:0)|(adaptive?4096:0)|1);
     send(10,(quality<<8)|(listen?1:0),stamp);
   }
   void updateOptions(VoidCallback fn){
@@ -273,6 +314,7 @@ class _RemoteState extends State<_Remote>{
     setState(fn);
   }
   void cancelGesture(){
+    clearPreview?.cancel();pointerPreview.value=null;
     if(imeFocus.hasFocus)imeFocus.unfocus();
     if(dragging)send(9);
     dragging=false;pointer=null;multi=false;touches.clear();fingers.clear();intent=0;invalidateFocus();lastTap=null;rightNext=false;
@@ -311,7 +353,7 @@ class _RemoteState extends State<_Remote>{
       config.custom=true;config.w=_prefs['width']!;config.h=_prefs['height']!;config.fps=_prefs['fps']!;
     }
   }
-  @override void dispose(){if(full)fullscreen(false);hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();picture?.dispose();super.dispose();}
+  @override void dispose(){if(full)fullscreen(false);clearPreview?.cancel();pointerPreview.dispose();hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();picture?.dispose();super.dispose();}
   Future<void> run()async{
     try{
       final port=int.parse(widget.local.split(':').last);
@@ -337,13 +379,13 @@ class _RemoteState extends State<_Remote>{
       while(mounted){
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         final kind=header>>24,length=header&0xffffff;
-        if(kind>7||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4)throw StateError('invalid packet');
+        if(kind>8||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4)throw StateError('invalid packet');
         final data=await reader.take(length);
         if(!mounted)return;
         meter.bytes+=length+4;
         if(kind==7){
-          if(lastJpeg==null||data[0]!=0)throw FormatException('repeat');
-          if(clip!=null&&picture!=null&&!clip!.add(lastJpeg!,picture!.width,picture!.height))saveClip();
+          if(picture==null||data[0]!=0)throw FormatException('repeat');
+          if(clip!=null&&lastJpeg!=null&&picture!=null&&!clip!.add(lastJpeg!,picture!.width,picture!.height))saveClip();
           if(meter.elapsed.elapsedMilliseconds>=1000){
             meter.sample();if(monitor)setState((){});
           }
@@ -386,7 +428,10 @@ class _RemoteState extends State<_Remote>{
         }
         final watch=Stopwatch()..start();
         ui.Image? image;
-        if(kind==4){
+        if(kind==8){
+          image=await mergePatch(data);
+          lastJpeg=null;
+        }else if(kind==4){
           jpegWait=0;
           if(config.hardware){
             try{image=await hw.decode(data,config.width,config.height);}
@@ -468,6 +513,7 @@ class _RemoteState extends State<_Remote>{
       void act(int action,Offset pos,{bool ask=false}){
         if(action==4)return;
         if(action==3){typeText();return;}
+        preview(pos);
         if(action==1){point(4,pos);return;}
         point(2,pos);point(3,pos);
         if(action==2){point(2,pos);point(3,pos);}
@@ -527,7 +573,7 @@ class _RemoteState extends State<_Remote>{
           }else if(modeIndex==1){
             final p=cursor+norm(e.localDelta)*config.speed;
             cursor=Offset(p.dx.clamp(0.0,1.0).toDouble(),p.dy.clamp(0.0,1.0).toDouble());
-            point(1,cursor);
+            preview(cursor);point(1,cursor);
           }else{
             if(!dragging&&moved){dragging=true;point(2,norm(origin));}
             if(dragging)point(1,norm(e.localPosition));
@@ -554,13 +600,23 @@ class _RemoteState extends State<_Remote>{
           pointer=null;
         },
         onPointerCancel:(_)=>cancelGesture(),
-        child:hw.id!=null&&hw.visible?Texture(textureId:hw.id!):RawImage(image:img,fit:BoxFit.fill));
+        child:Stack(fit:StackFit.expand,children:[
+          hw.id!=null&&hw.visible?Texture(textureId:hw.id!):RawImage(image:img,fit:BoxFit.fill),
+          if(mobileIme)IgnorePointer(child:ValueListenableBuilder<Offset?>(valueListenable:pointerPreview,
+            builder:(_,pos,child)=>pos==null?const SizedBox.shrink():Stack(children:[
+              Positioned(left:pos.dx*size.maxWidth-8,top:pos.dy*size.maxHeight-8,
+                child:Container(width:16,height:16,decoration:BoxDecoration(shape:BoxShape.circle,
+                  border:Border.all(color:Colors.cyanAccent,width:2),boxShadow:const [BoxShadow(color:Colors.black38,blurRadius:2)])))
+            ])))
+        ]));
     })));
   @override Widget build(BuildContext context){
     final img=picture;
     final locked=modeIndex==3||zoom;
     return Scaffold(backgroundColor:Colors.black,appBar:full?null:AppBar(title:Text(widget.name,overflow:TextOverflow.ellipsis),actions:[
       IconButton(tooltip:Msg.sessionSettings.text,onPressed:options,icon:const Icon(Icons.tune)),
+      if(mobileIme)IconButton(tooltip:Msg.landscapeMode.text,icon:const Icon(Icons.screen_rotation),
+        onPressed:!ready?null:()=>setState(()=>fullscreen(true,landscape:true))),
       if(channel&&modeIndex!=3)IconButton(tooltip:Msg.chatFiles.text,icon:Badge(isLabelVisible:unread>0,child:const Icon(Icons.forum_outlined)),onPressed:(){
         cancelGesture();Navigator.push(context,MaterialPageRoute<void>(builder:(_)=>_Chat(remote:this)));
       }),

@@ -36,6 +36,9 @@ Select the sliders icon during a session. Update both ends for full functionalit
 - **Typing** — Android sends committed keyboard input directly to the remote field. Use the keyboard icon if field detection misses a control.
 - **Desktop fullscreen** — The top-center bar opens settings, toggles fullscreen or disconnects. Ctrl + F11 toggles fullscreen and Esc exits it.
 - **Streaming** — With both devices updated, Balanced and High quality target up to 30 FPS and Smooth up to 60 FPS. Unchanged JPEG frames reuse the previous image.
+- **Landscape** — Tap the rotation icon next to session settings on Android for landscape fullscreen.
+- **Adaptive low latency** — Updated JPEG sessions send small changed regions and adjust compression during sustained congestion. Disable adaptation in settings. The touch ring indicates local input only.
+- **Update checks** — Android tries the system network first. If that fails, the optional encrypted DNS retry asks Cloudflare to resolve GitHub hosts only for this update. System DNS stays unchanged.
 - **Hardware decoding** — Requires H.264 encoding on the Windows host and compatible Windows D3D11 or Android 10+ hardware. The overlay shows the active path. JPEG is the fallback.
 - **Chat and files** — Send text and files up to 4 MB each. Recipients save manually. Some names receive a .bin suffix. Open only trusted files.
 - **Capture** — JPEG mode supports screenshots and silent AVI clips up to 2 minutes or 32 MB each. Stop and save before leaving.

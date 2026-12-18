@@ -116,6 +116,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     if b[4]==1{n.info.Channel=n.serial}
     requested.extended=true;requested.index=int(b[1]);requested.fps=int(b[2])
     requested.avc=b[3]&1!=0;requested.hide=b[3]&2!=0;requested.fast=b[3]&4!=0
+    requested.patch=requested.fast&&b[3]&8!=0
+    requested.adaptive=requested.fast&&b[3]&16!=0
    }else if valid && b[0]==16{
     focusRequest=binary.BigEndian.Uint16(b[1:])
    }else if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};x,y:=binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:])
@@ -138,10 +140,16 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var area display
  var prev string
  var encoding bool
+ var feedback pressure
+ var period time.Duration
+ var heavy [2]bool
  for frame:=0;;frame++{
   if frame>=2{
+   begin:=time.Now()
    select{case <-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
+   if heavy[frame%2]{feedback.observe(time.Since(begin),period)}
   }
+  heavy[frame%2]=false
   if wait:=time.Until(next);wait>0{select{case <-time.After(wait):case <-stopped:return}}
   n.mu.Lock()
   valid:=n.sessions[peer]==id && n.allowed(id)
@@ -166,7 +174,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   if len(list)==0{area=display{0,0,1920,1080};list=[]display{area}}
   p,layout:=opts.resolve(list,profiles[idx])
-  next=time.Now().Add(time.Second/time.Duration(p.fps))
+  period=time.Second/time.Duration(p.fps)
+  next=time.Now().Add(period)
+  if p.adaptive&&!p.avc{p.quality=feedback.quality(p.quality)}else{feedback=pressure{}}
   state:=byte(0)
   if !audio||!allowed{
    if stop!=nil{stop();stop=nil}
@@ -206,6 +216,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if p.avc && len(img)>4 && img[0]==0 && img[1]==0{
    kind=4;layout[7]=1
   }
+  if p.patch&&!p.avc&&len(img)>6&&img[0]=='P'&&img[1]=='D'{
+   kind=8;img=img[2:]
+  }
+  heavy[frame%2]=p.adaptive&&!p.avc&&len(img)>12000
   if channel!=0{layout[7]|=2}
   if opts.extended && string(layout)!=prev{
    if packet(c,3,layout)!=nil{return}

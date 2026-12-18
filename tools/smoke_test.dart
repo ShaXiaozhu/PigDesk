@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'dart:typed_data';
 import 'package:pigdesk/language.dart';
 import 'package:flutter/material.dart';
@@ -5,6 +6,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk/main.dart';
 import 'package:pigdesk/pig_update.dart';
 void main(){
+ test('encrypted lookup accepts only public update addresses',(){
+   expect(updateHostAllowed('api.github.com'),isTrue);
+   expect(updateHostAllowed('github.com.bad.example'),isFalse);
+   final result=updateAddresses({'Status':0,'Answer':[for(final ip in ['10.2.3.4','100.70.5.2','127.0.0.1','169.254.5.6','192.168.2.5','140.82.113.3']){'type':1,'data':ip}]});
+   expect(result.map((i)=>i.address),['140.82.113.3']);
+   expect(updateAddresses({'Status':3}),isEmpty);
+ });
+ test('partial frame preserves untouched pixels',()async{
+   ui.Image solid(int n,int color){
+     final r=ui.PictureRecorder();
+     ui.Canvas(r).drawColor(ui.Color(color),ui.BlendMode.src);
+     final pic=r.endRecording();
+     final img=pic.toImageSync(n,n);pic.dispose();return img;
+   }
+   final base=solid(8,0xff0000ff),tile=solid(2,0xffff0000);
+   final image=await composeRegion(base,tile,6,6);
+   final raw=(await image.toByteData())!;
+   expect(raw.getUint8(2),255);
+   expect(raw.getUint8((7*8+7)*4),255);
+   image.dispose();base.dispose();tile.dispose();
+ });
+
  test('GitHub release page backup metadata is versioned and platform specific',(){
    final hash=List.filled(64,'a').join();
    final page='<code>PigDesk-Asset-v1 0.1.128 PigDesk.apk 1234 $hash -</code>';

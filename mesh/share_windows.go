@@ -105,6 +105,7 @@ func endEncode(){C.encode(nil,0,0,0,nil,0)}
 // Buffers belong to one verified session. The writer finishes before the next capture.
 type captureState struct{
  current,previous,encoded []byte
+ patches int
  last video
  jpeg bytes.Buffer
 }
@@ -119,8 +120,16 @@ func(f *captureState)capture(p video)[]byte{
  var hide C.int
  if p.hide{hide=1}
  if C.screen((*C.uchar)(&raw[0]),C.int(p.x),C.int(p.y),C.int(p.w),C.int(p.h),C.int(p.width),C.int(p.height),hide)==0{return nil}
+ full:=image.Rect(0,0,p.width,p.height)
+ rect:=full
  if p.fast&&!p.avc{
-  if p==f.last&&bytes.Equal(raw,f.previous){return []byte{}}
+  if p==f.last{
+   if p.patch{
+    region:=damage(raw,f.previous,p.width,p.height)
+    if region.Empty(){return []byte{}}
+    if f.patches<120&&region.Dx()*region.Dy()*5<p.width*p.height*3{rect=region}
+   }else if bytes.Equal(raw,f.previous){return []byte{}}
+  }
   f.previous,f.current=raw,f.previous
   f.last=p
  }else{f.last=video{}}
@@ -132,6 +141,11 @@ func(f *captureState)capture(p video)[]byte{
  }
  img:=&image.RGBA{Pix:raw,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
  f.jpeg.Reset()
+ if rect!=full{
+  f.patches++
+  f.jpeg.Write([]byte{'P','D',byte(rect.Min.X>>8),byte(rect.Min.X),byte(rect.Min.Y>>8),byte(rect.Min.Y)})
+  img=img.SubImage(rect).(*image.RGBA)
+ }else{f.patches=0}
  if jpeg.Encode(&f.jpeg,img,&jpeg.Options{Quality:p.quality})!=nil{return nil}
  return f.jpeg.Bytes()
 }

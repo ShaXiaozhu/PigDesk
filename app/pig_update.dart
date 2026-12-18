@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:async';
 import 'language.dart';
 import 'dart:convert';
@@ -41,7 +42,8 @@ class _Release {
 class _Result {
   final String message;
   final _Release? release;
-  _Result(this.message, [this.release]);
+  final bool failed;
+  _Result(this.message, [this.release,this.failed=false]);
 }
 
 List<Map<String,dynamic>> pigFeed(String page,String asset){
@@ -74,6 +76,9 @@ Future<_Result> _read(HttpClient client,bool web) async {
     if(length>4194304)throw const FormatException('size');
     return chunk;
   })).join();
+  return _parseFeed(raw,web);
+}
+_Result _parseFeed(String raw,bool web){
   final data=web?pigFeed(raw,_asset):jsonDecode(raw);
   if(data is! List||web&&data.isEmpty)throw const FormatException('feed');
   final latest = pigLatest(data, _asset);
@@ -90,26 +95,101 @@ Future<_Result> _read(HttpClient client,bool web) async {
       _Release(latest,digest.substring(7),sig,a['id'],a['size']));
 }
 
-Future<_Result> _query() async {
-  String? reason;
-  for(final web in [false,true]){
-    final client=HttpClient()..userAgent='PigDesk/$pigVersion'..connectionTimeout=const Duration(seconds:6);
-    try{
-      return await _read(client,web).timeout(Duration(seconds:web?12:8));
-    }on _QueryError catch(e){reason??=e.message;}
-    on TimeoutException{reason??=Msg.updateTimeout.text;}
-    on HandshakeException{reason??=Msg.updateTls.text;}
-    on SocketException catch(e){reason??=Msg.updateHost.fmt(web?'github.com':'api.github.com')+' ('+(e.osError?.errorCode.toString()??'DNS')+')';}
-    on HttpException{reason??=Msg.updateTransport.text;}
-    catch(_){reason??=Msg.updateData.text;}
-    finally{client.close(force:true);}
-  }
-  return _Result(reason??Msg.checkError.text);
-}
-
 bool pigAssetHost(Uri uri) => uri.scheme == 'https' && uri.port == 443 &&
     uri.userInfo.isEmpty && const {'release-assets.githubusercontent.com',
     'objects.githubusercontent.com','github-releases.githubusercontent.com'}.contains(uri.host);
+
+
+// Optional encrypted DNS is restricted to public update hosts. TLS still verifies the original name.
+bool updateHostAllowed(String h)=>const {'github.com','api.github.com','release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com'}.contains(h);
+List<InternetAddress> updateAddresses(dynamic raw){
+  if(raw is! Map||raw['Status']!=0||raw['Answer'] is! List)return [];
+  final addresses=<InternetAddress>[];
+  for(final a in raw['Answer']){
+    if(a is! Map||a['type']!=1||a['data'] is! String)continue;
+    final ip=InternetAddress.tryParse(a['data']);
+    if(ip==null||ip.type!=InternetAddressType.IPv4)continue;
+    final b=ip.rawAddress,x=b[0],y=b[1];
+    if(x==0||x==10||x==127||x>=224||x==169&&y==254||x==192&&y==168||
+       x==172&&y>=16&&y<=31||x==100&&y>=64&&y<=127||x==198&&(y==18||y==19))continue;
+    addresses.add(ip);
+  }
+  return addresses;
+}
+Future<InternetAddress> _lookupUpdate(String host)async{
+  if(!updateHostAllowed(host))throw StateError('host');
+  final dns=HttpClient()..connectionTimeout=const Duration(seconds:4);
+  try{
+    dns.connectionFactory=(uri,proxy,port)=>Socket.startConnect(proxy??InternetAddress('1.1.1.1'),port??443);
+    final request=await dns.getUrl(Uri.https('cloudflare-dns.com','/dns-query',{'name':host,'type':'A'}));
+    request.followRedirects=false;
+    request.headers.set('Accept','application/dns-json');
+    final res=await request.close();
+    if(res.statusCode!=200)throw const HttpException('resolver');
+    int size=0;
+    final data=await utf8.decoder.bind(res.map((b){
+      size+=b.length;if(size>65536)throw const FormatException();return b;
+    })).join();
+    final candidates=updateAddresses(jsonDecode(data));
+    if(candidates.isEmpty)throw const SocketException('DNS');
+    return candidates.first;
+  }finally{dns.close(force:true);}
+}
+Future<HttpClient> _client(bool encrypted)async{
+  final client=HttpClient()..userAgent='PigDesk/$pigVersion'..connectionTimeout=const Duration(seconds:7);
+  if(Platform.isAndroid){
+    try{
+      final proxy=await const MethodChannel('pigdesk/update').invokeMethod<String>('proxy').timeout(const Duration(seconds:2));
+      if(proxy!=null&&proxy.startsWith('PROXY '))client.findProxy=(_)=>proxy;
+    }catch(_){}
+  }
+  if(encrypted){
+    client.connectionFactory=(uri,proxy,port)async{
+      if(proxy!=null)return Socket.startConnect(proxy,port!);
+      if(uri.scheme!='https'||uri.port!=443||!updateHostAllowed(uri.host))throw StateError('update host');
+      final ip=await _lookupUpdate(uri.host).timeout(const Duration(seconds:6));
+      return Socket.startConnect(ip,443);
+    };
+  }
+  return client;
+}
+
+String _failure(Object e){
+  if(e is _QueryError)return e.message;
+  if(e is PlatformException){
+    if(e.code=='HTTP')return 'HTTP '+(e.message??'?');
+    if(e.code=='UnknownHostException')return 'DNS';
+    if(e.code=='SocketTimeoutException')return Msg.updateTimeout.text;
+    if(e.code.startsWith('SSL'))return Msg.updateTls.text;
+    return e.code;
+  }
+  if(e is TimeoutException)return Msg.updateTimeout.text;
+  if(e is HandshakeException)return Msg.updateTls.text;
+  if(e is SocketException){
+    if(e.message.contains('host lookup')||e.message=='DNS')return 'DNS';
+    return 'TCP '+(e.osError?.errorCode.toString()??Msg.updateTransport.text);
+  }
+  if(e is HttpException)return Msg.updateTransport.text;
+  return Msg.updateData.text;
+}
+Future<_Result> _query({bool encrypted=false})async{
+  final reasons=<String>[];
+  for(final web in [false,true]){
+    final host=web?'github.com':'api.github.com';
+    if(Platform.isAndroid&&!encrypted){
+      try{
+        final bytes=await const MethodChannel('pigdesk/update').invokeMethod<Uint8List>('releases',web).timeout(const Duration(seconds:8));
+        if(bytes!=null)return _parseFeed(utf8.decode(bytes),web);
+      }catch(e){reasons.add('$host · Android · '+_failure(e));}
+    }
+    final client=await _client(encrypted);
+    try{
+      return await _read(client,web).timeout(Duration(seconds:encrypted?14:8));
+    }catch(e){reasons.add('$host · '+_failure(e));}
+    finally{client.close(force:true);}
+  }
+  return _Result(reasons.join('\n'),null,true);
+}
 
 Future<void> _download(HttpClient client, _Release v, File file, void Function(double) progress) async {
   Future<HttpClientResponse> open(bool direct)async{
@@ -160,6 +240,7 @@ bool _checked = false, _showing = false;
 Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
   if (_showing || (silent && _checked)) return;
   _checked = true;
+  bool encrypted=false;
   var result = _query();
   if (silent && (await result).release == null) return;
   if (!context.mounted || _showing) return;
@@ -174,13 +255,13 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
         final waiting = s.connectionState != ConnectionState.done;
         final v = waiting ? null : s.data?.release;
         void refresh() => change(() {
-          result = _query();
+          result = _query(encrypted:encrypted);
           status = '';
           cached = null;
         });
         Future<void> install(_Release release) async {
           change(() { busy = true; status = Msg.preparing.text; });
-          final client = HttpClient()..userAgent = 'PigDesk/$pigVersion'..connectionTimeout = const Duration(seconds:20);
+          final client = await _client(encrypted);
           try {
             final dir = Directory('${(await getTemporaryDirectory()).path}/pig-updates');
             await dir.create(recursive:true);
@@ -220,13 +301,17 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
           content: Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Text(Msg.current.fmt(pigVersion)), const SizedBox(height:12),
             if (!waiting) Text(s.data?.message ?? Msg.checkFailed.text),
+            if(!waiting&&s.data?.failed==true&&!encrypted)...[
+              Text(Msg.dnsHelp.text),
+              TextButton(onPressed:(){encrypted=true;refresh();},child:Text(Msg.altDns.text)),
+            ],
             if (v!=null) Text(Platform.isWindows ? Msg.restartHint.text : Msg.installHint.text),
             const Divider(),
             Text(Msg.licenseSummary.text),
             Wrap(children:[
               TextButton(onPressed:busy?null:()async{
                 change((){busy=true;validation=Msg.validating.text;progress=null;});
-                final value=await _verifyLocal().timeout(const Duration(seconds:60),onTimeout:()=>Msg.verifyOffline.text);
+                final value=await _verifyLocal(encrypted).timeout(const Duration(seconds:60),onTimeout:()=>Msg.verifyOffline.text);
                 if(ctx.mounted)change((){busy=false;validation=value;});
               },child:Text(Msg.verifyLocal.text)),
               TextButton(onPressed:busy?null:()async{
@@ -252,8 +337,8 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
 
 // Compare the current installation with the matching official release, not
 // with a digest supplied by the installed app itself. Never upload local data.
-Future<String> _verifyLocal()async{
-  final c=HttpClient()..connectionTimeout=const Duration(seconds:12);
+Future<String> _verifyLocal(bool encrypted)async{
+  final c=await _client(encrypted);
   try{
     final tag='pigdesk-v$pigVersion';
     final req=await c.getUrl(Uri.https('api.github.com','/repos/$_repo/releases/tags/$tag'));

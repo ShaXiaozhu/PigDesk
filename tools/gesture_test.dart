@@ -20,6 +20,7 @@ void main(){
  testWidgets('direct IME waits for composition and sends committed text once', (tester)async{
    sentOps.clear();
    await tester.pumpWidget(MaterialApp(home:fixture()));
+   expect(tester.getCenter(find.byIcon(Icons.screen_rotation)).dx,greaterThan(tester.getCenter(find.byIcon(Icons.tune)).dx));
    await tester.tap(find.byIcon(Icons.keyboard));await tester.pump();
    expect(find.byType(AlertDialog),findsNothing);
    expect(tester.testTextInput.isVisible,isTrue);

@@ -1,13 +1,13 @@
 ## 简体中文
 
-- Windows 远控画面顶部中央新增悬浮工具栏，一键进入全屏、打开设置或结束会话。支持 Ctrl + F11 切换全屏、Esc 退出全屏。
-- Android 点击远端输入框后直接使用手机输入法，中文选词上屏后才传送，取消逐次确认的「发送文字」弹窗。未识别的输入框仍可手动调出键盘。
-- 双端升级后，均衡和高清模式帧率上限提升至 30 FPS，流畅模式提升至 60 FPS。静止的 JPEG 画面只传重复帧通知，减少重复编码和传输。实际帧率取决于设备和网络。
-- 检查更新增加 GitHub 发布页备用查询和安装包直连下载，区分超时、限流、证书及数据错误。保留安装包校验。
+- Android 检查更新优先使用系统网络，保留 GitHub API 和发布页两条查询路径。失败时分别显示原因，并可选择仅本次使用 Cloudflare 加密 DNS 重试。
+- 手机远控页顶部设置按钮右侧新增横屏全屏快捷键，轻点和触控板移动时立即显示本地位置提示。
+- 双端更新后，JPEG 远控可只传变化区域，局部刷新后定期用整帧同步。大范围变化、录像和旧版连接仍使用整帧。
+- 增加低延迟自适应，持续拥堵时降低 JPEG 编码画质，传输恢复后逐步提升。可在首页设置或会话设置中关闭。
 
 ## English
 
-- A compact bar at the top center of Windows sessions opens settings, toggles fullscreen or ends the session. Ctrl + F11 toggles fullscreen and Esc exits it.
-- Android now types directly into remote fields without a send dialog. Chinese input waits for committed candidates. Manual keyboard access remains available.
-- With both devices updated, Balanced and High quality support up to 30 FPS and Smooth up to 60 FPS. Unchanged JPEG frames use short repeat notifications to avoid redundant encoding and transmission. Actual rates depend on hardware and network conditions.
-- Update checks can fall back to GitHub release pages. Downloads support direct release links with package verification. Timeout, rate limit, certificate and data errors are reported separately.
+- Android checks for updates through the system network first and retains GitHub API and release page fallbacks. Each failure shows its own cause. An optional encrypted DNS retry uses Cloudflare for this update only.
+- Added a landscape fullscreen shortcut beside session settings on Android and immediate local feedback for taps and trackpad movement.
+- Updated JPEG sessions send small changed regions with periodic full refreshes. Large changes, recording and older clients retain full frames.
+- Adaptive low latency reduces JPEG quality during sustained congestion and restores it gradually. It can be turned off in home or session settings.

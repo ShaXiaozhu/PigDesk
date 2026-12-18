@@ -110,6 +110,8 @@ class _SessionMenuState extends State<_SessionMenu>{
           '${Msg.economy.text} · 960 / 15 FPS','${Msg.balanced.text} · 1280 / 30 FPS',
           '${Msg.sharp.text} · 1920 / 30 FPS','${Msg.smooth.text} · 1280 / 60 FPS'
         ],h.config.custom?-1:h.quality,(v){h.config.custom=false;h.quality=v;h.syncOptions();}),
+        if(!h.config.hardware)SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.adaptive.text),
+          subtitle:Text(Msg.adaptiveHint.text),value:h.adaptive,onChanged:(v)=>change((){h.adaptive=v;h.syncOptions();})),
         if(h.config.displays.isNotEmpty)ListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.customSize.text),
           subtitle:h.config.custom?Text('${h.config.w} × ${h.config.h} · ${h.config.fps} FPS'):null,
           trailing:const Icon(Icons.tune),onTap:custom),
@@ -120,10 +122,10 @@ class _SessionMenuState extends State<_SessionMenu>{
             h.config.hardware=v==2;h.software=v==1;h.jpegWait=0;h.syncOptions();
           }),
         if(!h.config.hardware)Wrap(spacing:8,children:[
-          TextButton.icon(onPressed:h.lastJpeg==null?null:()=>_saveAs(context,'PigDesk-${DateTime.now().millisecondsSinceEpoch}.jpg',h.lastJpeg!),icon:const Icon(Icons.photo_camera),label:Text(Msg.snapshot.text)),
+          TextButton.icon(onPressed:h.picture==null?null:h.snapshot,icon:const Icon(Icons.photo_camera),label:Text(Msg.snapshot.text)),
           TextButton.icon(onPressed:(){
             Navigator.pop(context);
-            if(h.clip!=null){h.saveClip();}else{h.updateOptions(()=>h.clip=_Clip());}
+            if(h.clip!=null){h.saveClip();}else{h.updateOptions((){h.clip=_Clip();h.syncOptions();});}
           },icon:const Icon(Icons.fiber_manual_record,color:Colors.red),label:Text(h.clip!=null?Msg.finishClip.text:Msg.startClip.text))
         ]),
         Text(Msg.clipLimits.text,style:Theme.of(context).textTheme.bodySmall),

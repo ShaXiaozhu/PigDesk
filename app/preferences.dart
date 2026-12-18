@@ -1,7 +1,7 @@
 part of 'main.dart';
 
 const _standard=<String,int>{
-  'mode':0,'quality':1,'decode':0,'monitor':0,'listen':0,'speed':10,
+  'adaptive':1,'mode':0,'quality':1,'decode':0,'monitor':0,'listen':0,'speed':10,
   'tap':0,'hold':1,'pair':1,'pan':1,'pairPan':0,'reverse':0,'wheel':10,
   'pinch':1,'ime':1,'fps':0,'width':1920,'height':1080,
 };
@@ -10,7 +10,7 @@ Map<String,int> _validatedPrefs(dynamic raw){
   final values=Map.of(_standard);
   if(raw is! Map)return values;
   const limits={'mode':3,'quality':3,'decode':2,'tap':4,'hold':4,'pair':4,'speed':30,'wheel':30};
-  for(final k in limits.keys.followedBy(['monitor','listen','pan','pairPan','reverse','pinch','ime'])){
+  for(final k in limits.keys.followedBy(['adaptive','monitor','listen','pan','pairPan','reverse','pinch','ime'])){
     final v=raw[k];
     if(v is int&&v>=(k=='speed'||k=='wheel'?4:0)&&v<=(limits[k]??1))values[k]=v;
   }
@@ -79,6 +79,7 @@ class _PreferencesState extends State<_Preferences>{
                 Row(children:[number('width','W · px'),number('height','H · px'),number('fps','FPS')]),
                 Text(Msg.sizeHelp.text,style:TextStyle(color:valid?null:Theme.of(context).colorScheme.error))],
               choose('decode',Msg.decoding,[Msg.engine,Msg.software,Msg.accel]),
+              toggle('adaptive',Msg.adaptive,Msg.adaptiveHint),
               toggle('monitor',Msg.monitoring),toggle('listen',Msg.listen),
               rate('speed',Msg.pointerSpeed),
             ],
