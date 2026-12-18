@@ -73,7 +73,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var requested options
  var current,bounds display
  defer endEncode()
- ack:=make(chan struct{},4)
+ ack:=make(chan time.Time,4)
  changed:=make(chan struct{},1)
  done:=make(chan struct{})
  defer close(done)
@@ -103,7 +103,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     if !ok{return}
     continue
    }
-   if b[0]==0{select{case ack<-struct{}{}:case <-done:return};continue}
+   if b[0]==0{select{case ack<-time.Now():case <-done:return};continue}
    n.mu.Lock()
    valid:=n.sessions[peer]==id && n.allowed(id)
    if valid && b[0]==10 {
@@ -151,8 +151,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  for frame:=0;;frame++{
   for window.blocked(){
    begin:=time.Now()
-   select{case <-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
-   if window.pop(){feedback.observe(time.Since(begin),period)}
+   var at time.Time
+   select{case at=<-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
+   if window.pop(at){feedback.observe(time.Since(begin),period)}
   }
   if wait:=time.Until(next);wait>0{
    // An unchanged capture used no video bandwidth. Wake on the first
@@ -234,7 +235,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    if p.patch&&post==nil&&time.Since(lastVideo)<time.Second{idle=true;continue}
    if packet(c,7,[]byte{0})!=nil{return}
    lastVideo=time.Now()
-   window.push(7,1,false)
+   window.push(7,1,false,time.Now())
    continue
   }
   kind:=byte(0)
@@ -253,8 +254,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   current,bounds=p.display,area
   n.mu.Unlock()
   if post!=nil&&packet(c,5,post)!=nil{return}
+  started:=time.Now()
   if packet(c,kind,img)!=nil{return}
   lastVideo=time.Now()
-  window.push(kind,len(img),p.adaptive&&!p.avc)
+  window.push(kind,len(img),p.adaptive&&!p.avc,started)
  }
 }

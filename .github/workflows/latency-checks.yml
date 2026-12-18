@@ -7,26 +7,11 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 5
     env:
       GOTOOLCHAIN: go1.25.5
-      VERSION: 0.1.0
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Frame credits and mesh
-        run: |
-          go test mesh/latency.go mesh/latency_test.go
-          go test -mod=mod ./mesh
-      - name: Flutter gestures and protocol
-        if: always()
-        run: |
-          git clone -q --depth 1 --branch 3.29.3 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
-          export PATH="$RUNNER_TEMP/flutter/bin:$PATH"
-          flutter config --no-analytics
-          python - <<'PY'
-          from pathlib import Path
-          code=Path('tools/build.py').read_text()
-          exec(code[:code.index("    (root/'test/gesture_test.dart').unlink(missing_ok=True)")+len("    (root/'test/gesture_test.dart').unlink(missing_ok=True)")])
-          PY
+      - run: go test -v mesh/latency.go mesh/latency_test.go

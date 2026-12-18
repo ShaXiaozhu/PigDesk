@@ -49,26 +49,53 @@ func(q pressure) quality(base int)int{return min(base,max(32,base-9*q.level))}
 // Only small ordered JPEG regions get extra
 // credits. Never skip a region: every subsequent delta depends on it.
 type frameWindow struct {
- slots [4]struct{ small,heavy bool }
+ slots [4]struct{ small,heavy bool; sent time.Time }
  head,count int
+ pace patchPace
 }
-func(w *frameWindow) push(kind byte,size int,adaptive bool){
+func(w *frameWindow) push(kind byte,size int,adaptive bool,sent time.Time){
  slot:=&w.slots[(w.head+w.count)%len(w.slots)]
+ slot.sent=sent
  slot.small=kind==8 && size<=8192
  slot.heavy=adaptive && size>12000
  w.count++
 }
 func(w *frameWindow) blocked()bool{
  if w.count<2{return false}
- if w.count>=len(w.slots){return true}
+ if !w.pace.expand || w.count>=len(w.slots){return true}
  for i:=0;i<w.count;i++{
   if !w.slots[(w.head+i)%len(w.slots)].small{return true}
  }
  return false
 }
-func(w *frameWindow) pop()bool{
- heavy:=w.slots[w.head].heavy
+func(w *frameWindow) pop(at time.Time)bool{
+ slot:=w.slots[w.head]
+ w.pace.observe(slot.small,slot.sent,at)
  w.head=(w.head+1)%len(w.slots)
  w.count--
- return heavy
+ return slot.heavy
+}
+
+// Compare overlapping sends only. A long pause waiting for a credit is
+// propagation time, whereas widening ACK gaps indicate a growing queue.
+type patchPace struct{
+ sent,ack time.Time
+ expand bool
+ cooldown int
+}
+func(p *patchPace)observe(small bool,sent,ack time.Time){
+ if !small{*p=patchPace{cooldown:p.cooldown};return}
+ if !p.sent.IsZero() && sent.Before(p.ack){
+  gap:=sent.Sub(p.sent)
+  arrival:=ack.Sub(p.ack)
+  if gap>50*time.Millisecond || arrival>gap+max(5*time.Millisecond,gap/4){
+   p.expand=false
+   p.cooldown=8
+  }else if p.cooldown>0{
+   p.cooldown--
+  }else if gap>0 && arrival>0{
+   p.expand=true
+  }
+ }else if sent.Sub(p.sent)>500*time.Millisecond{p.expand=false}
+ p.sent,p.ack=sent,ack
 }
