@@ -76,3 +76,48 @@ func TestRelayColdLimits(t *testing.T){
  w.push(8,1024,true,time.Now())
  if g.preview(&w){t.Fatal("exceeded byte budget")}
 }
+
+// Pace the production sender on loopback. The fixed delays are synthetic,
+// not a measurement of DERP or a user's ISP.
+type labPacer struct{net.Conn; next time.Time}
+func(p *labPacer)Write(b []byte)(int,error){
+ if now:=time.Now();now.After(p.next){p.next=now}
+ p.next=p.next.Add(time.Duration(len(b))*8*time.Microsecond) // 1 Mbit/s
+ time.Sleep(time.Until(p.next))
+ return p.Conn.Write(b)
+}
+
+func TestRelayPacedDesktop(t *testing.T){
+ if testing.Short(){t.Skip()}
+ img:=desktopFixture(1280,720)
+ for _,enabled:=range []bool{false,true}{
+  l,e:=net.Listen("tcp4","127.0.0.1:0")
+  if e!=nil{t.Fatal(e)}
+  client,e:=net.DialTimeout("tcp4",l.Addr().String(),time.Second)
+  if e!=nil{t.Fatal(e)}
+  host,e:=l.Accept();l.Close()
+  if e!=nil{t.Fatal(e)}
+  client.SetDeadline(time.Now().Add(10*time.Second))
+  start:=time.Now()
+  sent:=make(chan error,1)
+  go func(){
+   defer host.Close()
+   time.Sleep(280*time.Millisecond)
+   var r relayWriter
+   p:=video{profile:profile{quality:68},width:1280,height:720,bands:&bandFrame{pixels:img.Pix},screenPNG:enabled}
+   _,err:=r.bands(&labPacer{Conn:host},&videoWriter{},p)
+   sent<-err
+  }()
+  var first time.Duration
+  for i:=0;i<8;i++{
+   var head [4]byte
+   if _,err:=io.ReadFull(client,head[:]);err!=nil{t.Fatal(err)}
+   size:=binary.BigEndian.Uint32(head[:])&0xffffff
+   if _,err:=io.CopyN(io.Discard,client,int64(size));err!=nil{t.Fatal(err)}
+   if first==0{first=time.Since(start)}
+  }
+  client.Close()
+  if err:=<-sent;err!=nil{t.Fatal(err)}
+  t.Logf("loopback, 1Mbps + 280ms forward delay, PNG allowed=%t first=%v complete=%v",enabled,first,time.Since(start))
+ }
+}
