@@ -36,7 +36,7 @@ func (n *Node) incoming(lc *local.Client) dialer {
   if !readRequest(c){return nil,errors.New("not a desktop request")}
   n.mu.Lock()
   defer n.mu.Unlock()
-  if !n.allowed(id) || len(n.pass)!=48 || n.active || time.Now().Before(n.nextAttempt) {
+  if !n.allowed(id) || !n.configured || n.active || time.Now().Before(n.nextAttempt) {
    return nil,errors.New("desktop unavailable")
   }
   n.nextAttempt=time.Now().Add(2*time.Second)

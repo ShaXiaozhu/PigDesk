@@ -18,7 +18,7 @@ func TestDesktopGreetingAndHandoff(t *testing.T){
    b.SetDeadline(time.Now().Add(3*time.Second))
    var slot reservation
    defer slot.discard()
-   start:=[]byte{28,1,2,3,4,5,6}
+   start:=[]byte{0,1,2,3,4,5,6}
    go func(){
     if !readRequest(b)||mode=="silent-close"{b.Close();return}
     b.Write(start)
@@ -29,6 +29,7 @@ func TestDesktopGreetingAndHandoff(t *testing.T){
     return
    }
    if err!=nil{t.Fatal(err)}
+   if slot.needsPassword(){t.Fatal("unexpected password prompt")}
    if mode=="revoke"{
     slot.discard()
     if slot.take()!=nil{t.Fatal("revoked stream reused")}

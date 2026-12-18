@@ -1,20 +1,20 @@
 ## 简体中文
 
-- Windows 和 Android 新增简体中文、繁体中文及英文界面。默认跟随系统，手动切换后立即生效并记住选择。
-- 设备管理、连接状态、远控工具栏和更新提示均已翻译，Windows 托盘菜单也会同步切换。
-- Android 发布包更名为 `PigDesk.apk`。应用 ID 和签名保持不变。版本号统一为三段数字。旧版双端更新器无法自动识别这次格式变化，新版兼容两种版本号。
-- 项目说明新增繁体中文和英文版。发布页改为显示版本变化，签名与校验值收在下方。
+- 全新安装后，登录同一个 Tailscale 个人账号即可选择在线电脑连接。Windows 默认接收同账号设备，仍可暂停接收或加设密码。
+- 登录时自动打开 Tailscale 授权页。原有密码和暂停设置继续生效，旧版未设密码的电脑升级后保持暂停，需手动开启接收。
+- 加强本机连接校验。远控协议已更新，两端需要使用相同的新版。
+- 三语项目介绍新增参考项目与致谢。
 
 ## 繁體中文
 
-- Windows 與 Android 新增簡體中文、繁體中文及英文介面。預設跟隨系統，手動切換後立即生效並記住選擇。
-- 裝置管理、連線狀態、遠端工具列和更新提示均已翻譯，Windows 系統匣選單也會同步切換。
-- Android 安裝檔改名為 `PigDesk.apk`，應用程式 ID 和簽章維持不變。版本號統一為三段數字。舊版兩端更新程式無法自動辨識這次格式變更，新版相容兩種版本號。
-- 專案說明新增繁體中文與英文版。發佈頁改為列出版本變更，簽章與校驗值收在下方。
+- 全新安裝後，登入同一個 Tailscale 個人帳號即可選取上線電腦。Windows 預設允許同帳號裝置連入，可隨時暫停或加設密碼。
+- 登入時自動開啟 Tailscale 授權頁。保留原有密碼與暫停設定，舊版未設定密碼的電腦升級後維持暫停，需手動允許連入。
+- 強化本機連線驗證。遠端控制協定已更新，兩端需使用相同的新版。
+- 三語專案介紹新增參考專案與致謝。
 
 ## English
 
-- Windows and Android now follow the system language or remember an instant switch to English, Simplified Chinese or Traditional Chinese.
-- Localized device management, connection status, remote controls, update prompts and the Windows tray menu.
-- Renamed the Android package to `PigDesk.apk` without changing the app ID or signing key. Versions now use three numbers. Older updaters on both platforms cannot discover this release. The new updater recognizes both version formats.
-- Added Traditional Chinese and English READMEs. Release pages now lead with changes and group signatures and checksums below.
+- New installations connect after signing in with the same personal Tailscale account. Windows accepts your own devices by default. You can pause access or add a password.
+- Sign-in opens Tailscale authorization automatically. Existing passwords and paused settings are preserved. Upgraded PCs without a previous password stay paused until receiving is enabled.
+- Added verification for local connections. The new desktop protocol requires matching versions on both devices.
+- Added credits and project references to all three README translations.

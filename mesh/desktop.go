@@ -3,6 +3,8 @@ package mesh
 import (
  "bufio"
  "context"
+ "io"
+ "crypto/subtle"
  "errors"
  "net"
  "sync"
@@ -22,6 +24,23 @@ type reservation struct{
  mu sync.Mutex
  ready net.Conn
  timer *time.Timer
+}
+
+func localAccess(c net.Conn,ticket [32]byte)bool{
+ var got [32]byte
+ c.SetReadDeadline(time.Now().Add(3*time.Second))
+ defer c.SetReadDeadline(time.Time{})
+ _,err:=io.ReadFull(c,got[:])
+ return err==nil && subtle.ConstantTimeCompare(ticket[:],got[:])==1
+}
+
+func (r *reservation) needsPassword()bool{
+ r.mu.Lock()
+ defer r.mu.Unlock()
+ g,ok:=r.ready.(*greeted)
+ if !ok{return true}
+ first,err:=g.reader.Peek(1)
+ return err!=nil || first[0]!=0
 }
 
 func (r *reservation) discard(){

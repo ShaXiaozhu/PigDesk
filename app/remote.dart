@@ -23,7 +23,10 @@ Future<void> _setPassword(BuildContext context) async {
     final rng=Random.secure();
     final salt=List.generate(16,(_)=>rng.nextInt(256));
     final encoded=base64Encode([...salt,..._derive(value,salt)]);
+    final consent=File('${(await _root()).path}/account-access');
+    if(await consent.exists())await consent.delete();
     await _credential('save','desktop:host',secret:encoded);
+    _vaultFailed=false;
     _bridge!.setKey(encoded);
     if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(Msg.passwordChanged.text)));
   }catch(_){
@@ -53,8 +56,8 @@ class _Reader {
 }
 
 class _Remote extends StatefulWidget {
-  final String local,password,name;
-  const _Remote(this.local,this.password,this.name);
+  final String local,password,name,ticket;
+  const _Remote(this.local,this.password,this.name,this.ticket);
   @override State<_Remote> createState()=>_RemoteState();
 }
 class _RemoteState extends State<_Remote>{
@@ -84,11 +87,17 @@ class _RemoteState extends State<_Remote>{
       final s=await Socket.connect(InternetAddress.loopbackIPv4,port,timeout:const Duration(seconds:6));
       if(!mounted){s.destroy();return;}
       socket=s;s.setOption(SocketOption.tcpNoDelay,true);
+      s.add(base64Decode(widget.ticket));
       final reader=_Reader(s);
+      final mode=(await reader.take(1))[0];
       final challenge=await reader.take(48);
       if(!mounted)return;
-      final key=_derive(widget.password,challenge.sublist(0,16));
-      s.add(Hmac(sha256,key).convert(challenge).bytes);
+      if(mode==0 && widget.password.isEmpty){
+        s.add(challenge.sublist(16));
+      }else if(mode==1 && widget.password.isNotEmpty){
+        final key=_derive(widget.password,challenge.sublist(0,16));
+        s.add(Hmac(sha256,key).convert(challenge).bytes);
+      }else{throw StateError('access mode changed');}
       if((await reader.take(1))[0]!=1){status=Msg.refused.text;return;}
       ready=true;
       while(mounted){

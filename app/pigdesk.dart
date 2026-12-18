@@ -105,7 +105,8 @@ Future<Directory> _root() async {
   return Directory('${base.path}/pigdesk-network').create(recursive:true);
 }
 
-Future<void> _begin() async {
+bool _vaultFailed=false;
+Future<void> _begin({bool interactive=false}) async {
   if (_bridge != null || _starting) return;
   _starting = true;
   try {
@@ -115,8 +116,19 @@ Future<void> _begin() async {
     if (b.send(d.path, init: true) == 0) throw StateError('start');
     _bridge = b;
     if (Platform.isWindows) {
-      b.mode(_receive ? 1 : 0);
-      try{b.setKey(await _credential('read','desktop:host') ?? '');}catch(_){b.setKey('');}
+      b.mode(0);
+      _vaultFailed=false;
+      try {
+        final key=await _credential('read','desktop:host');
+        final consent=File('${d.path}/account-access');
+        if(key!=null && base64Decode(key).length!=48)throw StateError('vault');
+        if(key==null && _receive){
+          if(interactive)await consent.writeAsString('1',flush:true);
+          _receive=await consent.exists();
+        }
+        b.setKey(key??'');
+        b.mode(_receive?1:0);
+      }catch(_){_receive=false;_vaultFailed=true;b.mode(0);}
     }
     try{await _credential('forget',_releaseKey);}catch(_){}
     await File('${d.path}/auto-login').writeAsString('1', flush:true);
@@ -295,14 +307,7 @@ class _DevicesState extends State<_Devices> {
 
   Future<void> pick(String id) async {
     if (pending != null || opening) return;
-    choose(id);
-    if (info['Selected'] != id) return;
-    final target = pair;
-    bool stored = false;
-    try { stored = (await _credential('read',target))?.isNotEmpty == true; } catch (_) {}
-    if (!mounted || pair != target) return;
-    if (!stored && !await editLogin(first:true)) return;
-    if (mounted && pair == target) quick(id);
+    quick(id);
   }
 
   Future<void> logout() async {
@@ -323,13 +328,22 @@ class _DevicesState extends State<_Devices> {
     opening=true;
     final target=pair;
     try{
-      final secret=await _credential('read',target);
+      String secret='';
+      if(info['NeedsPassword']==true){
+        secret=await _credential('read',target)??'';
+        if(!mounted||pair!=target)return;
+        if(secret.isEmpty){
+          if(!await editLogin(first:true))return;
+          secret=await _credential('read',target)??'';
+          if(secret.isEmpty)return;
+        }
+      }
       if(!mounted || ModalRoute.of(context)?.isCurrent!=true)return;
       final now=_bridge?.read()??{};
-      if(secret==null || secret.isEmpty || now['Local']!=local || now['Check']!='Ready' ||
+      if(now['Local']!=local || now['Check']!='Ready' ||
          '${now["Self"]}:${now["Selected"]}'!=target)throw StateError('changed');
       final peer=(now['Peers'] as List).firstWhere((p)=>p['ID']==now['Selected']);
-      await Navigator.push(context,MaterialPageRoute<void>(builder:(_)=>_Remote(local,secret,_label(peer))));
+      await Navigator.push(context,MaterialPageRoute<void>(builder:(_)=>_Remote(local,secret,_label(peer),now['Ticket'] as String)));
     }catch(_){warning=Msg.changed.text;}
     finally{opening=false;if(mounted)refresh();}
   }
@@ -363,9 +377,22 @@ class _DevicesState extends State<_Devices> {
     super.dispose();
   }
 
+  bool launchPending=false;
+  bool trustedLogin(Uri u)=>u.scheme=='https' && u.userInfo.isEmpty && u.port==443 &&
+    ['login.tailscale.com','controlplane.tailscale.com'].contains(u.host);
+  Future<void> browserLogin(Uri uri)async{
+    try{if(trustedLogin(uri) && await launchUrl(uri,mode:LaunchMode.externalApplication))return;}catch(_){}
+    if(mounted)setState(()=>warning=Msg.browserError.text);
+  }
+
   void refresh() {
     if (!mounted) return;
     setState(() => info = _bridge?.read() ?? {});
+    if(info['State']=='Running')launchPending=false;
+    if(launchPending && ModalRoute.of(context)?.isCurrent==true){
+      final uri=Uri.tryParse(info['AuthURL']??'');
+      if(uri!=null && trustedLogin(uri)){launchPending=false;browserLogin(uri);}
+    }
     if (resumePair != null && ModalRoute.of(context)?.isCurrent == true) {
       final id = resumePair!.split(':').last;
       if (DateTime.now().isAfter(resumeLimit!)) {
@@ -409,7 +436,8 @@ class _DevicesState extends State<_Devices> {
       _bridge=null;
     }
     try {
-      final result = _begin();
+      launchPending=true;
+      final result = _begin(interactive:true);
       setState(() => warning=null);
       await result;
     } catch (_) {
@@ -555,7 +583,7 @@ class _DevicesState extends State<_Devices> {
             Text(Msg.lastSession.fmt(sessionText(info['LastDesktop']))),
           if (warning!=null) Text(warning!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
           if (_bridge == null || signedOut) ...[
-            Text(Msg.intro.text),
+            Text(Platform.isWindows?Msg.windowsIntro.text:Msg.intro.text),
             ElevatedButton(onPressed: _starting ? null : start,
               child: Text(_starting ? Msg.starting.text : Msg.login.text)),
           ] else if (info['Signout']=='pending') ...[
@@ -568,26 +596,28 @@ class _DevicesState extends State<_Devices> {
               ElevatedButton(onPressed: _starting ? null : start, child: Text(Msg.retry.text)),
             ],
 
-            if (auth != null && auth.scheme == 'https' &&
-                ['login.tailscale.com','controlplane.tailscale.com'].contains(auth.host))
-              ElevatedButton(onPressed: () async {
-                if (!await launchUrl(auth, mode: LaunchMode.externalApplication) && mounted) {
-                  setState(() => warning = Msg.browserError.text);
-                }
-              }, child: Text(Msg.browserLogin.text)),
-            if (!inline && running && Platform.isWindows) ...[
-              ListTile(contentPadding:EdgeInsets.zero,
+            if (auth != null && trustedLogin(auth))
+              ElevatedButton(onPressed:()=>browserLogin(auth),child:Text(Msg.browserLogin.text)),
+            if (running && Platform.isWindows) ...[
+              if(_vaultFailed)Text(Msg.vaultError.text),
+              if(!inline)ListTile(contentPadding:EdgeInsets.zero,
                 title:Text(info['Protected']==true?Msg.protected.text:Msg.needPassword.text),
                 trailing:TextButton(onPressed:()=>_setPassword(context),child:Text(Msg.setPassword.text))),
               SwitchListTile(contentPadding: EdgeInsets.zero,title: Text(Msg.accept.text),
-                subtitle: Text(!_receive ? Msg.paused.text : info['Protected']!=true?Msg.blocked.text:info['Inbound']=='ready' ? Msg.onlyTailscale.text : Msg.waiting.text),
-                value: _receive, onChanged: (v) async {
-                  _bridge!.mode(v ? 1 : 0);
-                  setState(() => _receive=v);
-                  final f=File('${(await _root()).path}/paused');
-                  if (!v) { await f.writeAsString('1'); } else if (await f.exists()) { await f.delete(); }
+                subtitle: Text(!_receive ? Msg.paused.text : info['Inbound']=='ready' ? Msg.onlyTailscale.text : Msg.waiting.text),
+                value: _receive, onChanged: _vaultFailed?null:(v) async {
+                  final bridge=_bridge!;
+                  if(!v){bridge.mode(0);setState(()=>_receive=false);}
+                  try{
+                    final d=await _root();
+                    final f=File('${d.path}/paused');
+                    if(!v){await f.writeAsString('1',flush:true);return;}
+                    if(info['Protected']!=true)await File('${d.path}/account-access').writeAsString('1',flush:true);
+                    if(await f.exists())await f.delete();
+                    if(mounted && bridge==_bridge){bridge.mode(1);setState(()=>_receive=true);}
+                  }catch(_){if(mounted)setState(()=>warning=Msg.saveError.text);}
                 }),
-              TextButton.icon(icon: const Icon(Icons.qr_code), label: Text(showQR ? Msg.hideCode.text : Msg.showCode.text),
+              if(!inline)TextButton.icon(icon: const Icon(Icons.qr_code), label: Text(showQR ? Msg.hideCode.text : Msg.showCode.text),
                 onPressed: () => setState(() => showQR = !showQR)),
               if (showQR) Center(child: QrImageView(data: 'pigdesk:v1:${info["Self"]}', size: 192, backgroundColor: Colors.white)),
             ],

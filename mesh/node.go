@@ -2,6 +2,8 @@ package mesh
 
 import (
  "context"
+ "crypto/rand"
+ "encoding/base64"
  "encoding/json"
  "errors"
  "net"
@@ -19,8 +21,9 @@ import (
 )
 
 type Peer struct{ ID,Name,IP,OS string; Online bool; Alias string; Removed bool }
-type Info struct{ Protected, Controlling bool;  LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
+type Info struct{ Protected, Controlling, NeedsPassword bool; Ticket string;  LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
+ configured bool
  pass []byte
  active bool
  nextAttempt time.Time
@@ -163,7 +166,7 @@ func (n *Node) run(){
    n.info.Self=self
    n.info.Account=""
    if st.Self!=nil {n.info.Account=st.User[st.Self.UserID].LoginName}
-   enabled:=host && len(n.pass)==48 && st.BackendState=="Running" && self!="" && st.Self.UserID!=0 && !st.Self.Expired && !st.Self.IsTagged() && n.info.Signout==""
+   enabled:=host && n.configured && st.BackendState=="Running" && self!="" && st.Self.UserID!=0 && !st.Self.Expired && !st.Self.IsTagged() && n.info.Signout==""
    if n.stopInbound==nil && receiving!="" {receiving="stopping"}
    n.info.Saved=""
    if self!="" && self==n.saved.Owner{n.info.Saved=n.saved.Peer}
@@ -198,9 +201,12 @@ func (n *Node) run(){
      var l net.Listener
      var dial dialer
      var slot reservation
+     var ticket [32]byte
+     rand.Read(ticket[:])
      {
       l,err=net.Listen("tcp4","127.0.0.1:0")
       dial=func(ctx context.Context,caller net.Conn)(net.Conn,error){
+       if caller!=nil && !localAccess(caller,ticket){return nil,errors.New("invalid local ticket")}
        if _,e:=verified(ctx,lc,addr,id);e!=nil{return nil,e}
        if caller!=nil {
         if prepared:=slot.take();prepared!=nil{return prepared,nil}
@@ -221,7 +227,16 @@ func (n *Node) run(){
       end=func(){stop();slot.discard();<-ch}
       go func(){defer close(ch);_ = serve(life,l,dial)}()
       n.mu.Lock()
-      if n.info.Selected==id && generation==n.epoch{n.info.Local=l.Addr().String();n.revoke=stop;n.dialProbe=func()error{return slot.prepare(life,dial)}}else{stop()}
+      if n.info.Selected==id && generation==n.epoch{n.info.Local=l.Addr().String();n.info.Ticket=base64.StdEncoding.EncodeToString(ticket[:]);n.revoke=stop
+       n.dialProbe=func()error{
+        if e:=slot.prepare(life,dial);e!=nil{return e}
+        need:=slot.needsPassword()
+        n.mu.Lock()
+        if generation==n.epoch {n.info.NeedsPassword=need}
+        n.mu.Unlock()
+        return nil
+       }
+      }else{stop()}
       n.mu.Unlock()
      }
     }

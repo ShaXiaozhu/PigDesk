@@ -13,6 +13,7 @@ import (
 func(n *Node) Password(b []byte) bool {
  if len(b)!=48 && len(b)!=0{return false}
  n.mu.Lock();defer n.mu.Unlock()
+ n.configured=true
  n.pass=append([]byte(nil),b...)
  for c:=range n.sessions{c.Close();delete(n.sessions,c)}
  return true
@@ -32,17 +33,21 @@ func(n *Node)share(c,peer net.Conn,id string,pass []byte){
 func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func()[]byte,input func(byte,uint16,uint16)){
  defer c.Close()
  c.SetDeadline(time.Now().Add(20*time.Second))
- var challenge [48]byte
- copy(challenge[:16],pass[:16])
+ // Ownership was established by WhoIs. The nonce echo only confirms readiness.
+ var greeting [49]byte
+ challenge:=greeting[1:]
+ if len(pass)==48 {greeting[0]=1;copy(challenge[:16],pass[:16])} else if len(pass)!=0{return}
  if _,e:=rand.Read(challenge[16:]);e!=nil{return}
- if _,e:=c.Write(challenge[:]);e!=nil{return}
+ if _,e:=c.Write(greeting[:]);e!=nil{return}
  var response [32]byte
  if _,e:=io.ReadFull(c,response[:]);e!=nil{return}
- if !hmac.Equal(response[:],proof(pass[16:],challenge[:])){
+ expected:=challenge[16:]
+ if greeting[0]==1 {expected=proof(pass[16:],challenge)}
+ if !hmac.Equal(response[:],expected){
   c.Write([]byte{0});return
  }
  n.mu.Lock()
- if n.sessions[peer]!=id || !n.allowed(id) || n.active || !hmac.Equal(n.pass,pass){n.mu.Unlock();return}
+ if !n.configured || n.sessions[peer]!=id || !n.allowed(id) || n.active || !hmac.Equal(n.pass,pass){n.mu.Unlock();return}
  n.active=true
  n.mu.Unlock()
  defer func(){n.mu.Lock();n.active=false;n.mu.Unlock()}()
