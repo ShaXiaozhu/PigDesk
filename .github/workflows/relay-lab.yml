@@ -51,8 +51,8 @@ jobs:
           fi
           emulator -list-avds
           android="$ANDROID_HOME/platforms/android-34/android.jar"
-          javac --release 11 -classpath "$android" tools/RelayDecode.java
-          "$ANDROID_HOME/build-tools/34.0.0/d8" --lib "$android" --output samples/lab.jar tools/RelayDecode.class
+          javac --release 11 -classpath "$android" tools/RelayDecode.java tools/RelayInput.java
+          "$ANDROID_HOME/build-tools/34.0.0/d8" --lib "$android" --output samples/lab.jar tools/RelayDecode.class tools/RelayInput.class
           launch=("$ANDROID_HOME/emulator/emulator" -avd lab -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect)
           if ! test -w /dev/kvm; then
             test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -68,3 +68,16 @@ jobs:
           for i in {1..90}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
           adb push samples /data/local/tmp/pigdesk-relay-lab
           adb shell CLASSPATH=/data/local/tmp/pigdesk-relay-lab/lab.jar app_process /system/bin RelayDecode
+          adb reverse tcp:38746 tcp:38746
+          PIGDESK_ADB_TEST=1 go test -mod=mod -count=1 -v -run '^TestAndroidInteraction$' ./mesh &
+          server=$!
+          for i in {1..60}; do if test -f samples/ready; then break; fi; sleep 1; done
+          test -f samples/ready
+          timeout 70 adb shell CLASSPATH=/data/local/tmp/pigdesk-relay-lab/lab.jar app_process /system/bin RelayInput
+          wait "$server"
+      - name: Public DERP HTTPS probe only (not a relayed session)
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            curl -sS -o /dev/null --max-time 6 -w "DERP HTTP %{http_code} connect=%{time_connect} total=%{time_total}\n" https://derp1.tailscale.com/derp/latency-check || echo "unavailable"
+          done
