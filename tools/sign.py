@@ -5,6 +5,21 @@ FILES = ("PigDesk.apk", "PigDesk-windows-x64.zip")
 def require(ok,message):
     if not ok: raise ValueError(message)
 
+def bilingual_notes(raw):
+    sections = {"简体中文": [], "English": []}
+    current = None
+    for line in raw.splitlines():
+        if line.startswith("## "):
+            current = sections.get(line[3:].strip())
+        elif current is not None:
+            current.append(line)
+    rendered = []
+    for language, lines in sections.items():
+        body = "\n".join(lines).strip()
+        require(body, "Missing release translation: " + language)
+        rendered.append(f"## {language}\n\n{body}")
+    return "\n\n".join(rendered)
+
 def identity(seed):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
@@ -65,10 +80,10 @@ if __name__=="__main__":
     import subprocess
     changed=subprocess.check_output(["git","diff-tree","--root","--no-commit-id","--name-only","-r","HEAD"],text=True).splitlines()
     if "RELEASE_NOTES.md" in changed:
-        changes=Path("RELEASE_NOTES.md").read_text(encoding="utf8").strip()
+        changes=bilingual_notes(Path("RELEASE_NOTES.md").read_text(encoding="utf8"))
     else:
         title=subprocess.check_output(["git","log","-1","--format=%s"],text=True,encoding="utf8").strip()
-        changes="## 本版更新 · 本版更新內容 · Changes\n\n- "+title
+        changes="## 本版更新 · Changes\n\n- "+title
     require(changes and len(changes)<16000,"Invalid release notes")
     notes=[changes,"<details>\n<summary>SHA-256 · Signatures</summary>",proof]
     for name,(data,digest) in files.items():
