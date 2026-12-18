@@ -40,6 +40,7 @@ void main(){
    await tester.pumpWidget(const SizedBox());sentOps.clear();
  });
  testWidgets('point-verified taps keep a single composing IME', (tester)async{
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
    final screen=fixture();
    await tester.pumpWidget(MaterialApp(home:screen));
    await tester.pump();
@@ -50,7 +51,8 @@ void main(){
    }
    reply(1);await tester.pump();
    expect(tester.testTextInput.isVisible,isFalse);
-   reply(3);await tester.pump();
+   reply(3);await tester.pumpAndSettle();
+   expect(state.imeFocus.hasFocus,isTrue);
    expect(tester.testTextInput.isVisible,isTrue);
    const composing=TextEditingValue(text:'\u200bni',selection:TextSelection.collapsed(offset:3),
       composing:TextRange(start:1,end:3));
@@ -65,7 +67,7 @@ void main(){
    expect(state.ime.value,composing);
    expect(tester.testTextInput.log.where((call)=>const ['TextInput.hide','TextInput.show','TextInput.clearClient'].contains(call.method)),isEmpty);
    final int old=state.focusId;
-   reply(2);await tester.pump();
+   reply(2);await tester.pumpAndSettle();
    expect(tester.testTextInput.isVisible,isFalse);
    state.askedAt=state.clock.elapsedMilliseconds;
    state.applyEditReply(old,3);await tester.pump();
