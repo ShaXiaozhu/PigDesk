@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths-ignore: ['**.md']
+    paths-ignore: ['**.md', '.github/workflows/clients.yml']
 permissions:
   contents: read
 concurrency:
@@ -20,40 +20,40 @@ jobs:
     if: github.repository == 'ShaXiaozhu/PigDesk' && github.ref == 'refs/heads/main' && !github.event.repository.private
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     outputs:
-      version: ${{ steps.draft.outputs.version }}
-      id: ${{ steps.draft.outputs.id }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Validate bilingual notes before creating a draft
+      - name: Select next published version and validate bilingual notes
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.draft == false and (.tag_name | startswith("pigdesk-v")))] | max_by(.published_at) | .body // ""' > previous.md
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > releases.json
           python3 - <<'PY'
+          import json,os,re
           from pathlib import Path
           from tools.sign import release_notes
-          notes=release_notes()
-          previous=Path("previous.md").read_text(encoding="utf8").split("<details>",1)[0].strip()
-          if previous==notes:
+          versions={}
+          for page in json.loads(Path("releases.json").read_text(encoding="utf8")):
+              for release in page:
+                  match=re.fullmatch(r"pigdesk-v0[.]1[.](0|[1-9][0-9]*)",release["tag_name"])
+                  if match and not release["draft"]:
+                      versions[int(match[1])]=release.get("body") or ""
+          last=max(versions)
+          previous=versions[last].replace("\r\n","\n").split("<details>",1)[0].strip()
+          if previous==release_notes():
               raise SystemExit("Update RELEASE_NOTES.md for this release")
-          Path("draft-notes.md").write_text(notes,encoding="utf8")
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              print(f"version=0.1.{last+1}",file=out)
           PY
-      - id: draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          v="0.1.$((100 + GITHUB_RUN_NUMBER))"
-          id=$(gh api "repos/$GH_REPO/releases" -f tag_name="pigdesk-v$v" -f target_commitish="$GITHUB_SHA" -f name="PigDesk $v" -F body=@draft-notes.md -F draft=true -F prerelease=true --jq .id)
-          echo "id=$id" >> "$GITHUB_OUTPUT"
-          echo "version=$v" >> "$GITHUB_OUTPUT"
   compile:
     needs: prepare
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -94,17 +94,22 @@ jobs:
         run: |
           flutter config --no-analytics
           python -X utf8 tools/build.py
-      - name: Stage verified output in unpublished draft
+      - name: Stage unsigned input for this run
         id: stage
         env:
-          GH_TOKEN: ${{ github.token }}
-          ID: ${{ needs.prepare.outputs.id }}
           SHA: ${{ steps.build.outputs.digest }}
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then name=PigDesk-windows-x64.zip; else name=PigDesk.apk; fi
           mv "bundle/$name" "bundle/$name.part"
-          gh release upload "pigdesk-v$VERSION" "bundle/$name.part" --clobber
           echo "${name##*.}=$SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-${{ runner.os }}
+          path: bundle/*.part
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
   release:
     needs: [prepare, compile]
     if: github.repository == 'ShaXiaozhu/PigDesk' && github.ref == 'refs/heads/main'
@@ -113,7 +118,6 @@ jobs:
       contents: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      ID: ${{ needs.prepare.outputs.id }}
       APK_SHA: ${{ needs.compile.outputs.apk }}
       ZIP_SHA: ${{ needs.compile.outputs.zip }}
     steps:
@@ -121,16 +125,18 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - name: Fetch exact draft inputs
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-Windows
+          path: inputs/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-Linux
+          path: inputs/android
+      - name: Isolate inputs before digest and signature checks
         run: |
-          gh api "repos/$GH_REPO/releases/$ID" > draft.json
-          jq -e --arg sha "$GITHUB_SHA" --arg v "pigdesk-v$VERSION" '.draft and .target_commitish==$sha and .tag_name==$v' draft.json
-          for name in PigDesk.apk.part PigDesk-windows-x64.zip.part; do
-            asset=$(jq -er --arg n "$name" '.assets[]|select(.name==$n)|.id' draft.json)
-            gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > "$name"
-          done
+          mv inputs/windows/PigDesk-windows-x64.zip.part .
+          mv inputs/android/PigDesk.apk.part .
       - name: Prepare signing tools
         run: |
           python3 -m venv "$RUNNER_TEMP/sign"
@@ -145,18 +151,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="pigdesk-v$VERSION"
-          gh release upload "$tag" signed/* --clobber
+          # A delayed retry must never publish old code over a newer release.
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          id=$(gh api "repos/$GH_REPO/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="PigDesk $VERSION" -F body=@release.md -F draft=true -F prerelease=true --jq .id)
+          [[ "$id" =~ ^[0-9]+$ ]]
+          echo "ID=$id" >> "$GITHUB_ENV"
+          ID=$id
+          gh release upload "$tag" signed/*
           gh api "repos/$GH_REPO/releases/$ID" > uploaded.json
-          jq -e '.draft and (.assets|length==4)' uploaded.json
+          jq -e --arg sha "$GITHUB_SHA" --arg tag "$tag" '.draft and .target_commitish==$sha and .tag_name==$tag and (.assets|length==2)' uploaded.json
           for f in signed/*; do
             sha=$(sha256sum "$f"|cut -d' ' -f1)
             jq -e --arg n "$(basename "$f")" --arg d "sha256:$sha" '.assets[]|select(.name==$n)|(.digest==$d and .state=="uploaded")' uploaded.json
           done
-          for a in $(jq -r '.assets[]|select(.name|endswith(".part"))|.id' uploaded.json); do
-            gh api -X DELETE "repos/$GH_REPO/releases/assets/$a"
-          done
-          gh api "repos/$GH_REPO/releases/$ID" --jq '.assets|length' | grep -x 2
-          gh release edit "$tag" --draft=false --prerelease --notes-file release.md
+          gh api -X PATCH "repos/$GH_REPO/releases/$ID" -F draft=false -F prerelease=true --silent
           gh api "repos/$GH_REPO/releases/$ID" > published.json
           python3 - <<'PY'
           import json,os
@@ -169,3 +177,13 @@ jobs:
               or body!=expected or not body.startswith(release_notes()+"\n\n<details>")):
               raise SystemExit("Published release body or tag differs from the verified release")
           PY
+      - name: Remove only this attempt's unpublished draft on failure
+        if: ${{ always() && env.ID != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$ID" > final.json
+          if jq -e --arg sha "$GITHUB_SHA" --arg tag "pigdesk-v$VERSION" '.draft and .target_commitish==$sha and .tag_name==$tag and .author.login=="github-actions[bot]"' final.json; then
+            gh api -X DELETE "repos/$GH_REPO/releases/$ID"
+          fi
