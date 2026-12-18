@@ -4,6 +4,28 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ testWidgets('full frame test is bounded and cannot run twice', (tester)async{
+   final screen=fixture();
+   await tester.pumpWidget(MaterialApp(home:screen));
+   final dynamic state=tester.state(find.byWidget(screen));
+   state.monitor=true;
+   state.adaptive=true;
+   state.config.hardware=false;
+   expect(state.canMeasure,isFalse);
+   state.reuseSupported=true;
+   expect(state.canMeasure,isTrue);
+   state.requestFull();
+   expect(state.canMeasure,isFalse);
+   final id=state.probeId;
+   state.requestFull();
+   expect(state.probeId,id);
+   await tester.pump(const Duration(seconds:21));
+   expect(state.probeStart,-1);
+   expect(state.measuring,isFalse);
+   await tester.pumpWidget(const SizedBox());
+   sentOps.clear();writeSizes.clear();
+ });
+
  testWidgets('feedback requires a matching frame and stable path', (tester)async{
    final screen=fixture();
    await tester.pumpWidget(MaterialApp(home:screen));

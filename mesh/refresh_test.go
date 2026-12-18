@@ -29,8 +29,9 @@ func TestRelayRequestedFrame(t *testing.T){
   return data
  }
  greeting:=read(49)
- if _,err:=b.Write(append(greeting[17:],12,0,0,252,63,10,1,0,0,1));err!=nil{t.Fatal(err)}
+ if _,err:=b.Write(greeting[17:]);err!=nil{t.Fatal(err)}
  if read(1)[0]!=1{t.Fatal("handshake")}
+ if _,err:=b.Write([]byte{12,0,0,252,63,10,1,0,0,1});err!=nil{t.Fatal(err)}
  tagged:=false
  for i:=0;i<18;i++{
   header:=binary.BigEndian.Uint32(read(4))
