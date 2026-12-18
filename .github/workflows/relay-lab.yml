@@ -69,11 +69,11 @@ jobs:
           adb push samples /data/local/tmp/pigdesk-relay-lab
           adb shell CLASSPATH=/data/local/tmp/pigdesk-relay-lab/lab.jar app_process /system/bin RelayDecode
           adb reverse tcp:38746 tcp:38746
-          PIGDESK_ADB_TEST=1 go test -mod=mod -count=1 -v -run '^TestAndroidInteraction$' ./mesh &
+          PIGDESK_LIVE_LAB=1 PIGDESK_ADB_TEST=1 go test -mod=mod -count=1 -v -run '^TestAndroidInteraction$' ./mesh &
           server=$!
           for i in {1..60}; do if test -f samples/ready; then break; fi; sleep 1; done
           test -f samples/ready
-          timeout 70 adb shell CLASSPATH=/data/local/tmp/pigdesk-relay-lab/lab.jar app_process /system/bin RelayInput
+          timeout 115 adb shell CLASSPATH=/data/local/tmp/pigdesk-relay-lab/lab.jar app_process /system/bin RelayInput
           wait "$server"
       - name: Public DERP HTTPS probe only (not a relayed session)
         shell: bash
