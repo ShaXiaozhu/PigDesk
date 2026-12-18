@@ -13,7 +13,7 @@ import (
 
 // The raw surface stays owned by captureState until the synchronous writer
 // finishes. Every band starts on a JPEG MCU boundary. One ACK per image.
-type bandFrame struct{ pixels,prior []byte; encode time.Duration; reuse,force bool }
+type bandFrame struct{ pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
  spare *relayWriter
  flat flatPNG
@@ -93,10 +93,25 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   strip:=img.SubImage(image.Rect(0,y,p.width,end)).(*image.RGBA)
   // The previous capture stays pinned until all workers have joined.
   // Compare every raw byte, including edge rows, before referencing it.
-  if p.bands.reuse&&len(p.bands.prior)==len(img.Pix)&&bytes.Equal(
-   img.Pix[y*img.Stride:end*img.Stride],p.bands.prior[y*img.Stride:end*img.Stride]){
-   height:=end-y
-   return encodedBand{end:end,kind:15,data:[]byte{byte(y>>8),byte(y),byte(height>>8),byte(height)},started:start,finished:time.Now()}
+  if p.bands.reuse&&!p.bands.force&&len(p.bands.prior)==len(img.Pix){
+   h:=end-y
+   now,prior:=img.Pix[y*img.Stride:end*img.Stride],p.bands.prior[y*img.Stride:end*img.Stride]
+   if bytes.Equal(now,prior){
+    return encodedBand{end:end,kind:15,data:[]byte{byte(y>>8),byte(y),byte(h>>8),byte(h)},started:start,finished:time.Now()}
+   }
+   // Narrow changes in otherwise static strips do not justify sending
+   // the whole width. Only exact RGB is allowed for these replacements.
+   if p.bands.narrow{
+    d:=damage(now,prior,p.width,h)
+    if !d.Empty()&&d.Dx()*4<=p.width{
+     x:=min(d.Min.X,p.width-2)
+     tile:=img.SubImage(image.Rect(x,y,d.Max.X,end)).(*image.RGBA)
+     data:=r.flat.encode(tile,[]byte{byte(y>>8),byte(y),byte(x>>8),byte(x)})
+     if data!=nil&&len(data)<=8192{
+      return encodedBand{end:end,kind:17,data:data,started:start,finished:time.Now()}
+     }
+    }
+   }
   }
   // Race two read-only encoders, never two frames. The candidate must
   // finish before the capture buffer can be reused, including on error.

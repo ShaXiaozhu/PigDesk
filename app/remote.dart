@@ -597,6 +597,7 @@ class _RemoteState extends State<_Remote>{
         (clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|
         (monitor?8192:0)|(path=='Relay'?16384:0);
     writeOp(12,screen,flags|(reuseSupported?63:pngSupported?31:bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
+    if(reuseSupported)writeOp(12,0xfe01,25);
     if(proof!=null){
       if(path!='Direct')writeOp(12,screen,flags|25);
       writeOp(12,screen,flags|9);
@@ -677,7 +678,7 @@ class _RemoteState extends State<_Remote>{
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         var kind=header>>24;
         final length=header&0xffffff;
-        if(kind>16||kind==16&&length!=1||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+        if(kind>17||kind==17&&(!reuseSupported||length<12||length>8192)||kind==16&&length!=1||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
         // Count from the first band header, never from the previous
         // frame (which would include an idle desktop or a credit wait).
         final headerUs=clock.elapsedMicroseconds;
@@ -686,7 +687,7 @@ class _RemoteState extends State<_Remote>{
         if(!mounted)return;
         meter.bytes+=length+4;
         if(kind==13){(kind,data)=unpackRelay(data);}
-        if(bandRow!=0&&kind!=12&&kind!=15)throw const FormatException('interrupted bands');
+        if(bandRow!=0&&kind!=12&&kind!=15&&kind!=17)throw const FormatException('interrupted bands');
         if(kind==0||kind==3||kind==4||kind==8||kind==9||kind==11)hasBandReference=false;
         if(kind==16){
           measuring=probeStart>=0&&data[0]==probeId;
@@ -696,7 +697,7 @@ class _RemoteState extends State<_Remote>{
           frameTag=ByteData.sublistView(data).getUint16(0);
           continue;
         }
-        if(kind==12||kind==15){
+        if(kind==12||kind==15||kind==17){
           if(bandRow==0){
             bandHeaderUs=headerUs;bandBytes=0;
             if(measuring)probeFirst=(receivedUs-probeStart)~/1000;
@@ -709,10 +710,14 @@ class _RemoteState extends State<_Remote>{
           if(kind==15){
             bandRow=reusedBandRow(ByteData.sublistView(data),bandRow,w,h,hasBandReference&&!rebuild);
           }else{
-            final piece=await decodeFrame(Uint8List.sublistView(data,2));
+            final narrow=kind==17;
+            final x=narrow?ByteData.sublistView(data).getUint16(2):0;
+            if(narrow&&(!hasBandReference||rebuild))throw const FormatException('band base');
+            final piece=await decodeFrame(Uint8List.sublistView(data,narrow?4:2));
             if(!mounted){piece.dispose();return;}
             try{
-              bandRow=nextBandRow(bandRow,y,w,h,piece.width,piece.height);
+              if(narrow&&(x+piece.width>w||piece.width>w~/4+1))throw const FormatException('band width');
+              bandRow=nextBandRow(bandRow,y,w,h,narrow?w:piece.width,piece.height);
             }catch(_){piece.dispose();rethrow;}
             if(y==0&&rebuild){
               final rec=ui.PictureRecorder();
@@ -721,7 +726,7 @@ class _RemoteState extends State<_Remote>{
               try{picture=background.toImageSync(w,h);}finally{background.dispose();}
             }
             lastJpeg=null;textureShown=false;
-            layers.append(piece,0,y);
+            layers.append(piece,x,y);
           }
           bandCost+=watch.elapsedMicroseconds;
           if(bandRow==0){

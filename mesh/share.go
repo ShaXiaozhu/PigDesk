@@ -82,6 +82,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  initial:=make(chan struct{},1)
  preset:=1
  var stamp uint16
+ var allowNarrow bool
  var refreshToken byte
  var refreshAfter time.Time
  var requested options
@@ -147,6 +148,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // The existing PNG prelude is a no-op for v147 once negotiated.
     // Reserve display 255 (not a valid index) for one tagged full refresh.
     if b[4]==25{
+     if b[1]==254&&b[2]==1&&b[3]==0&&wantReuse{allowNarrow=true}
      if b[1]==255&&b[2]!=0&&b[3]==0&&wantReuse&&wantTiming&&requested.adaptive&&requested.patch&&!requested.avc&&time.Now().After(refreshAfter){
       refreshToken=b[2]
       refreshAfter=time.Now().Add(3*time.Second)
@@ -321,7 +323,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   token:=focusRequest
   focusRequest=editQuery{}
   timing,relay,atlas,separate,scroll:=wantTiming,relayed,wantAtlas,wantArrow,wantScroll
-  bands,lossless,reuse:=wantBands,wantPNG,wantReuse
+  bands,lossless,reuse,narrow:=wantBands,wantPNG,wantReuse,allowNarrow
   var probe byte
   if !preview&&refreshToken!=0{
    if wantReuse&&wantTiming&&requested.adaptive&&requested.patch&&!requested.avc&&wantAtlas{probe=refreshToken}
@@ -390,7 +392,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if preview&&p.scroll{p.deferred=&deferred}
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
   p.screenPNG=compact&&lossless&&(guard.level>0||frame==0)
-  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
+  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
   if probe!=0{
    p.bands=&bandFrame{force:true}
   }
