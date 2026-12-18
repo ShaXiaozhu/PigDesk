@@ -53,6 +53,7 @@ public class RelayInput {
   long[] times=new long[20];
   for(int i=0;i<times.length;i++)times[i]=sample();
   Arrays.sort(times);
+  if(times[10]>=500000)throw new AssertionError("input waiting for video credit");
   System.out.println("ADB synthetic click-to-decode us, delayed credit 560ms median="+(times[9]+times[10])/2+" p95="+times[18]);
  }
 }

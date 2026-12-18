@@ -202,7 +202,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var maxGate,maxCapture time.Duration
  for frame:=0;;frame++{
   gateStart:=time.Now()
-  preview:=false
+  preview,interactive:=false,false
   for window.count>0{
    var now time.Time
    select{case now=<-ack:default:}
@@ -228,7 +228,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
       case at=<-ack:return true
       case <-urgent:
        if time.Since(window.slots[window.head].sent)<10*time.Second{
-        preview=true
+        preview,interactive=true,true
         return true
        }
        urgent=nil
@@ -273,11 +273,20 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    window.pop(at)
   }
   maxGate=max(maxGate,time.Since(gateStart))
+  // A click behind a full credit window may use the next 60 Hz slot.
+  // Keep the user's custom frame interval and the normal cadence for
+  // background changes. Do not let a burst create a catch-up loop.
+  if interactive{
+   n.mu.Lock()
+   automatic:=requested.fps==0
+   n.mu.Unlock()
+   if automatic&&period>time.Second/60{next=next.Add(time.Second/60-period)}
+  }
   if wait:=time.Until(next);wait>0{
    // An unchanged capture used no video bandwidth. Wake on the first
    // new input, but never advance consecutive transmitted frames.
    var wake <-chan struct{}
-   if idle && time.Since(lastVideo)>=period{wake=changed}
+   if idle&&!interactive&&time.Since(lastVideo)>=period{wake=changed}
    select{
    case <-time.After(wait):
    case <-wake:

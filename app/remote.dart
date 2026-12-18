@@ -380,6 +380,7 @@ class _RemoteState extends State<_Remote>{
   }
   void present(Stopwatch watch,{bool rebuild=false,bool credited=false}){
     final sampled=meter.elapsed.elapsedMilliseconds>=1000;
+    frameSubmitted();
     meter.frame(watch.elapsedMicroseconds/1000);
     if(!credited)send(0);
     if(rebuild||layoutChanged||unread!=shownUnread||sampled&&(monitor||clip!=null)){
@@ -513,6 +514,34 @@ class _RemoteState extends State<_Remote>{
   DateTime pressed=DateTime.now();
   int? capturePeak,gatePeak;
   String route='';
+  bool inputTags=false;
+  int nextTag=0,frameTag=0,routeEpoch=0;
+  String samplePath='';
+  final inputTimes=<int,int>{};
+  final feedbackMs=<int>[];
+  String feedbackLabel(){
+    final sorted=feedbackMs.toList()..sort();
+    final n=sorted.length;
+    final mid=(sorted[(n-1)~/2]+sorted[n~/2])/2;
+    return '${Msg.inputFrame.text} P50 ${mid.round()} / P95 ${sorted[(n*95+99)~/100-1]} ms (n=$n)';
+  }
+  void frameSubmitted(){
+    final start=inputTimes.remove(frameTag);
+    frameTag=0;
+    if(start==null||!monitor)return;
+    final epoch=routeEpoch;
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(!mounted||!monitor||epoch!=routeEpoch)return;
+      final elapsed=clock.elapsedMilliseconds-start;
+      if(elapsed>12000)return;
+      // Refresh with the regular monitor sample instead of rebuilding
+      // the remote screen on every key stroke.
+      if(feedbackMs.length==64)feedbackMs.removeAt(0);
+      feedbackMs.add(elapsed);
+      if(feedbackMs.length==1)setState((){});
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
   void syncOptions({List<int>? proof})=>batchOps((){
     // Only the proof and display settings may be sent before acceptance.
     // Keep ready false until the host has verified the proof.
@@ -520,6 +549,11 @@ class _RemoteState extends State<_Remote>{
     if(proof!=null)burst!.add(proof);
     final status=_bridge?.read();
     final path=status?['Route'];
+    final key=monitor&&!config.hardware?'${path ?? "Unknown"}':'';
+    if(key!=samplePath){
+      routeEpoch++;samplePath=key;
+      inputTimes.clear();feedbackMs.clear();
+    }
     if(monitor){
       route=path=='Direct'?Msg.direct.text:path=='Relay'?Msg.relay.text:Msg.pending.text;
       final ms=status?['PathMS'];
@@ -612,12 +646,16 @@ class _RemoteState extends State<_Remote>{
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         var kind=header>>24;
         final length=header&0xffffff;
-        if(kind>13||kind>=12&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+        if(kind>14||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
         var data=await reader.take(length);
         if(!mounted)return;
         meter.bytes+=length+4;
         if(kind==13){(kind,data)=unpackRelay(data);}
         if(bandRow!=0&&kind!=12)throw const FormatException('interrupted bands');
+        if(kind==14){
+          frameTag=ByteData.sublistView(data).getUint16(0);
+          continue;
+        }
         if(kind==12){
           final watch=Stopwatch()..start();
           final y=ByteData.sublistView(data).getUint16(0);
@@ -639,6 +677,7 @@ class _RemoteState extends State<_Remote>{
           layers.append(piece,0,y);
           bandCost+=watch.elapsedMicroseconds;
           if(bandRow==0){
+            frameSubmitted();
             meter.frame(bandCost/1000);
             bandCost=0;
           }
@@ -677,6 +716,7 @@ class _RemoteState extends State<_Remote>{
           layoutChanged=true;
           channel=data.length>=8&&(data[7]&2)!=0;
           if(!config.readLayout(data))throw FormatException('screen');
+          inputTags=data[7]&64!=0;
           bandsSupported=data[7]&16!=0;
           pngSupported=bandsSupported&&data[7]&32!=0;
           if(!arrowSupported&&data[7]&4!=0){
@@ -707,7 +747,7 @@ class _RemoteState extends State<_Remote>{
           continue;
         }
         if(kind==0&&picture!=null&&clip==null&&!config.hardware&&reader.hasFullJpeg){
-          send(0);continue;
+          frameTag=0;send(0);continue;
         }
         final watch=Stopwatch()..start();
         ui.Image? image;
@@ -721,6 +761,7 @@ class _RemoteState extends State<_Remote>{
           present(watch,credited:scrollSupported);
           continue;
         }else if(kind==4){
+          frameTag=0;
           jpegWait=0;
           if(config.hardware){
             try{image=await hw.decode(data,config.width,config.height);}
@@ -788,7 +829,14 @@ class _RemoteState extends State<_Remote>{
     }
   }
   void writeOp(int op,int x,int y){
-    final b=ByteData(5)..setUint8(0,op)..setUint16(1,x&65535)..setUint16(3,y&65535);
+    final tag=inputTags&&monitor&&!config.hardware&&((op>=3&&op<=7)||op==13);
+    final b=ByteData(tag?7:5)..setUint8(0,tag?(op|128):op)..setUint16(1,x&65535)..setUint16(3,y&65535);
+    if(tag){
+      nextTag=nextTag%65535+1;
+      if(inputTimes.length>=128)inputTimes.remove(inputTimes.keys.first);
+      inputTimes[nextTag]=clock.elapsedMilliseconds;
+      b.setUint16(5,nextTag);
+    }
     if(burst!=null){burst!.add(b.buffer.asUint8List());}
     else{emitOps(b.buffer.asUint8List());}
   }
@@ -1003,6 +1051,7 @@ class _RemoteState extends State<_Remote>{
               if(rightNext)Msg.rightClick.text,
               if(monitor)'${route.isEmpty?"":"$route  "}${hw.visible?hw.width:img?.width}×${hw.visible?hw.height:img?.height}  ${hw.visible?'H.264 GPU':'JPEG'}   ${meter.fps} FPS   ${meter.rate} Mbps',
               if(monitor)'${textureShown&&hw.id!=null?Msg.submitTime.text:Msg.frameTime.text} ${meter.decode} ms   ${Msg.roundTrip.text} ${meter.rtt<0?"–":meter.rtt} ms',
+              if(monitor&&feedbackMs.isNotEmpty)feedbackLabel(),
               if(monitor&&capturePeak!=null)'${Msg.capturePeak.text} $capturePeak ms   ${Msg.gatePeak.text} $gatePeak ms',
             ].join('\n'),style:monitor?monitorStyle(panelStyle):monitorStyle(_standard)))))),
         if(Platform.isWindows)sessionBar(),

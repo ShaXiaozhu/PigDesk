@@ -78,6 +78,28 @@ jobs:
       - name: Public DERP HTTPS probe only (not a relayed session)
         shell: bash
         run: |
-          for i in 1 2 3; do
-            curl -sS -o /dev/null --max-time 6 -w "DERP HTTP %{http_code} connect=%{time_connect} total=%{time_total}\n" https://derp1.tailscale.com/derp/latency-check || echo "unavailable"
-          done
+          python - <<'PY'
+          import http.client,json,re,time,urllib.request
+          try:
+              with urllib.request.urlopen("https://login.tailscale.com/derpmap/default",timeout=8) as r:
+                  regions=json.load(r)["Regions"]
+              for code in ("tok","nyc"):
+                  region=next((v for v in regions.values() if v["RegionCode"]==code),None)
+                  if not region:continue
+                  for node in region["Nodes"][:2]:
+                      host=node.get("HostName","")
+                      if not re.fullmatch(r"derp[a-z0-9-]+[.]tailscale[.]com",host):continue
+                      c=http.client.HTTPSConnection(host,timeout=6)
+                      try:
+                          c.connect()
+                          for i in range(3):
+                              start=time.monotonic()
+                              c.request("GET","/derp/latency-check")
+                              resp=c.getresponse()
+                              resp.read()
+                              print("DERP HTTPS",code,host,resp.status,round(1000*(time.monotonic()-start),1),"ms")
+                          if 200<=resp.status<300:break
+                      except OSError as exc:print("Probe unavailable",code,type(exc).__name__)
+                      finally:c.close()
+          except (OSError,ValueError,KeyError) as exc:print("Map unavailable",type(exc).__name__)
+          PY
