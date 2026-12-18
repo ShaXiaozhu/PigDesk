@@ -4,7 +4,7 @@
 
 透過 Android 手機或另一台 Windows 電腦，遠端操作你自己的 Windows 主螢幕。PigDesk 內建 Tailscale，無需另裝 VPN 用戶端，也不用在路由器開放連接埠。
 
-[下載與更新紀錄](https://github.com/ShaXiaozhu/PigDesk/releases) · [建置狀態](https://github.com/ShaXiaozhu/PigDesk/actions/workflows/clients.yml)
+[下載與更新紀錄](https://github.com/ShaXiaozhu/PigDesk/releases)
 
 | 平台 | 發佈檔案 | 用途 |
 | --- | --- | --- |
@@ -35,10 +35,4 @@
 
 ## 功能限制
 
-實驗版採用 PD2 協定、隨機挑戰驗證及本機回送通訊。僅支援主螢幕，JPEG 長邊最多 1280 像素，上限 18 FPS，同時最多兩個影格等待確認。直連或中繼路徑會影響延遲。暫不支援音訊、檔案傳輸、鎖定畫面登入、提升權限、安全桌面、系統服務或複雜快捷鍵。尚未經獨立安全稽核，請保留其他復原電腦的方法。
-
-## 建置與發佈
-
-GitHub Actions 使用 Flutter 3.29.3、Go 1.25.5 和 Python 3。Windows 需要 Visual Studio C++ 和 MinGW。Android 建置環境需要 Linux、JDK 17、Android SDK 35 及 NDK 27.2.12479018。依工作流程設定環境，指定 `VERSION` 和 `GITHUB_OUTPUT` 後執行 `python tools/build.py`。中間產物僅供測試。
-
-正式儲存庫的 main 分支在兩端驗證通過後簽署並發佈預覽版。發佈時請同步更新 [RELEASE_NOTES.md](RELEASE_NOTES.md)，未更新時使用提交標題。限制主分支寫入權限，將 32 位元組的隨機種子以標準 Base64 存入 Actions 密鑰 `PIGDESK_SIGNING_SEED`，並離線備份。請勿提交私密金鑰、權杖、真實帳號或裝置狀態。
+僅支援主螢幕，JPEG 長邊最多 1280 像素，上限 18 FPS，同時最多兩個影格等待確認。直連或中繼路徑會影響延遲。暫不支援音訊、檔案傳輸、鎖定畫面登入、提升權限、安全桌面、系統服務或複雜快捷鍵。尚未經獨立安全稽核，請保留其他復原電腦的方法。

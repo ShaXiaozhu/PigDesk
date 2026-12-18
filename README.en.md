@@ -4,7 +4,7 @@
 
 Control the primary screen of your Windows PC from an Android phone or another Windows PC. PigDesk includes Tailscale, so you do not need a separate VPN app or router port forwarding.
 
-[Downloads and release notes](https://github.com/ShaXiaozhu/PigDesk/releases) · [Build status](https://github.com/ShaXiaozhu/PigDesk/actions/workflows/clients.yml)
+[Downloads and release notes](https://github.com/ShaXiaozhu/PigDesk/releases)
 
 | Platform | Release file | Role |
 | --- | --- | --- |
@@ -35,10 +35,4 @@ Select **Check for updates** on the home screen. No GitHub token is required. Wi
 
 ## Limitations
 
-This experimental client uses the PD2 protocol, challenge-response authentication and a local loopback connection. Only the primary screen is shared. JPEG frames are limited to 1280 pixels on the longer side and 18 FPS, with at most two frames awaiting acknowledgment. Latency depends on the direct or relayed path. Audio, file transfer, lock-screen login, privilege elevation, secure desktops, system services and complex shortcuts are unsupported. PigDesk has not undergone an independent security audit. Keep another way to recover access to your computer.
-
-## Building and releasing
-
-GitHub Actions uses Flutter 3.29.3, Go 1.25.5 and Python 3. Windows requires Visual Studio C++ and MinGW. Android builds use Linux, JDK 17, Android SDK 35 and NDK 27.2.12479018. Follow the workflow environment, set `VERSION` and `GITHUB_OUTPUT`, then run `python tools/build.py`. Intermediate packages are for testing only.
-
-On the official repository’s main branch, both builds must pass before signing and publishing a prerelease. Update [RELEASE_NOTES.md](RELEASE_NOTES.md) in the release commit. Otherwise the release uses the commit title. Restrict write access to main and store the 32-byte random signing seed as standard Base64 in the Actions secret `PIGDESK_SIGNING_SEED`. Keep an offline backup. Never commit private keys, tokens, real account details or device state.
+Only the primary screen is shared. JPEG frames are limited to 1280 pixels on the longer side and 18 FPS, with at most two frames awaiting acknowledgment. Latency depends on the direct or relayed path. Audio, file transfer, lock-screen login, privilege elevation, secure desktops, system services and complex shortcuts are unsupported. PigDesk has not undergone an independent security audit. Keep another way to recover access to your computer.
