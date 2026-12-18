@@ -49,10 +49,10 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         if: runner.os == 'Linux'
         with:
           distribution: temurin
@@ -99,7 +99,7 @@ jobs:
       APK_SHA: ${{ needs.compile.outputs.apk }}
       ZIP_SHA: ${{ needs.compile.outputs.zip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Fetch exact draft inputs

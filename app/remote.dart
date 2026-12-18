@@ -1,4 +1,4 @@
-part of 'pigdesk.dart';
+part of 'main.dart';
 
 Uint8List _derive(String password,List<int> salt) {
   final bridge = _bridge!;
