@@ -454,6 +454,28 @@ class _RemoteState extends State<_Remote>{
   int bandRow=0,bandCost=0;
   int bandHeaderUs=0,bandBytes=0;
   String lastFullFrame='';
+  String fullResult='',probeRoute='';
+  int probeId=0,probeStart=-1,probeFirst=0,probeNext=0;
+  bool measuring=false;
+  Timer? probeTimeout;
+  bool get canMeasure=>ready&&reuseSupported&&adaptive&&!config.hardware&&clip==null&&
+      monitor&&probeStart<0&&clock.elapsedMilliseconds>=probeNext;
+  void requestFull(){
+    if(!canMeasure)return;
+    syncOptions();
+    probeId=probeId%255+1;
+    probeRoute=route;
+    fullResult=Msg.probeWait.text;
+    probeStart=clock.elapsedMicroseconds;
+    probeNext=clock.elapsedMilliseconds+4000;
+    writeOp(12,0xff00|probeId,25);
+    probeTimeout=Timer(const Duration(seconds:20),()=>endProbe(Msg.probeFail.text));
+  }
+  void endProbe(String result){
+    probeTimeout?.cancel();
+    probeStart=-1;measuring=false;
+    fullResult=result;
+  }
   Offset cursor=const Offset(.5,.5),origin=Offset.zero;
   final touches=<int>{};
   final viewport=GlobalKey();
@@ -559,6 +581,7 @@ class _RemoteState extends State<_Remote>{
     final path=status?['Route'];
     final key=monitor&&!config.hardware?'${path ?? "Unknown"}':'';
     if(key!=samplePath){
+      if(probeStart>=0)endProbe(Msg.probeFail.text);
       routeEpoch++;samplePath=key;lastFullFrame='';
       inputTimes.clear();feedbackMs.clear();
     }
@@ -628,7 +651,7 @@ class _RemoteState extends State<_Remote>{
       config.custom=true;config.w=_prefs['width']!;config.h=_prefs['height']!;config.fps=_prefs['fps']!;
     }
   }
-  @override void dispose(){if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();arrow.dispose();hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
+  @override void dispose(){probeTimeout?.cancel();if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();arrow.dispose();hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
   Future<void> run()async{
     try{
       final port=int.parse(widget.local.split(':').last);
@@ -654,7 +677,7 @@ class _RemoteState extends State<_Remote>{
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         var kind=header>>24;
         final length=header&0xffffff;
-        if(kind>15||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+        if(kind>16||kind==16&&length!=1||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
         // Count from the first band header, never from the previous
         // frame (which would include an idle desktop or a credit wait).
         final headerUs=clock.elapsedMicroseconds;
@@ -665,12 +688,19 @@ class _RemoteState extends State<_Remote>{
         if(kind==13){(kind,data)=unpackRelay(data);}
         if(bandRow!=0&&kind!=12&&kind!=15)throw const FormatException('interrupted bands');
         if(kind==0||kind==3||kind==4||kind==8||kind==9||kind==11)hasBandReference=false;
+        if(kind==16){
+          measuring=probeStart>=0&&data[0]==probeId;
+          continue;
+        }
         if(kind==14){
           frameTag=ByteData.sublistView(data).getUint16(0);
           continue;
         }
         if(kind==12||kind==15){
-          if(bandRow==0){bandHeaderUs=headerUs;bandBytes=0;}
+          if(bandRow==0){
+            bandHeaderUs=headerUs;bandBytes=0;
+            if(measuring)probeFirst=(receivedUs-probeStart)~/1000;
+          }
           bandBytes+=length+4;
           final watch=Stopwatch()..start();
           final y=ByteData.sublistView(data).getUint16(0);
@@ -696,6 +726,14 @@ class _RemoteState extends State<_Remote>{
           bandCost+=watch.elapsedMicroseconds;
           if(bandRow==0){
             hasBandReference=true;send(0);
+            if(measuring){
+              final done=(clock.elapsedMicroseconds-probeStart)~/1000;
+              final received=(receivedUs-probeStart)~/1000;
+              final now=_bridge?.read()['Route']??'Unknown';
+              endProbe(now==samplePath
+                ? '$probeRoute · ${w}×$h · ${(bandBytes/1024).toStringAsFixed(1)} KiB\n${Msg.probeStages.text}\n$probeFirst / $received / $done ms'
+                : Msg.probeFail.text);
+            }
             if(monitor){
               final span=(receivedUs-bandHeaderUs)/1000;
               lastFullFrame='${Msg.bandSpan.text} ${span.toStringAsFixed(1)} ms · ${(bandBytes/1024).toStringAsFixed(1)} KiB';

@@ -209,7 +209,7 @@ func(f *captureState)encodeFrame(p video)[]byte{
   // the reference size. Compare the actual captures across that change.
   key:=p
   key.screenPNG=false;key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
-  if key==f.last{
+  if key==f.last&&(p.bands==nil||!p.bands.force){
    if p.bands!=nil&&p.bands.reuse&&f.patches==0{p.bands.prior=f.previous}
    if p.patch{
     region:=damage(raw,f.previous,p.width,p.height)

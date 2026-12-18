@@ -41,4 +41,6 @@ func TestHostedDesktop(t *testing.T){
  p.deferred=nil
  p.bands=&bandFrame{}
  if cap.capture(p)==nil||len(p.bands.pixels)==0{t.Fatal("lost next refresh")}
+ p.bands=&bandFrame{force:true}
+ if cap.capture(p)==nil||len(p.bands.pixels)!=p.width*p.height*4||p.bands.prior!=nil{t.Fatal("explicit refresh requires all pixels")}
 }

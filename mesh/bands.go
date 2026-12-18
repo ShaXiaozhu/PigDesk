@@ -13,7 +13,7 @@ import (
 
 // The raw surface stays owned by captureState until the synchronous writer
 // finishes. Every band starts on a JPEG MCU boundary. One ACK per image.
-type bandFrame struct{ pixels,prior []byte; encode time.Duration; reuse bool }
+type bandFrame struct{ pixels,prior []byte; encode time.Duration; reuse,force bool }
 type relayWriter struct{
  spare *relayWriter
  flat flatPNG

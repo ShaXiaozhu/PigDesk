@@ -1,0 +1,106 @@
+package mesh
+
+// Frozen v0.1.147 full-frame encoder for paired transport measurements.
+// Both alternatives use exactly the same source pixels and relay pair.
+import(
+ "compress/zlib"
+ "bytes"
+ "image"
+ "image/jpeg"
+ "runtime"
+ "time"
+ "net"
+)
+func(r *relayWriter)baselineBands(c net.Conn,wire *videoWriter,p video)(int,error){
+ img:=&image.RGBA{Pix:p.bands.pixels,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
+ // Bound decoder work on tall displays. Avoid a one-row final image.
+ rows:=max(96,((p.height+127)/128)*16)
+ // Give the first strip the CPU to itself, then overlap the remaining
+ // pair of workers. Each lane owns its buffers through its ordered write.
+ // On every error join the other lane before the GDI surface is reused.
+ if r.spare==nil{r.spare=&relayWriter{}}
+ lanes:=[2]*relayWriter{r,r.spare}
+ ready:=[2]chan encodedBand{make(chan encodedBand,1),make(chan encodedBand,1)}
+ launch:=func(i,y int){
+  go func(){ready[i]<-lanes[i].baselineEncodeBand(img,p,y,rows)}()
+ }
+ band:=r.baselineEncodeBand(img,p,0,rows)
+ if band.end<p.height{launch(1,band.end)}
+ total:=0
+ var encodedUntil time.Time
+ for i:=0;;i=1-i{
+  // Report wall time spent encoding, without double counting overlap.
+  from:=band.started
+  if encodedUntil.After(from){from=encodedUntil}
+  if band.finished.After(from){
+   p.bands.encode+=band.finished.Sub(from)
+   encodedUntil=band.finished
+  }
+  more:=band.end<p.height
+  err:=band.err
+  if err==nil{err=wire.send(c,band.kind,band.data)}
+  if err!=nil{
+   if more{<-ready[1-i]}
+   return total,err
+  }
+  total+=len(band.data)+4
+  if !more{return total,nil}
+  if y:=band.end+rows;y+16<=p.height{launch(i,y)}
+  band=<-ready[1-i]
+ }
+}
+
+
+
+func(r *relayWriter)baselineEncodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
+  end:=min(p.height,y+rows)
+  if p.height-end<16{end=p.height}
+  start:=time.Now()
+  if r.flat.z==nil{r.flat.z,_=zlib.NewWriterLevel(&r.flat.out,3)}
+  r.jpeg.Reset()
+  r.jpeg.Write([]byte{byte(y>>8),byte(y)})
+  strip:=img.SubImage(image.Rect(0,y,p.width,end)).(*image.RGBA)
+  // The previous capture stays pinned until all workers have joined.
+  // Compare every raw byte, including edge rows, before referencing it.
+  if p.bands.reuse&&len(p.bands.prior)==len(img.Pix)&&bytes.Equal(
+   img.Pix[y*img.Stride:end*img.Stride],p.bands.prior[y*img.Stride:end*img.Stride]){
+   height:=end-y
+   return encodedBand{end:end,kind:15,data:[]byte{byte(y>>8),byte(y),byte(height>>8),byte(height)},started:start,finished:time.Now()}
+  }
+  // Race two read-only encoders, never two frames. The candidate must
+  // finish before the capture buffer can be reused, including on error.
+  var candidate chan []byte
+  if p.screenPNG&&runtime.GOMAXPROCS(0)>1&&flatScreen(strip){
+   candidate=make(chan []byte,1)
+   go func(y int){
+    candidate<-r.lossless.smaller(strip,[]byte{byte(y>>8),byte(y)},2097152)
+   }(y)
+  }
+  err:=jpeg.Encode(&r.jpeg,strip,&jpeg.Options{Quality:p.quality})
+  if err!=nil{
+   if candidate!=nil{<-candidate}
+   return encodedBand{end:end,err:err}
+  }
+  kind,data:=r.pack(12,r.jpeg.Bytes())
+  var better []byte
+  if candidate!=nil{
+   better=<-candidate
+   // In parallel mode only the JPEG worker knows the final packed size.
+   // Retry the original RGB path if palette overhead would displace a
+   // previously lossless band.
+   if r.lossless.indexed&&len(better)*100>len(data)*94{
+    better=r.lossless.originalPNG(strip,r.jpeg.Bytes()[:2],len(data))
+   }
+  }else if p.screenPNG&&runtime.GOMAXPROCS(0)==1{
+   better=r.lossless.smaller(strip,r.jpeg.Bytes()[:2],len(data))
+  }
+  if better!=nil&&len(better)*100<=len(data)*94{
+   kind,data=12,better
+  }
+  if y!=0&&p.screenPNG&&!r.lossless.indexed&&flatScreen(strip){
+   raw:=r.flat.encode(strip,r.jpeg.Bytes()[:2])
+   if raw!=nil&&len(raw)*100<=len(data)*94{kind,data=12,raw}
+  }
+  return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
+}
+

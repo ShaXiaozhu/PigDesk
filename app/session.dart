@@ -141,6 +141,12 @@ class _SessionMenuState extends State<_SessionMenu>{
           })),
         SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.monitoring.text),value:h.monitor,
           onChanged:(v)=>change((){h.monitor=v;h.syncOptions();})),
+        if(h.monitor)...[
+          OutlinedButton.icon(onPressed:h.canMeasure?()=>change(h.requestFull):null,
+            icon:const Icon(Icons.speed),label:Text(Msg.measureFull.text)),
+          Text(Msg.probeHelp.text,style:Theme.of(context).textTheme.bodySmall),
+          if(h.fullResult.isNotEmpty)SelectableText(h.fullResult),
+        ],
         if(h.monitor)_monitorControls(h.panelStyle,(k,n)=>change(()=>h.panelStyle[k]=n)),
         if(h.picture!=null||h.hw.visible)...[
           Text('${Msg.scaleView.text} · ${(h.transform.value.getMaxScaleOnAxis()*100).round()}%'),

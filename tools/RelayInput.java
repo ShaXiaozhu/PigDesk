@@ -59,7 +59,7 @@ public class RelayInput {
    }
    int[] frame=new int[1920*1080];
    int[][] reference=new int[4][];
-   for(int pass=0;pass<(live?2:13);pass++){
+   for(int pass=0;pass<(live?5:13);pass++){
     int y=0,total=0;
     long start=System.nanoTime(),first=0,last=0,cpu=0;
     s.getOutputStream().write(1);
@@ -86,7 +86,7 @@ public class RelayInput {
      if(kind!=12||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("band order");
      Bitmap b=BitmapFactory.decodeByteArray(data,2,data.length-2);
      if(b==null||b.getWidth()!=1920)throw new IOException("invalid strip");
-     if(pass>=4)b.getPixels(frame,y*1920,1920,0,0,1920,b.getHeight());
+     if(!live&&pass>=4)b.getPixels(frame,y*1920,1920,0,0,1920,b.getHeight());
      y+=b.getHeight();
      b.recycle();
      cpu+=System.nanoTime()-last;

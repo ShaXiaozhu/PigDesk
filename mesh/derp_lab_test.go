@@ -19,7 +19,7 @@ import (
 )
 
 // Test-only pair with fresh node identities, no user tailnet, no real
-// desktop. Bound the relay workload to two synthetic 1080p frames.
+// desktop. Bound the relay workload to five synthetic 1080p frames.
 type labPeer struct{
  k key.NodePrivate
  remote key.NodePublic
@@ -59,9 +59,9 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
  stop:=context.AfterFunc(ctx,func(){a.client.Close();b.client.Close()})
  defer stop()
  p:=editorVideo()
- var w relayWriter
+ var w,old relayWriter
  if _,err=conn.Write([]byte{1});err!=nil{return}
- for i:=0;i<2;i++{
+ for i:=0;i<5;i++{
   var req [1]byte
   if _,err=io.ReadFull(conn,req[:]);err!=nil{return}
   stamp:=time.Now()
@@ -70,7 +70,11 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
   if e!=nil||!bytes.Equal(incoming,[]byte{byte(i)}){t.Log("Tokyo relay request",e);return}
   requestTime:=time.Since(stamp)
   sink:=&wireSink{}
-  n,e:=w.bands(sink,&videoWriter{},p)
+  encode:=w.bands
+  label:="148"
+  if i==1||i==4{encode=old.baselineBands;label="147"}
+  if i==0{label="warmup"}
+  n,e:=encode(sink,&videoWriter{},p)
   if e!=nil||n>600000{t.Fatal("frame encode",n,e)}
   data:=sink.payload.Bytes()
   for off:=0;off<n;off+=12000{
@@ -86,6 +90,6 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
    if _,e=conn.Write(part[4:]);e!=nil{return}
    off=end
   }
-  t.Logf("Tokyo relay request=%v frame=%d verified=%d elapsed=%v",requestTime,i,n,time.Since(stamp))
+  t.Logf("Tokyo relay version=%s request=%v frame=%d verified=%d elapsed=%v",label,requestTime,i,n,time.Since(stamp))
  }
 }

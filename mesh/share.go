@@ -82,6 +82,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  initial:=make(chan struct{},1)
  preset:=1
  var stamp uint16
+ var refreshToken byte
+ var refreshAfter time.Time
  var requested options
  var current,bounds display
  defer endEncode()
@@ -142,7 +144,16 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    }else if valid && b[0]==12{
     // A capability prelude followed by the legacy flags keeps the
     // first frame compatible with v143, which only understands flag 9.
-    if b[4]==25{wantPNG=true;n.mu.Unlock();continue}
+    // The existing PNG prelude is a no-op for v147 once negotiated.
+    // Reserve display 255 (not a valid index) for one tagged full refresh.
+    if b[4]==25{
+     if b[1]==255&&b[2]!=0&&b[3]==0&&wantReuse&&wantTiming&&requested.adaptive&&requested.patch&&!requested.avc&&time.Now().After(refreshAfter){
+      refreshToken=b[2]
+      refreshAfter=time.Now().Add(3*time.Second)
+      select{case changed<-struct{}{}:default:}
+     }
+     wantPNG=true;n.mu.Unlock();continue
+    }
     wantReuse=b[4]==63
     if b[4]!=9{wantPNG=b[4]==31||wantReuse}
     wantBands=b[4]==9||b[4]==15||b[4]==31||wantReuse
@@ -311,6 +322,11 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   focusRequest=editQuery{}
   timing,relay,atlas,separate,scroll:=wantTiming,relayed,wantAtlas,wantArrow,wantScroll
   bands,lossless,reuse:=wantBands,wantPNG,wantReuse
+  var probe byte
+  if !preview&&refreshToken!=0{
+   if wantReuse&&wantTiming&&requested.adaptive&&requested.patch&&!requested.avc&&wantAtlas{probe=refreshToken}
+   refreshToken=0
+  }
   opts:=requested
   idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
   n.mu.Unlock()
@@ -375,6 +391,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
   p.screenPNG=compact&&lossless&&(guard.level>0||frame==0)
   if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
+  if probe!=0{
+   p.bands=&bandFrame{force:true}
+  }
   img:=grab(p)
   forceDrain=deferred
   captureElapsed:=time.Since(captureStart)
@@ -430,6 +449,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   priorPNG=p.screenPNG
   if priorBands{
    var err error
+   if probe!=0&&packet(c,16,[]byte{probe})!=nil{return}
    size,err=transport.bands(c,&wire,p)
    if err!=nil{return}
    maxCapture=max(maxCapture,captureElapsed+p.bands.encode)
