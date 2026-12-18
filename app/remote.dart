@@ -87,7 +87,7 @@ class DesktopLayers extends ChangeNotifier {
       tile.dispose();throw const FormatException('tile');
     }
     final at=Offset(x.toDouble(),y.toDouble());
-    final region=at & Size(tile.width.toDouble(),tile.height.toDouble());
+    final region=at & ui.Size(tile.width.toDouble(),tile.height.toDouble());
     _tiles.removeWhere((t){
       if(t.$2.dx<x||t.$2.dy<y||t.$2.dx+t.$1.width>region.right||t.$2.dy+t.$1.height>region.bottom)return false;
       _area-=t.$1.width*t.$1.height;t.$1.dispose();return true;
@@ -97,7 +97,7 @@ class DesktopLayers extends ChangeNotifier {
       replace(snapshot());
     }else{notifyListeners();}
   }
-  void draw(ui.Canvas canvas,Size size,{bool exact=false}){
+  void draw(ui.Canvas canvas,ui.Size size,{bool exact=false}){
     final img=base;
     if(img==null)return;
     canvas.save();
@@ -111,7 +111,7 @@ class DesktopLayers extends ChangeNotifier {
     final img=base!;
     if(_tiles.isEmpty)return img.clone();
     final rec=ui.PictureRecorder();
-    draw(ui.Canvas(rec),Size(img.width.toDouble(),img.height.toDouble()),exact:true);
+    draw(ui.Canvas(rec),ui.Size(img.width.toDouble(),img.height.toDouble()),exact:true);
     final pic=rec.endRecording();
     try{return pic.toImageSync(img.width,img.height);}finally{pic.dispose();}
   }
@@ -124,7 +124,7 @@ class DesktopLayers extends ChangeNotifier {
 class _DesktopPainter extends CustomPainter {
   final DesktopLayers layers;
   _DesktopPainter(this.layers):super(repaint:layers);
-  @override void paint(Canvas canvas,Size size)=>layers.draw(canvas,size);
+  @override void paint(Canvas canvas,ui.Size size)=>layers.draw(canvas,size);
   @override bool shouldRepaint(_DesktopPainter old)=>old.layers!=layers;
 }
 class _Remote extends StatefulWidget {
