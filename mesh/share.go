@@ -68,7 +68,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  defer func(){n.mu.Lock();n.active=false;n.info.Channel=0;n.info.Pending=0;n.inbox=nil;n.outbox=nil;n.mu.Unlock()}()
  if _,e:=c.Write([]byte{1});e!=nil{return}
  c.SetDeadline(time.Time{})
- var negotiated,wantSound,wantTiming,relayed,wantAtlas bool
+ var negotiated,wantSound,wantTiming,relayed,wantAtlas,wantArrow bool
  preset:=1
  var stamp uint16
  var requested options
@@ -115,7 +115,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     requested.width=int(binary.BigEndian.Uint16(b[1:]))
     requested.height=int(binary.BigEndian.Uint16(b[3:]))
    }else if valid && b[0]==12{
-    if b[4]==1{n.info.Channel=n.serial}
+    if b[4]==1||b[4]==3{n.info.Channel=n.serial}
+    wantArrow=b[4]==3
     requested.extended=true;requested.index=int(b[1]);requested.fps=int(b[2])
     requested.avc=b[3]&1!=0;requested.hide=b[3]&2!=0;requested.fast=b[3]&4!=0
     requested.patch=requested.fast&&b[3]&8!=0
@@ -152,6 +153,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var window frameWindow
  var guard linkGuard
  var wire videoWriter
+ var arrow,lastArrow [5]byte
  var lastVideo,lastChange time.Time
  var motionLevel int
  var lastScale time.Time
@@ -204,7 +206,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if channel!=0&&len(n.outbox)>0{post=n.outbox[0];n.outbox=n.outbox[1:]}
   token:=focusRequest
   focusRequest=0
-  timing,relay,atlas:=wantTiming,relayed,wantAtlas
+  timing,relay,atlas,separate:=wantTiming,relayed,wantAtlas,wantArrow
   opts:=requested
   idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
   n.mu.Unlock()
@@ -222,6 +224,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if len(list)==0{area=display{0,0,1920,1080};list=[]display{area}}
   p,layout:=opts.resolve(list,profiles[idx])
   p.atlas=atlas&&p.patch&&!p.avc
+  if separate&&p.atlas&&!p.hide&&p.adaptive{p.cursor=&arrow}else{arrow=[5]byte{}}
   period=time.Second/time.Duration(p.fps)
   next=time.Now().Add(period)
   guard.configure(p.patch&&p.adaptive&&!p.avc,relay,time.Now())
@@ -271,6 +274,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   img:=grab(p)
   maxCapture=max(maxCapture,time.Since(captureStart))
   if img==nil||len(img)>0xffffff{return}
+  if arrow!=lastArrow{
+   if packet(c,10,arrow[:])!=nil{return}
+   lastArrow=arrow
+  }
   if len(img)==0{
    if !p.fast||p.avc||frame==0{return}
    if post!=nil&&packet(c,5,post)!=nil{return}
@@ -292,6 +299,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if p.atlas&&len(img)>6&&img[0]=='P'&&img[1]=='A'{
    kind=9;img=img[2:]
   }
+  if atlas{layout[7]|=4}
   if channel!=0{layout[7]|=2}
   if opts.extended && string(layout)!=prev{
    if packet(c,3,layout)!=nil{return}

@@ -60,6 +60,11 @@ func(g linkGuard) drain(w *frameWindow)bool{
  // deltas may still overlap so a high propagation delay needn't stop them.
  budget:=[5]int{0,98304,49152,24576,16384}[g.level]
  pending:=0
- for i:=0;i<w.count;i++{pending+=w.slots[(w.head+i)%len(w.slots)].size}
- return pending>=budget||w.count>=2
+ tiny:=true
+ for i:=0;i<w.count;i++{
+  s:=w.slots[(w.head+i)%len(w.slots)]
+  pending+=s.size
+  tiny=tiny&&s.small
+ }
+ return pending>=budget||(!tiny&&w.count>=2)
 }

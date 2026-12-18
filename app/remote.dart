@@ -162,6 +162,31 @@ class _DesktopPainter extends CustomPainter {
   @override void paint(Canvas canvas,ui.Size size)=>layers.draw(canvas,size);
   @override bool shouldRepaint(_DesktopPainter old)=>old.layers!=layers;
 }
+class SessionProbes {
+  final _sent=<int,int>{};
+  int _stamp=0;
+  int start(int now){
+    _stamp=_stamp%65535+1;
+    if(_sent.length>=32)_sent.remove(_sent.keys.first);
+    _sent[_stamp]=now;
+    return _stamp;
+  }
+  int? finish(int stamp,int now){
+    final start=_sent.remove(stamp);
+    if(start==null||now<start||now-start>25000)return null;
+    return now-start;
+  }
+}
+class _ArrowPaint extends CustomPainter{
+  const _ArrowPaint();
+  @override void paint(Canvas canvas,ui.Size size){
+    final path=ui.Path()..moveTo(1,1)..lineTo(1,17)..lineTo(5,13)
+      ..lineTo(8,20)..lineTo(11,18.5)..lineTo(8,12)..lineTo(14,12)..close();
+    canvas.drawPath(path,ui.Paint()..color=Colors.black..style=ui.PaintingStyle.stroke..strokeWidth=2);
+    canvas.drawPath(path,ui.Paint()..color=Colors.white);
+  }
+  @override bool shouldRepaint(_ArrowPaint old)=>false;
+}
 class _Remote extends StatefulWidget {
   final String local,password,name,ticket;
   const _Remote(this.local,this.password,this.name,this.ticket);
@@ -344,7 +369,9 @@ class _RemoteState extends State<_Remote>{
   final clock=Stopwatch()..start();
   final panelStyle=Map.of(_prefs);
   Timer? ping;
-  int stamp=0,lastPing=0;
+  final probes=SessionProbes();
+  final arrow=ValueNotifier<Offset?>(null);
+  bool arrowSupported=false;
   Offset cursor=const Offset(.5,.5),origin=Offset.zero;
   final touches=<int>{};
   final viewport=GlobalKey();
@@ -421,10 +448,9 @@ class _RemoteState extends State<_Remote>{
       final ms=status?['PathMS'];
       if(ms is int&&ms>0)route+=' · ${Msg.pathProbe.text} $ms ms';
     }
-    lastPing=clock.elapsedMilliseconds;
-    stamp=stamp%65535+1;
+    final stamp=probes.start(clock.elapsedMilliseconds);
     send(11,config.w,config.h);
-    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|(clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|(monitor?8192:0)|(path=='Relay'?16384:0)|1);
+    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|(clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|(monitor?8192:0)|(path=='Relay'?16384:0)|(arrowSupported?3:1));
     send(10,(quality<<8)|(listen?1:0),stamp);
   });
   void updateOptions(VoidCallback fn){
@@ -475,7 +501,7 @@ class _RemoteState extends State<_Remote>{
       config.custom=true;config.w=_prefs['width']!;config.h=_prefs['height']!;config.fps=_prefs['fps']!;
     }
   }
-  @override void dispose(){if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
+  @override void dispose(){if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();arrow.dispose();hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
   Future<void> run()async{
     try{
       final port=int.parse(widget.local.split(':').last);
@@ -501,10 +527,16 @@ class _RemoteState extends State<_Remote>{
       while(mounted){
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         final kind=header>>24,length=header&0xffffff;
-        if(kind>9||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+        if(kind>10||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
         final data=await reader.take(length);
         if(!mounted)return;
         meter.bytes+=length+4;
+        if(kind==10){
+          if(!arrowSupported||data[0]>1)throw const FormatException('pointer');
+          final cursorData=ByteData.sublistView(data);
+          arrow.value=data[0]==0?null:Offset(cursorData.getUint16(1)/65535,cursorData.getUint16(3)/65535);
+          continue;
+        }
         if(kind==7){
           if(picture==null||data[0]!=0)throw FormatException('repeat');
           if(clip!=null&&lastJpeg!=null&&picture!=null&&!clip!.add(lastJpeg!,picture!.width,picture!.height))saveClip();
@@ -533,6 +565,7 @@ class _RemoteState extends State<_Remote>{
           layoutChanged=true;
           channel=data.length>=8&&(data[7]&2)!=0;
           if(!config.readLayout(data))throw FormatException('screen');
+          if(!arrowSupported&&data[7]&4!=0){arrowSupported=true;syncOptions();}
           continue;
         }
         if(kind==2){
@@ -541,9 +574,9 @@ class _RemoteState extends State<_Remote>{
             final stats=ByteData.sublistView(data);
             capturePeak=stats.getUint16(4);gatePeak=stats.getUint16(6);
           }else{capturePeak=null;gatePeak=null;}
-          if(lastPing>=0&&ByteData.sublistView(data).getUint16(2)==stamp){
-            meter.rtt=clock.elapsedMilliseconds-lastPing;
-            lastPing=-1; // Ignore repeated status packets echoing an old probe.
+          final rtt=probes.finish(ByteData.sublistView(data).getUint16(2),clock.elapsedMilliseconds);
+          if(rtt!=null){
+            meter.rtt=rtt;
             if(listen&&data[1]<=3)soundStatus=data[1];
           }
           continue;
@@ -778,6 +811,11 @@ class _RemoteState extends State<_Remote>{
         onPointerCancel:(_)=>cancelGesture(),
         child:Stack(fit:StackFit.expand,children:[
           textureShown&&hw.id!=null&&hw.visible?Texture(textureId:hw.id!):RepaintBoundary(child:CustomPaint(painter:_DesktopPainter(layers),willChange:true)),
+          IgnorePointer(child:ValueListenableBuilder<Offset?>(valueListenable:arrow,
+            builder:(_,pos,child)=>pos==null||config.hide?const SizedBox.shrink():Stack(children:[
+              Positioned(left:pos.dx*size.maxWidth-1,top:pos.dy*size.maxHeight-1,
+                child:const CustomPaint(size:ui.Size(16,22),painter:_ArrowPaint()))
+            ]))),
           if(mobileIme)IgnorePointer(child:ValueListenableBuilder<Offset?>(valueListenable:pointerPreview,
             builder:(_,pos,child)=>pos==null?const SizedBox.shrink():Stack(children:[
               Positioned(left:pos.dx*size.maxWidth-8,top:pos.dy*size.maxHeight-8,

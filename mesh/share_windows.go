@@ -65,7 +65,7 @@ static void rgbaCopy(unsigned char* pixels,const unsigned char* src,int n){
   pixels[i*4]=src[i*4+2];pixels[i*4+1]=src[i*4+1];pixels[i*4+2]=src[i*4];pixels[i*4+3]=255;
  }
 }
-static int screen(FrameStore* f,unsigned char* pixels,int left,int top,int w,int h,int sw,int sh,int hide) {
+static int screen(FrameStore* f,unsigned char* pixels,int left,int top,int w,int h,int sw,int sh,int hide,unsigned char* arrow) {
  if(w<1||h<1||sw<1||sh<1)return 0;
  HDC dc=GetDC(NULL);
  if(!dc)return 0;
@@ -75,8 +75,18 @@ static int screen(FrameStore* f,unsigned char* pixels,int left,int top,int w,int
        StretchBlt(f->mem,0,0,sw,sh,dc,left,top,w,h,SRCCOPY|CAPTUREBLT);
   if(copied){
    CURSORINFO ci={0};ci.cbSize=sizeof(ci);
-   if(!hide && GetCursorInfo(&ci) && (ci.flags&CURSOR_SHOWING))
-    DrawIconEx(f->mem,(ci.ptScreenPos.x-left)*sw/w,(ci.ptScreenPos.y-top)*sh/h,ci.hCursor,20,20,0,NULL,DI_NORMAL);
+   if(!hide && GetCursorInfo(&ci) && (ci.flags&CURSOR_SHOWING)){
+    int x=ci.ptScreenPos.x-left,y=ci.ptScreenPos.y-top;
+    if(arrow && ci.hCursor==LoadCursorW(NULL,MAKEINTRESOURCEW(32512))){
+     if(x>=0 && x<w && y>=0 && y<h){
+      unsigned int u=(unsigned int)((int64_t)x*65535/(w>1?w-1:1));
+      unsigned int v=(unsigned int)((int64_t)y*65535/(h>1?h-1:1));
+      arrow[0]=1;arrow[1]=u>>8;arrow[2]=u;arrow[3]=v>>8;arrow[4]=v;
+     }
+    }else{
+     DrawIconEx(f->mem,x*sw/w,y*sh/h,ci.hCursor,20,20,0,NULL,DI_NORMAL);
+    }
+   }
    GdiFlush();
    rgbaCopy(pixels,(const unsigned char*)f->data,sw*sh);
    ok=1;
@@ -154,7 +164,9 @@ func(f *captureState)capture(p video)[]byte{
  raw:=f.current
  var hide C.int
  if p.hide{hide=1}
- if C.screen(&f.surface,(*C.uchar)(&raw[0]),C.int(p.x),C.int(p.y),C.int(p.w),C.int(p.h),C.int(p.width),C.int(p.height),hide)==0{return nil}
+ var arrow *C.uchar
+ if p.cursor!=nil{*p.cursor=[5]byte{};arrow=(*C.uchar)(&p.cursor[0])}
+ if C.screen(&f.surface,(*C.uchar)(&raw[0]),C.int(p.x),C.int(p.y),C.int(p.w),C.int(p.h),C.int(p.width),C.int(p.height),hide,arrow)==0{return nil}
  full:=image.Rect(0,0,p.width,p.height)
  rect:=full
  if p.fast&&!p.avc{

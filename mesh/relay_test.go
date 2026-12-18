@@ -121,3 +121,19 @@ func TestDocumentLink(t *testing.T){
   if adaptive>=fixed{t.Fatal("no gain")}
  }
 }
+
+func TestSmallUpdatesShareGuardBudget(t *testing.T){
+ g:=linkGuard{enabled:true,level:4}
+ w:=frameWindow{}
+ w.pace.expand=true
+ for i:=0;i<4;i++{
+  if g.drain(&w)||w.blocked(){t.Fatal("premature small update stall",i)}
+  w.push(9,1200,true,time.Unix(0,0))
+ }
+ if !w.blocked(){t.Fatal("patch credit cap")}
+ w=frameWindow{}
+ w.pace.expand=true
+ w.push(9,8192,true,time.Unix(0,0))
+ w.push(8,8192,true,time.Unix(0,0))
+ if !g.drain(&w){t.Fatal("missing byte cap")}
+}

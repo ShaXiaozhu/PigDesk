@@ -1,13 +1,13 @@
 ## 简体中文
 
-- 连接已核验的电脑时，PigDesk 会在后台探测直连路径。尚未直连时逐步降低重试频率，保留可用的中继连接。能否直连取决于两端网络。
-- 性能监控新增「路径探测」，显示独立小包的往返时间。「会话往返」仍反映远控会话内的响应。两者都不代表点击到画面上屏的完整耗时。
-- JPEG 模式下，光标、文字等分散变化可以打包成一张小图发送，无需重传中间的大块静止区域。大面积变化时沿用原来的刷新方式。
-- 建议两端同步升级以启用分块打包。旧客户端、录像和 H.264 会话继续使用原有画面格式。
+- 两端升级并开启低延迟自适应后，JPEG 局部刷新可单独传送普通箭头的位置。桌面内容不变时，移动箭头无需重发背景。特殊光标、录像和 H.264 仍使用原方式。
+- 慢连接上，回包稳定的小块更新可在字节限制内连续发送。大图仍受限，减少旧画面积压。
+- 修复慢回包被下一次探测覆盖、会话往返可能一直显示「—」的问题。普通箭头单独更新不计入桌面 FPS。
+- 本版包含后台直连路径探测和分散变化区域打包。底层网络不允许直连时仍会使用中继。
 
 ## English
 
-- PigDesk now probes for direct paths in the background when connecting to a verified computer. Retries slow down if a direct path is unavailable, and the relay remains usable. Connectivity depends on both networks.
-- The performance overlay now shows the round trip of a separate small path probe alongside session response time. Neither measures the full delay from input to display.
-- In JPEG mode, scattered cursor and text changes can travel in one small image without retransmitting the unchanged area between them. Larger changes use the existing refresh method.
-- Update both ends to enable tile packing. Older clients, recording and H.264 sessions retain their existing frame format.
+- With both ends updated and adaptive low latency enabled, JPEG patch mode can send standard arrow positions separately without retransmitting a static background. Special cursors, recording and H.264 keep their previous behavior.
+- Small updates with steady acknowledgments can overlap within a byte budget on slow links. Large pending frames still limit queuing.
+- Late replies now retain their original timestamps so session round trips can be reported beyond the next probe. Standalone arrow movement does not count toward desktop FPS.
+- Includes background direct-path probing and sparse tile packing. Relay remains available when the network prevents direct connections.

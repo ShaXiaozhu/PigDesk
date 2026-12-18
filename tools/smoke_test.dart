@@ -6,6 +6,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk/main.dart';
 import 'package:pigdesk/pig_update.dart';
 void main(){
+ test('late session probes retain their original timestamps',(){
+   final probes=SessionProbes();
+   final first=probes.start(0);
+   probes.start(2000);probes.start(4000);probes.start(6000);
+   expect(probes.finish(first,6207),6207);
+   expect(probes.finish(first,6400),isNull);
+   final stale=probes.start(7000);
+   for(int i=0;i<32;i++){probes.start(8000+i);}
+   expect(probes.finish(stale,9000),isNull);
+ });
  test('only buffered complete JPEG can supersede a full frame',(){
    final packet=Uint8List.fromList([7,0,0,0,4,255,216,255,217]);
    expect(completeJpegAhead(packet,1),isTrue);
