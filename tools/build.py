@@ -41,7 +41,12 @@ dev_dependencies:
     sdk: flutter
 flutter:
   uses-material-design: true
+  assets:
+    - branding/PigDesk.png
 """)
+brand=Path('branding')
+(root/'branding').mkdir(exist_ok=True)
+shutil.copy2(brand/'PigDesk.png',root/'branding/PigDesk.png')
 for p in Path('app').glob('*.dart'):
     save(root/'lib'/('main.dart' if p.name=='pigdesk.dart' else p.name),p.read_text(encoding='utf8').replace('@VERSION@',version))
 save(root/'analysis_options.yaml','analyzer:\n  errors:\n    deprecated_member_use: ignore\n')
@@ -52,6 +57,7 @@ run('dart','analyze','--no-fatal-warnings','lib',cwd=root)
 run('flutter','test',cwd=root)
 if win:
     runner=root/'windows/runner'
+    shutil.copy2(brand/'app_icon.ico',runner/'resources/app_icon.ico')
     f=runner/'flutter_window.cpp'
     edit(f,'#include "flutter_window.h"','#include "flutter_window.h"\n#include <windows.h>\n'+Path('app/tray.inc').read_text().replace('pigMainWindow = false','pigMainWindow = true'))
     edit(f,'// Give Flutter','if (PigTray(hwnd,message,wparam,lparam)) return 0;\n  // Give Flutter')
@@ -68,12 +74,17 @@ if win:
         for p in sorted(dist.rglob('*')):
             if p.is_file() and p.suffix.lower() not in ('.pdb','.lib','.exp'):z.write(p,p.relative_to(dist))
     with zipfile.ZipFile(artifact) as z:
+        assert z.read('data/flutter_assets/branding/PigDesk.png')==(brand/'PigDesk.png').read_bytes()
         assert not z.testzip() and {'pigdesk.exe','pigupdate.exe','pigdesk.dll','data/app.so','flutter_windows.dll'}<=set(z.namelist())
 else:
     run('go','test','-mod=mod','./mesh')
     run('bash','build-native.sh','android-arm64')
     a=root/'android/app'
     main=a/'src/main'
+    for density in ['mdpi','hdpi','xhdpi','xxhdpi','xxxhdpi']:
+        dest=main/'res'/('mipmap-'+density)/'ic_launcher.png'
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(brand/(density+'.png'),dest)
     libs=main/'jniLibs/arm64-v8a'
     libs.mkdir(parents=True,exist_ok=True)
     shutil.copy2('out/libpigdesk.so',libs)
@@ -113,6 +124,7 @@ class MainActivity : FlutterActivity() {
     artifact=out/'PigDesk.apk'
     shutil.copy2(root/'build/app/outputs/flutter-apk/app-release.apk',artifact)
     with zipfile.ZipFile(artifact) as z:
+        assert z.read('assets/flutter_assets/branding/PigDesk.png')==(brand/'PigDesk.png').read_bytes()
         assert not z.testzip() and {'lib/arm64-v8a/'+x for x in ['libpigdesk.so','libapp.so','libflutter.so']}<=set(z.namelist())
 digest=hashlib.sha256(artifact.read_bytes()).hexdigest()
 with open(os.environ['GITHUB_OUTPUT'],'a') as f:

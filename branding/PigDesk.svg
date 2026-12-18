@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="PigDesk">
+ <defs>
+  <linearGradient id="spectrum" gradientUnits="userSpaceOnUse" x1="61" y1="214" x2="450" y2="280">
+   <stop stop-color="#12eafa"/><stop offset=".21" stop-color="#00b1ff"/><stop offset=".48" stop-color="#0063ff"/><stop offset=".72" stop-color="#3726ff"/><stop offset="1" stop-color="#b309ff"/>
+  </linearGradient>
+  <linearGradient id="gloss" gradientUnits="userSpaceOnUse" x1="355" y1="77" x2="303" y2="224">
+   <stop stop-color="#f3bcff" stop-opacity=".25"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+  </linearGradient>
+  <path id="monitor" fill-rule="evenodd" d="M95 134 Q103 103 116 83 C129 63 147 76 189 119 H323 C365 76 383 63 396 83 Q409 103 417 134 Q456 151 456 195 V317 Q456 387 386 387 H286 Q289 410 299 410 H332 A13 13 0 0 1 332 436 H180 A13 13 0 0 1 180 410 H213 Q223 410 226 387 H126 Q56 387 56 317 V195 Q56 151 95 134 Z M130 160 Q97 160 97 193 V315 Q97 349 131 349 H381 Q415 349 415 315 V193 Q415 160 382 160 Z M210 243 A15 15 0 0 1 240 243 V276 A15 15 0 0 1 210 276 Z M272 243 A15 15 0 0 1 302 243 V276 A15 15 0 0 1 272 276 Z"/>
+ </defs>
+ <rect width="512" height="512" rx="102" fill="white"/>
+ <use href="#monitor" fill="url(#spectrum)"/>
+ <use href="#monitor" fill="url(#gloss)"/>
+</svg>

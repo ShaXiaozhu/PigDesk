@@ -701,7 +701,10 @@ class _HomeState extends State<Home>{
   @override Widget build(BuildContext context){
     Localizations.localeOf(context);
     return Scaffold(
-    appBar:AppBar(title:const Text('PigDesk',style:TextStyle(fontWeight:FontWeight.w700)),
+    appBar:AppBar(titleSpacing:12,title:Row(children:[
+      Image.asset('branding/PigDesk.png',width:32,height:32,excludeFromSemantics:true),
+      const SizedBox(width:8),
+      const Flexible(child:FittedBox(fit:BoxFit.scaleDown,child:Text('PigDesk',style:TextStyle(fontWeight:FontWeight.w700))))]),
       actions:[PigDeskButton(),LanguageMenu(),IconButton(tooltip:Msg.updates.fmt(pigVersion),onPressed:()=>checkPigUpdate(context),icon:const Icon(Icons.system_update_alt)),const SizedBox(width:8)]),
     body:SafeArea(child:Align(alignment:Alignment.topCenter,child:ConstrainedBox(
       constraints:const BoxConstraints(maxWidth:960),child:Column(children:[

@@ -1,3 +1,5 @@
+<img src="branding/PigDesk.png" width="88" height="88" alt="PigDesk">
+
 # PigDesk
 
 [简体中文](README.md) · [繁體中文](README.zh-Hant.md) · [English](README.en.md)
