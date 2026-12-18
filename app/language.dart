@@ -1,0 +1,246 @@
+import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
+import 'dart:ffi';
+import 'package:ffi/ffi.dart';
+import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+
+enum Language {
+  hans(Locale.fromSubtags(languageCode:'zh',scriptCode:'Hans'), '简体中文'),
+  hant(Locale.fromSubtags(languageCode:'zh',scriptCode:'Hant'), '繁體中文'),
+  en(Locale('en'), 'English');
+  const Language(this.locale,this.label);
+  final Locale locale;
+  final String label;
+}
+Language resolveLanguage(List<Locale> locales) {
+  for (final l in locales) {
+    if(l.languageCode=='en')return Language.en;
+    if(l.languageCode!='zh')continue;
+    if(l.scriptCode=='Hans')return Language.hans;
+    if(l.scriptCode=='Hant'||const {'HK','TW','MO'}.contains(l.countryCode))return Language.hant;
+    return Language.hans;
+  }
+  return Language.en;
+}
+
+Language currentLang=Language.hans;
+final selection=ValueNotifier<String>('system');
+void syncLanguage(){
+  final id=selection.value;
+  currentLang=id=='system'?resolveLanguage(PlatformDispatcher.instance.locales):Language.values.byName(id);
+  if(Platform.isWindows){
+    final name='PIGDESK_UI_LANG'.toNativeUtf16(), value=currentLang.name.toNativeUtf16();
+    try{
+      DynamicLibrary.open('kernel32.dll').lookupFunction<
+        Int32 Function(Pointer<Utf16>,Pointer<Utf16>),int Function(Pointer<Utf16>,Pointer<Utf16>)>(
+        'SetEnvironmentVariableW')(name,value);
+    }finally{malloc.free(name);malloc.free(value);}
+  }
+}
+
+Future<File> languageFile()async=>File('${(await getApplicationSupportDirectory()).path}/language.txt');
+Future<void> loadLanguage()async{
+  try{
+    final id=(await (await languageFile()).readAsString()).trim();
+    if(Language.values.any((l)=>l.name==id)) selection.value=id;
+  }catch(_){}
+  syncLanguage();
+}
+class LanguageMenu extends StatelessWidget{
+  const LanguageMenu({super.key});
+  @override Widget build(BuildContext context)=>PopupMenuButton<String>(
+    icon:const Icon(Icons.language),tooltip:Msg.language.text,
+    onSelected:(id)async{
+      selection.value=id;
+      syncLanguage();
+      try{
+        final file=await languageFile();
+        await file.parent.create(recursive:true);
+        await file.writeAsString(id,flush:true);
+      }catch(_){
+        if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(Msg.saveError.text)));
+      }
+    },
+    itemBuilder:(_)=>[
+      CheckedPopupMenuItem(value:'system',checked:selection.value=='system',child:Text(Msg.system.text)),
+      for(final l in Language.values)CheckedPopupMenuItem(value:l.name,checked:selection.value==l.name,child:Text(l.label)),
+    ]);
+}
+
+String statusText(dynamic state)=>switch(state){
+  'NeedsLogin'=>Msg.loginRequired.text,
+  'NeedsMachineAuth'=>Msg.authorization.text,
+  'NoState'||'Starting'||null||''=>Msg.starting.text,
+  'Start failed'=>Msg.startError.text,
+  'Local API failed'=>Msg.localError.text,
+  'Status unavailable'=>Msg.unknownStatus.text,
+  'Listen failed'=>Msg.listenError.text,
+  'Stopped'=>Msg.stopped.text,
+  _=>state.toString(),
+};
+String sessionText(String line){
+  final fields=line.split('|');
+  if(fields.length!=4)return line;
+  final direction=fields[1]=='in'?Msg.incoming.text:Msg.outgoing.text;
+  final reason=fields[2]=='end'?Msg.ended.text:fields[2]=='io'?Msg.interrupted.text:Msg.osError.fmt(fields[2]);
+  return [fields.first,direction,reason,Msg.bytes.fmt(fields.last)].join(' · ');
+}
+enum Msg {
+
+  scanCode("扫描电脑上的 PigDesk 二维码", "掃描電腦上的 PigDesk QR Code", "Scan the PigDesk QR code on your PC"),
+  myDevices("Tailscale · 我的设备", "Tailscale · 我的裝置", "Tailscale · My devices"),
+  devices("设备", "裝置", "Devices"),
+  unnamed("未命名设备", "未命名裝置", "Unnamed device"),
+  camera("未获得相机权限，请从列表选择电脑。", "無相機權限，請從清單選取電腦。", "Camera access unavailable. Choose a computer from the list."),
+  invalidQR("二维码无效，或设备不在当前私网中。", "QR Code 無效，或裝置不在目前的私人網路中。", "Invalid QR code or device outside this network."),
+  firstLogin("首次连接 · {0}", "首次連線 · {0}", "First connection · {0}"),
+  editLogin("管理密码 · {0}", "管理密碼 · {0}", "Manage password · {0}"),
+  connectingTo("正在连接 {0}", "正在連線至 {0}", "Connecting to {0}"),
+  trusted("固定密码仅加密保存在本机。请在可信设备上使用。", "固定密碼只會加密儲存在本機。請在可信任的裝置上使用。", "The password is encrypted and stored only on this device. Use a trusted device."),
+  password("这台电脑的固定访问密码", "這台電腦的固定存取密碼", "Access password for this computer"),
+  autoConnect("打开应用时自动连接此电脑", "開啟應用程式時自動連線至此電腦", "Connect to this PC at startup"),
+  forget("清除密码", "清除密碼", "Forget password"),
+  cancel("取消", "取消", "Cancel"),
+  saveConnect("保存并连接", "儲存並連線", "Save and connect"),
+  updatePassword("更新密码", "更新密碼", "Update password"),
+  saved("已保存。如提示密码错误，请在设备旁修改。", "已儲存。如密碼錯誤，請從裝置選單修改。", "Saved. If the password is incorrect, edit it in the device menu."),
+  forgot("已清除该电脑密码", "已清除此電腦的密碼", "Password removed"),
+  vaultError("本机密钥库操作失败，可清除后重试。", "本機金鑰庫操作失敗，請清除密碼後重試。", "Could not access secure storage. Clear the saved password and try again."),
+  clearError("本机数据清除失败，请检查应用存储。", "無法清除本機資料，請檢查應用程式儲存空間。", "Could not clear local data. Check app storage."),
+  changed("无法读取密码或连接已变化，请重新选择设备。", "無法讀取密碼或連線已變更，請重新選取裝置。", "Password unavailable or connection changed. Select the device again."),
+  timeout("等待电脑上线超时，请手动选择。", "等待電腦上線逾時，請手動選取。", "Timed out waiting for the PC. Select it manually."),
+  handshakeError("私网已连接，但未收到电脑的桌面握手。请检查被控端是否启用接收、是否已从设备列表移除此设备，以及双方版本是否匹配。", "私人網路已連線，但未收到桌面回應。請確認對方允許連入、未移除此裝置，且雙方版本相容。", "No desktop response over the private network. Check that the host accepts connections, has not removed this device and runs a compatible version."),
+  noReply("未收到回应，请确认对方已登录同一账号、设置密码并开启接收。", "未收到回應。請確認對方已登入同一帳號、設定密碼並允許連入。", "No response. Check that the host uses the same account, has a password and accepts connections."),
+  startError("启动失败，请检查应用文件及存储权限。", "啟動失敗，請檢查應用程式檔案及儲存權限。", "Could not start. Check app files and storage permissions."),
+  listChanged("设备列表已变化，请重新选择。", "裝置清單已變更，請重新選取。", "Device list changed. Select again."),
+  rename("编辑备注", "編輯備註", "Edit nickname"),
+  confirmRemove("从本机删除设备？", "從本機移除裝置？", "Remove from this device?"),
+  details("设备详情", "裝置詳細資料", "Device details"),
+  confirmRestore("恢复设备？", "還原裝置？", "Restore device?"),
+  alias("备注名", "備註名稱", "Nickname"),
+  aliasHint("例如：书房电脑，留空恢复原名", "例如書房電腦，留空還原原名", "E.g. Office PC. Clear to use the original name."),
+  deviceId("设备编号  {0}", "裝置編號  {0}", "Device ID  {0}"),
+  tailscaleAdmin("在 Tailscale 管理设备", "在 Tailscale 管理裝置", "Manage in Tailscale"),
+  removeHint("将断开该设备、清除本机保存的密码和自动连接，并阻止它通过本机 PigDesk 私网通道连接。可在“已删除”中恢复。其他客户端和 Tailscale 账号中的设备不受影响。", "將中斷連線、清除本機儲存的密碼與自動連線設定，並阻止此裝置透過本機 PigDesk 連入。可在「已移除」中還原。其他用戶端和 Tailscale 帳號不受影響。", "Disconnect this device, clear its saved password and automatic connection, and block access to this client. Restore it under Removed. Other clients and your Tailscale account are unaffected."),
+  restoreHint("重新显示该设备并恢复同账号私网访问。已删除的密码不会恢复。", "重新顯示此裝置並恢復同帳號存取。已刪除的密碼不會還原。", "Show the device again and restore same-account access. Saved passwords cannot be recovered."),
+  close("关闭", "關閉", "Close"),
+  save("保存", "儲存", "Save"),
+  remove("删除", "移除", "Remove"),
+  restore("恢复", "還原", "Restore"),
+  eraseError("设备已移除，但清除密码失败。请在退出登录时清除全部快捷密码。", "已移除裝置，但無法清除密碼。請登出並清除所有已儲存的密碼。", "Device removed, but its password could not be cleared. Sign out to clear all saved passwords."),
+  renamed("备注已保存", "備註已儲存", "Nickname saved"),
+  deleted("已从本机删除", "已從本機移除", "Removed locally"),
+  restored("设备已恢复", "裝置已還原", "Device restored"),
+  failed("未能完成操作，请检查设备状态和本机存储后重试。", "操作失敗，請檢查裝置狀態和本機儲存空間後重試。", "Check the device and local storage, then try again."),
+  connecting("连接中", "連線中", "Connecting"),
+  connect("连接", "連線", "Connect"),
+  manage("管理设备", "管理裝置", "Manage device"),
+  credentials("管理密码", "管理密碼", "Manage password"),
+  deleteDevice("删除设备", "移除裝置", "Remove device"),
+  direct("直连", "直連", "Direct"),
+  relay("中继", "中繼", "Relay"),
+  pending("待确认", "待確認", "Pending"),
+  accessible("可访问的设备", "可存取的裝置", "Accessible devices"),
+  addressBook("地址簿", "通訊錄", "Address book"),
+  sharing("正在共享本机桌面", "正在分享本機桌面", "Sharing your desktop"),
+  stop("立即停止", "立即停止", "Stop now"),
+  lastSession("最近接收记录 · {0}", "最近連入紀錄 · {0}", "Last incoming session · {0}"),
+  intro("登录后将自动恢复组网。同一账号的设备无需逐台批准，桌面仍验证固定密码。", "登入後會自動恢復私人網路。同帳號裝置無需逐一核准，連線仍需驗證桌面密碼。", "Your network reconnects after sign-in. Devices on your account can connect with the desktop password without individual approval."),
+  starting("正在启动…", "正在啟動…", "Starting…"),
+  login("使用 Tailscale 登录", "使用 Tailscale 登入", "Sign in with Tailscale"),
+  leaving("正在退出…", "正在登出…", "Signing out…"),
+  signedIn("已登录 · {0}", "已登入 · {0}", "Signed in · {0}"),
+  status("状态 · {0}", "狀態 · {0}", "Status · {0}"),
+  logoutError("退出失败，已暂停接收，请重试退出。", "登出失敗，已暫停連入，請重試登出。", "Sign-out failed. Incoming connections paused. Try signing out again."),
+  retry("重试", "重試", "Retry"),
+  browserError("无法打开授权页，请检查默认浏览器。", "無法開啟授權頁，請檢查預設瀏覽器。", "Cannot open the authorization page. Check your default browser."),
+  browserLogin("在浏览器中登录 Tailscale", "在瀏覽器中登入 Tailscale", "Sign in with Tailscale in browser"),
+  protected("本机访问密码已设置", "已設定本機存取密碼", "Access password set"),
+  needPassword("请先设置本机访问密码", "請先設定本機存取密碼", "Set a local access password first"),
+  setPassword("设置密码", "設定密碼", "Set password"),
+  accept("接收同账号设备连接", "允許同帳號裝置連入", "Allow devices on my account to connect"),
+  paused("已暂停", "已暫停", "Paused"),
+  blocked("未设置密码，禁止接收", "未設定密碼，禁止連入", "Blocked until a password is set"),
+  onlyTailscale("仅通过 Tailscale 接收", "僅允許透過 Tailscale 連入", "Tailscale connections only"),
+  waiting("正在准备接收连接", "正在準備接收連線", "Preparing for connections"),
+  hideCode("收起二维码", "收起 QR Code", "Hide QR code"),
+  showCode("显示配对二维码", "顯示配對 QR Code", "Show pairing QR code"),
+  scan("扫码连接", "掃碼連線", "Scan to connect"),
+  resuming("正在恢复连接 · 取消", "正在恢復連線 · 取消", "Reconnecting · Cancel"),
+  search("搜索备注、名称或 IP", "搜尋備註、名稱或 IP", "Search by nickname, name or IP"),
+  removed("已删除", "已移除", "Removed"),
+  noMatch("没有匹配的设备", "沒有符合的裝置", "No matching devices"),
+  noRemoved("暂无已删除设备", "尚無已移除的裝置", "No removed devices"),
+  noOnline("暂无在线电脑，请确认对方已登录 Tailscale。", "沒有上線的電腦，請確認對方已登入 Tailscale。", "No PCs online. Check that the other PC is signed in to Tailscale."),
+  noDevices("暂无设备", "尚無裝置", "No devices"),
+  others("其他设备（{0}）", "其他裝置（{0}）", "Other devices ({0})"),
+  all("管理全部设备", "管理所有裝置", "Manage all devices"),
+  route("路径 · {0}", "路徑 · {0}", "Route · {0}"),
+  handshake("桌面握手 {0} ms", "桌面交握 {0} 毫秒", "Desktop handshake · {0} ms"),
+  disconnect("断开当前连接", "中斷目前連線", "Disconnect"),
+  logout("退出登录并清除本机快捷密码", "登出並清除本機已儲存的密碼", "Sign out and clear saved passwords"),
+  updates("检查更新 · {0}", "檢查更新 · {0}", "Check for updates · {0}"),
+  computers("在线电脑", "上線電腦", "Online PCs"),
+  footer("PigDesk {0}  ·  检查更新", "PigDesk {0}  ·  檢查更新", "PigDesk {0}  ·  Check for updates"),
+  localPassword("设置本机访问密码", "設定本機存取密碼", "Set local access password"),
+  passwordHint("至少 10 个字符，请使用独立密码", "至少 10 個字元，請使用獨立密碼", "Use a unique password of at least 10 characters"),
+  passwordChanged("访问密码已更新，原有入站会话已断开", "存取密碼已更新，原有連入工作階段已中斷", "Password changed. Incoming sessions disconnected."),
+  saveError("保存失败，请检查本机存储", "儲存失敗，請檢查本機儲存空間", "Could not save. Check local storage."),
+  verifying("正在验证设备…", "正在驗證裝置…", "Verifying device…"),
+  refused("密码错误或电脑正在被控制，请返回管理密码。", "密碼錯誤或電腦正受控制，請返回管理密碼。", "Incorrect password or PC already in use. Go back to manage the password."),
+  disconnected("连接已断开，请返回设备列表重连。", "連線已中斷，請返回裝置清單重新連線。", "Disconnected. Return to the device list to reconnect."),
+  networkError("连接失败，请检查两端版本、接收状态和网络。", "連線失敗，請檢查雙方版本、連入設定和網路。", "Connection failed. Check both versions, incoming permissions and network."),
+  sendText("发送文字", "傳送文字", "Send text"),
+  send("发送", "傳送", "Send"),
+  scroll("切换滚动模式", "切換捲動模式", "Toggle scrolling"),
+  input("输入文字", "輸入文字", "Type text"),
+  backspace("退格", "退格", "Backspace"),
+  enter("回车", "換行", "Enter"),
+  noRelease("暂时没有适用的版本。", "目前沒有適用的版本。", "No compatible release available."),
+  upToDate("当前已是最新版本。", "目前已是最新版本。", "You’re up to date."),
+  unsigned("版本缺少校验信息，已停止更新。", "缺少驗證資訊，已停止更新。", "Update stopped because verification data is missing."),
+  available("发现新版 {0} · {1} MB", "發現新版本 {0} · {1} MB", "Version {0} available · {1} MB"),
+  rateLimit("请检查GitHub 网络连接和访问频率。", "請檢查 GitHub 網路連線及存取頻率。", "Check your GitHub connection or try again later."),
+  checkError("检查失败，请检查网络。", "檢查失敗，請檢查網路。", "Unable to check for updates. Check your network."),
+  preparing("正在准备更新…", "正在準備更新…", "Preparing update…"),
+  downloading("正在下载 {0}%", "正在下載 {0}%", "Downloading {0}%"),
+  validating("正在验证安装包…", "正在驗證安裝套件…", "Verifying package…"),
+  confirm("请在系统窗口确认安装。", "請在系統視窗確認安裝。", "Confirm installation in the system dialog."),
+  permission("请允许安装此来源的应用，返回后点「继续安装」。", "請允許此來源安裝應用程式，返回後點選「繼續安裝」。", "Allow installs from this source, then return and select Continue installation."),
+  downloadError("下载或校验失败，请检查网络后重试。", "下載或驗證失敗，請檢查網路後重試。", "Download or verification failed. Check your network and try again."),
+  installError("安装失败，请检查签名、磁盘空间和安装权限。", "安裝失敗，請檢查簽章、磁碟空間及安裝權限。", "Installation failed. Check the signature, disk space and permissions."),
+  checkTitle("PigDesk · 检查更新", "PigDesk · 檢查更新", "PigDesk · Updates"),
+  current("当前版本 {0}", "目前版本 {0}", "Current version {0}"),
+  checkFailed("检查失败", "檢查失敗", "Check failed"),
+  restartHint("请先结束远控会话。更新后将重启 PigDesk。", "請先結束遠端工作階段。更新後將重新啟動 PigDesk。", "End remote sessions first. PigDesk will restart after updating."),
+  installHint("下载完成后需确认系统安装提示。", "下載完成後需確認系統安裝提示。", "Confirm installation after the download finishes."),
+  again("重新检查", "重新檢查", "Check again"),
+  resume("继续安装", "繼續安裝", "Continue installation"),
+  restart("更新并重启", "更新並重新啟動", "Update and restart"),
+  download("下载并安装", "下載並安裝", "Download and install"),
+  language('语言','語言','Language'),
+  system('跟随系统','跟隨系統','System default'),
+  online('在线','上線','Online'),
+  offline('离线','離線','Offline'),
+  loginRequired('等待登录','等待登入','Waiting for sign-in'),
+  authorization('等待设备授权','等待裝置授權','Waiting for device approval'),
+  localError('本机网络接口启动失败','本機網路介面啟動失敗','Local network interface failed'),
+  unknownStatus('暂时无法读取状态','暫時無法讀取狀態','Status unavailable'),
+  listenError('无法监听本机端口','無法監聽本機連接埠','Cannot open local port'),
+  stopped('已停止','已停止','Stopped'),
+  incoming('主控端到桌面','主控端到桌面','Controller → Desktop'),
+  outgoing('桌面到主控端','桌面到主控端','Desktop → Controller'),
+  ended('已结束','已結束','Ended'),
+  interrupted('传输中断','傳輸中斷','Interrupted'),
+  osError('系统错误 {0}','系統錯誤 {0}','System error {0}'),
+  bytes('{0} 字节','{0} 位元組','{0} bytes');
+
+  final String hans,hant,en;
+  const Msg(this.hans,this.hant,this.en);
+  String get text=>switch(currentLang){
+    Language.hans=>hans,Language.hant=>hant,Language.en=>en,
+  };
+  String fmt(Object? a,[Object? b])=>text.replaceAllMapped(RegExp(r'\{([01])\}'),
+    (m)=>(m[1]=='0'?a:b)?.toString()??'');
+}

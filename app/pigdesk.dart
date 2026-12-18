@@ -1,3 +1,5 @@
+import 'language.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
@@ -37,7 +39,7 @@ class _Scan extends StatefulWidget {
 class _ScanState extends State<_Scan> {
   bool done=false;
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:const Text('扫描电脑上的 PigDesk 二维码')),
+    appBar:AppBar(title:Text(Msg.scanCode.text)),
     body: MobileScanner(onDetect:(capture){
       if(done || !mounted || capture.barcodes.isEmpty)return;
       final value=capture.barcodes.first.rawValue;
@@ -131,7 +133,7 @@ class PigDeskButton extends StatelessWidget {
     if (!Platform.isAndroid && !Platform.isWindows) return const SizedBox.shrink();
     return TextButton.icon(
       icon: const Icon(Icons.devices, size: 20),
-      label: Text(Platform.isWindows ? 'Tailscale · 我的设备' : '设备'),
+      label: Text(Platform.isWindows ? Msg.myDevices.text : Msg.devices.text),
       onPressed: () => showPigDesk(context),
     );
   }
@@ -199,7 +201,7 @@ bool _pc(dynamic p) => (p['OS'] ?? '').toString().toLowerCase() == 'windows';
 String _label(dynamic p) {
   final alias = (p['Alias'] ?? '').toString().trim();
   final name = (p['Name'] ?? '').toString().replaceFirst(RegExp('^pigdesk-',caseSensitive:false),'');
-  return alias.isNotEmpty ? alias : name.isEmpty ? '未命名设备' : name;
+  return alias.isNotEmpty ? alias : name.isEmpty ? Msg.unnamed.text : name;
 }
 
 List<dynamic> _rows(List peers, int tab, String query, bool removed) {
@@ -240,7 +242,7 @@ class _DevicesState extends State<_Devices> {
     if (!mounted || code == null) return;
     final id = matchDevice(code, _rows(info['Peers'] ?? [],2,'',false));
     if (id == null) {
-      setState(() => warning = code.isEmpty ? '未获得相机权限，请从列表选择电脑。' : '二维码无效，或设备不在当前私网中。');
+      setState(() => warning = code.isEmpty ? Msg.camera.text : Msg.invalidQR.text);
       return;
     }
     await pick(id);
@@ -262,31 +264,31 @@ class _DevicesState extends State<_Devices> {
     final name = _label((info['Peers'] as List).firstWhere((p) => p['ID'] == info['Selected']));
     final action = await showDialog<String>(context: context, builder: (ctx) =>
       StatefulBuilder(builder: (ctx, change) => AlertDialog(
-        title: Text(first ? '首次连接 · $name' : '管理密码 · $name'),
+        title: Text(first ? Msg.firstLogin.fmt(name) : Msg.editLogin.fmt(name)),
         content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text('正在连接 $name'),
-          const Text('固定密码仅加密保存在本机。请在可信设备上使用。'),
+          Text(Msg.connectingTo.fmt(name)),
+          Text(Msg.trusted.text),
           TextField(controller: password, obscureText: true, autocorrect: false, enableSuggestions: false,
             onChanged: (_) => change(() {}),
-            decoration: const InputDecoration(labelText: '这台电脑的固定访问密码')),
+            decoration: InputDecoration(labelText: Msg.password.text)),
           if (Platform.isAndroid) CheckboxListTile(contentPadding: EdgeInsets.zero, value: auto,
-            title: const Text('打开应用时自动连接此电脑'), onChanged: (v) => change(() => auto = v == true)),
+            title: Text(Msg.autoConnect.text), onChanged: (v) => change(() => auto = v == true)),
         ])),
         actions: [
-          if (!first) TextButton(onPressed: () => Navigator.pop(ctx,'forget'), child: const Text('清除密码')),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          if (!first) TextButton(onPressed: () => Navigator.pop(ctx,'forget'), child: Text(Msg.forget.text)),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(Msg.cancel.text)),
           ElevatedButton(onPressed: password.text.isEmpty ? null : () => Navigator.pop(ctx,'save'),
-            child: Text(first ? '保存并连接' : '更新密码')),
+            child: Text(first ? Msg.saveConnect.text : Msg.updatePassword.text)),
         ],
       )));
     try {
       if (!mounted || pair != target || action == null) return false;
       
       await _credential(action,target,secret:password.text,auto:auto);
-      if (mounted) setState(() => warning = action == 'save' ? '已保存。如提示密码错误，请在设备旁修改。' : '已清除该电脑密码');
+      if (mounted) setState(() => warning = action == 'save' ? Msg.saved.text : Msg.forgot.text);
       return true;
     } catch (_) {
-      if (mounted) setState(() => warning = '本机密钥库操作失败，可清除后重试。');
+      if (mounted) setState(() => warning = Msg.vaultError.text);
       return false;
     } finally { password.clear(); }
   }
@@ -312,7 +314,7 @@ class _DevicesState extends State<_Devices> {
       if (await flag.exists()) await flag.delete();
       await _credential('forget','');
     } catch (_) {
-      if (mounted) setState(() => warning = '本机数据清除失败，请检查应用存储。');
+      if (mounted) setState(() => warning = Msg.clearError.text);
     }
   }
 
@@ -328,7 +330,7 @@ class _DevicesState extends State<_Devices> {
          '${now["Self"]}:${now["Selected"]}'!=target)throw StateError('changed');
       final peer=(now['Peers'] as List).firstWhere((p)=>p['ID']==now['Selected']);
       await Navigator.push(context,MaterialPageRoute<void>(builder:(_)=>_Remote(local,secret,_label(peer))));
-    }catch(_){warning='无法读取密码或连接已变化，请重新选择设备。';}
+    }catch(_){warning=Msg.changed.text;}
     finally{opening=false;if(mounted)refresh();}
   }
 
@@ -368,7 +370,7 @@ class _DevicesState extends State<_Devices> {
       final id = resumePair!.split(':').last;
       if (DateTime.now().isAfter(resumeLimit!)) {
         resumePair = null;
-        warning = '等待电脑上线超时，请手动选择。';
+        warning = Msg.timeout.text;
       } else if (info['State'] == 'Running' && '${info["Self"]}:$id' == resumePair &&
           (info['Peers'] as List? ?? []).any((p) => p['ID'] == id && p['Removed']!=true && p['Online'] == true)) {
         resumePair = null;
@@ -383,12 +385,12 @@ class _DevicesState extends State<_Devices> {
     }
     if (probing && info['Check']=='DesktopUnavailable') {
       pending = null;
-      warning = '私网已连接，但未收到电脑的桌面握手。请检查被控端是否启用接收、是否已从设备列表移除此设备，以及双方版本是否匹配。';
+      warning = Msg.handshakeError.text;
       return;
     }
     if (DateTime.now().isAfter(deadline!) || (probing && info['Check'] == 'Unavailable')) {
       pending=null;
-      warning='未收到回应，请确认对方已登录同一账号、设置密码并开启接收。';
+      warning=Msg.noReply.text;
       return;
     }
     if ((info['Local'] ?? '').isEmpty) return;
@@ -411,7 +413,7 @@ class _DevicesState extends State<_Devices> {
       setState(() => warning=null);
       await result;
     } catch (_) {
-      warning='启动失败，请检查应用文件及存储权限。';
+      warning=Msg.startError.text;
     }
     if (mounted) refresh();
   }
@@ -419,7 +421,7 @@ class _DevicesState extends State<_Devices> {
   void choose(String id) {
     resumePair = null;
     pending = null;
-    warning = _bridge!.send(id) == 1 ? null : '设备列表已变化，请重新选择。';
+    warning = _bridge!.send(id) == 1 ? null : Msg.listChanged.text;
     refresh();
   }
 
@@ -444,27 +446,27 @@ class _DevicesState extends State<_Devices> {
       final remove = op=='remove';
       final details = op=='info';
       final result = await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-        title:Text(rename ? '编辑备注' : remove ? '从本机删除设备？' : details ? '设备详情' : '恢复设备？'),
+        title:Text(rename ? Msg.rename.text : remove ? Msg.confirmRemove.text : details ? Msg.details.text : Msg.confirmRestore.text),
         content: SingleChildScrollView(child: Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
           Text(label,style:Theme.of(ctx).textTheme.titleMedium),
           Text('${p["Name"]} · ${p["IP"]}'),
           if (rename) TextField(controller:controller,autofocus:true,maxLength:64,
-            decoration:const InputDecoration(labelText:'备注名',hintText:'例如：书房电脑，留空恢复原名'),
+            decoration:InputDecoration(labelText:Msg.alias.text,hintText:Msg.aliasHint.text),
             onSubmitted:(_)=>Navigator.pop(ctx,true)),
           if (details) ...[
-            SelectableText('设备编号  $id'),
-            Text('${p["OS"]} · ${p["Online"]==true ? "在线" : "离线"}'),
+            SelectableText(Msg.deviceId.fmt(id)),
+            Text('${p["OS"]} · ${p["Online"]==true ? Msg.online.text : Msg.offline.text}'),
             TextButton(onPressed:() async {
               await launchUrl(Uri.parse('https://login.tailscale.com/admin/machines'),mode:LaunchMode.externalApplication);
-            },child:const Text('在 Tailscale 管理设备')),
+            },child:Text(Msg.tailscaleAdmin.text)),
           ] else if (remove)
-            const Text('将断开该设备、清除本机保存的密码和自动连接，并阻止它通过本机 PigDesk 私网通道连接。可在“已删除”中恢复。其他客户端和 Tailscale 账号中的设备不受影响。')
+            Text(Msg.removeHint.text)
           else if (!rename)
-            const Text('重新显示该设备并恢复同账号私网访问。已删除的密码不会恢复。'),
+            Text(Msg.restoreHint.text),
         ])),
         actions:[
-          TextButton(onPressed:()=>Navigator.pop(ctx,false),child:Text(details?'关闭':'取消')),
-          if (!details) FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(rename?'保存':remove?'删除':'恢复')),
+          TextButton(onPressed:()=>Navigator.pop(ctx,false),child:Text(details?Msg.close.text:Msg.cancel.text)),
+          if (!details) FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(rename?Msg.save.text:remove?Msg.remove.text:Msg.restore.text)),
         ],
       ));
       if (result!=true || !mounted) return;
@@ -476,17 +478,17 @@ class _DevicesState extends State<_Devices> {
         if (resumePair=='$owner:$id') resumePair=null;
 
         try { await _credential('forget','$owner:$id'); }
-        catch (_) {warning='设备已移除，但清除密码失败。请在退出登录时清除全部快捷密码。';}
+        catch (_) {warning=Msg.eraseError.text;}
       }
       if (mounted) {
         refresh();
         if (warning==null) {
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(duration:const Duration(seconds:2),
-            content:Text(rename?'备注已保存':remove?'已从本机删除':'设备已恢复')));
+            content:Text(rename?Msg.renamed.text:remove?Msg.deleted.text:Msg.restored.text)));
         }
       }
     } catch (_) {
-      if (mounted) setState(()=>warning='未能完成操作，请检查设备状态和本机存储后重试。');
+      if (mounted) setState(()=>warning=Msg.failed.text);
     } finally {
       if (mounted) setState(()=>editing=false);
     }
@@ -507,26 +509,31 @@ class _DevicesState extends State<_Devices> {
           const SizedBox(width:10),
           Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Text(_label(p),maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w600)),
-            Text('${deleted?"已删除":online?"在线":"离线"} · ${desktop?"Windows":p["OS"]}',style:Theme.of(context).textTheme.bodySmall),
+            Text('${deleted?Msg.removed.text:online?Msg.online.text:Msg.offline.text} · ${desktop?"Windows":p["OS"]}',style:Theme.of(context).textTheme.bodySmall),
             if (deleted || !desktop || (p['Alias']??'').isNotEmpty)
               Text(p['Alias']!=null && p['Alias']!=''?p['Name']:p['IP']??'',maxLines:1,overflow:TextOverflow.ellipsis,style:Theme.of(context).textTheme.bodySmall),
           ])),
-          if (deleted) TextButton(onPressed:busy?null:()=>manage(p,'restore'),child:const Text('恢复'))
-          else if (desktop && online) TextButton(onPressed:canConnect?()=>pick(id):null,child:Text(pending==id?'连接中':'连接')),
-          PopupMenuButton<String>(tooltip:'管理设备',enabled:!busy,onSelected:(op)=>manage(p,op),
+          if (deleted) TextButton(onPressed:busy?null:()=>manage(p,'restore'),child:Text(Msg.restore.text))
+          else if (desktop && online) TextButton(onPressed:canConnect?()=>pick(id):null,child:Text(pending==id?Msg.connecting.text:Msg.connect.text)),
+          PopupMenuButton<String>(tooltip:Msg.manage.text,enabled:!busy,onSelected:(op)=>manage(p,op),
             itemBuilder:(_)=>[
-              if (!deleted) const PopupMenuItem(value:'rename',child:Text('编辑备注')),
-              if (!deleted && desktop) const PopupMenuItem(value:'password',child:Text('管理密码')),
-              const PopupMenuItem(value:'info',child:Text('设备详情')),
-              if (!deleted) const PopupMenuItem(value:'remove',child:Text('删除设备',style:TextStyle(color:Colors.red))),
+              if (!deleted) PopupMenuItem(value:'rename',child:Text(Msg.rename.text)),
+              if (!deleted && desktop) PopupMenuItem(value:'password',child:Text(Msg.credentials.text)),
+              PopupMenuItem(value:'info',child:Text(Msg.details.text)),
+              if (!deleted) PopupMenuItem(value:'remove',child:Text(Msg.deleteDevice.text,style:TextStyle(color:Colors.red))),
             ]),
         ]))));
+  }
+  @override void didChangeDependencies(){
+    super.didChangeDependencies();
+    Localizations.localeOf(context);
+    warning=null;
   }
   @override
   Widget build(BuildContext context) {
     final auth = Uri.tryParse(info['AuthURL'] ?? '');
     final selected = info['Selected'] as String? ?? '';
-    final route = const {'Direct':'直连', 'Relay':'中继'}[info['Route']] ?? '待确认';
+    final route = {'Direct':Msg.direct.text, 'Relay':Msg.relay.text}[info['Route']] ?? Msg.pending.text;
     final peers = info['Peers'] as List? ?? [];
     final running = info['State']=='Running';
     final signedOut = info['Signout']=='done';
@@ -537,98 +544,116 @@ class _DevicesState extends State<_Devices> {
     final others = visible.where((p)=>!_pc(p)).toList();
     final body=SingleChildScrollView(padding:inline?const EdgeInsets.symmetric(horizontal:12):EdgeInsets.zero,
       child:Column(mainAxisSize: MainAxisSize.min,crossAxisAlignment: CrossAxisAlignment.stretch,children:[
-          if (inline) Text(widget.tab==2?'可访问的设备':'地址簿',style:Theme.of(context).textTheme.titleMedium),
+          if (inline) Text(widget.tab==2?Msg.accessible.text:Msg.addressBook.text,style:Theme.of(context).textTheme.titleMedium),
           if (info['Controlling']==true) Card(color:Colors.red.shade900,child:ListTile(
-            title:const Text('正在共享本机桌面',style:TextStyle(color:Colors.white)),
+            title:Text(Msg.sharing.text,style:TextStyle(color:Colors.white)),
             trailing:FilledButton(onPressed:()async{
               _bridge?.mode(0);_receive=false;refresh();
               await File('${(await _root()).path}/paused').writeAsString('1');
-            },child:const Text('立即停止')))),
+            },child:Text(Msg.stop.text)))),
           if (Platform.isWindows && (info['LastDesktop'] ?? '') != '')
-            Text('最近接收记录 · ${info["LastDesktop"]}'),
+            Text(Msg.lastSession.fmt(sessionText(info['LastDesktop']))),
           if (warning!=null) Text(warning!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
           if (_bridge == null || signedOut) ...[
-            const Text('登录后将自动恢复组网。同一账号的设备无需逐台批准，桌面仍验证固定密码。'),
+            Text(Msg.intro.text),
             ElevatedButton(onPressed: _starting ? null : start,
-              child: Text(_starting ? '正在启动…' : '使用 Tailscale 登录')),
+              child: Text(_starting ? Msg.starting.text : Msg.login.text)),
           ] else if (info['Signout']=='pending') ...[
-            const Text('正在退出…'),
+            Text(Msg.leaving.text),
           ] else ...[
-            Text(running ? '已登录 · ${info["Account"]}' : '状态 · ${info["State"] ?? "启动中"}'),
-            if (info['Signout']=='failed') const Text('退出失败，已暂停接收，请重试退出。'),
+            Text(running ? Msg.signedIn.fmt(info["Account"]) : Msg.status.fmt(statusText(info["State"]))),
+            if (info['Signout']=='failed') Text(Msg.logoutError.text),
             if (info['State'] == 'Start failed' || info['State'] == 'Local API failed') ...[
               SelectableText(info['Detail']?.toString() ?? ''),
-              ElevatedButton(onPressed: _starting ? null : start, child: const Text('重试')),
+              ElevatedButton(onPressed: _starting ? null : start, child: Text(Msg.retry.text)),
             ],
 
             if (auth != null && auth.scheme == 'https' &&
                 ['login.tailscale.com','controlplane.tailscale.com'].contains(auth.host))
               ElevatedButton(onPressed: () async {
                 if (!await launchUrl(auth, mode: LaunchMode.externalApplication) && mounted) {
-                  setState(() => warning = '无法打开授权页，请检查默认浏览器。');
+                  setState(() => warning = Msg.browserError.text);
                 }
-              }, child: const Text('在浏览器中登录 Tailscale')),
+              }, child: Text(Msg.browserLogin.text)),
             if (!inline && running && Platform.isWindows) ...[
               ListTile(contentPadding:EdgeInsets.zero,
-                title:Text(info['Protected']==true?'本机访问密码已设置':'请先设置本机访问密码'),
-                trailing:TextButton(onPressed:()=>_setPassword(context),child:const Text('设置密码'))),
-              SwitchListTile(contentPadding: EdgeInsets.zero,title: const Text('接收同账号设备连接'),
-                subtitle: Text(!_receive ? '已暂停' : info['Protected']!=true?'未设置密码，禁止接收':info['Inbound']=='ready' ? '仅通过 Tailscale 接收' : '正在准备接收连接'),
+                title:Text(info['Protected']==true?Msg.protected.text:Msg.needPassword.text),
+                trailing:TextButton(onPressed:()=>_setPassword(context),child:Text(Msg.setPassword.text))),
+              SwitchListTile(contentPadding: EdgeInsets.zero,title: Text(Msg.accept.text),
+                subtitle: Text(!_receive ? Msg.paused.text : info['Protected']!=true?Msg.blocked.text:info['Inbound']=='ready' ? Msg.onlyTailscale.text : Msg.waiting.text),
                 value: _receive, onChanged: (v) async {
                   _bridge!.mode(v ? 1 : 0);
                   setState(() => _receive=v);
                   final f=File('${(await _root()).path}/paused');
                   if (!v) { await f.writeAsString('1'); } else if (await f.exists()) { await f.delete(); }
                 }),
-              TextButton.icon(icon: const Icon(Icons.qr_code), label: Text(showQR ? '收起二维码' : '显示配对二维码'),
+              TextButton.icon(icon: const Icon(Icons.qr_code), label: Text(showQR ? Msg.hideCode.text : Msg.showCode.text),
                 onPressed: () => setState(() => showQR = !showQR)),
               if (showQR) Center(child: QrImageView(data: 'pigdesk:v1:${info["Self"]}', size: 192, backgroundColor: Colors.white)),
             ],
             if (!inline && running && Platform.isAndroid)
-              TextButton.icon(icon: const Icon(Icons.qr_code_scanner), label: const Text('扫码连接'), onPressed: busy ? null : scan),
-            if (resumePair!=null) TextButton(onPressed:()=>setState(()=>resumePair=null), child:const Text('正在恢复连接 · 取消')),
+              TextButton.icon(icon: const Icon(Icons.qr_code_scanner), label: Text(Msg.scan.text), onPressed: busy ? null : scan),
+            if (resumePair!=null) TextButton(onPressed:()=>setState(()=>resumePair=null), child:Text(Msg.resuming.text)),
             if (running) ...[
               const SizedBox(height:8),
               TextField(onChanged:(v)=>setState(()=>query=v),
-                decoration:const InputDecoration(isDense:true,prefixIcon:Icon(Icons.search),hintText:'搜索备注、名称或 IP',border:OutlineInputBorder())),
+                decoration:InputDecoration(isDense:true,prefixIcon:Icon(Icons.search),hintText:Msg.search.text,border:OutlineInputBorder())),
               if (widget.tab!=2) Wrap(spacing:8,children:[
-                ChoiceChip(selected:!removed,label:const Text('设备'),onSelected:(_)=>setState(()=>removed=false)),
-                ChoiceChip(selected:removed,label:const Text('已删除'),onSelected:(_)=>setState(()=>removed=true)),
+                ChoiceChip(selected:!removed,label:Text(Msg.devices.text),onSelected:(_)=>setState(()=>removed=false)),
+                ChoiceChip(selected:removed,label:Text(Msg.removed.text),onSelected:(_)=>setState(()=>removed=true)),
               ]),
-              if (visible.isEmpty) Padding(padding:const EdgeInsets.all(16),child:Text(query.isNotEmpty?'没有匹配的设备':removed?'暂无已删除设备':widget.tab==2?'暂无在线电脑，请确认对方已登录 Tailscale。':'暂无设备',textAlign:TextAlign.center)),
+              if (visible.isEmpty) Padding(padding:const EdgeInsets.all(16),child:Text(query.isNotEmpty?Msg.noMatch.text:removed?Msg.noRemoved.text:widget.tab==2?Msg.noOnline.text:Msg.noDevices.text,textAlign:TextAlign.center)),
               for (final p in computers) row(p,busy),
               if (others.isNotEmpty) ExpansionTile(tilePadding:EdgeInsets.zero,
                 initiallyExpanded:removed || query.isNotEmpty,
-                title:Text('其他设备（${others.length}）'),children:[for (final p in others) row(p,busy)]),
+                title:Text(Msg.others.fmt(others.length)),children:[for (final p in others) row(p,busy)]),
               if (inline) Align(alignment:Alignment.centerLeft,child:TextButton.icon(
-                icon:const Icon(Icons.settings_outlined),label:const Text('管理全部设备'),onPressed:busy?null:()=>showPigDesk(context))),
+                icon:const Icon(Icons.settings_outlined),label:Text(Msg.all.text),onPressed:busy?null:()=>showPigDesk(context))),
             ],
             if (!inline && selected.isNotEmpty && !removed) ...[
-              Text('路径 · $route'),
-              if (info['Check']=='Ready') Text('桌面握手 ${info["Millis"]} ms'),
-              TextButton(onPressed: () => choose(''),child: const Text('断开当前连接')),
+              Text(Msg.route.fmt(route)),
+              if (info['Check']=='Ready') Text(Msg.handshake.fmt(info["Millis"])),
+              TextButton(onPressed: () => choose(''),child: Text(Msg.disconnect.text)),
             ],
-            if (!inline && (running || info['Signout']=='failed')) TextButton(onPressed: busy ? null : logout,child:const Text('退出登录并清除本机快捷密码')),
+            if (!inline && (running || info['Signout']=='failed')) TextButton(onPressed: busy ? null : logout,child:Text(Msg.logout.text)),
           ],
       ]));
     if (inline) return body;
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal:16,vertical:24),
-      title: const Text('Tailscale · 我的设备'),
+      title: Text(Msg.myDevices.text),
       content: SizedBox(width:470,child:body),
-      actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('关闭'))],
+      actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(Msg.close.text))],
     );
   }
 }
 
 
 const _releaseKey = 'pigdesk-release-v1';
-void main(){
+Future<void> main()async{
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(MaterialApp(debugShowCheckedModeBanner:false,title:'PigDesk',
+  await loadLanguage();
+  runApp(const PigApp());
+}
+class PigApp extends StatefulWidget{
+  const PigApp({super.key});
+  @override State<PigApp> createState()=>_PigAppState();
+}
+class _PigAppState extends State<PigApp> with WidgetsBindingObserver {
+  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);}
+  @override void dispose(){WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  @override void didChangeLocales(List<Locale>? locales){
+    if(selection.value=='system')setState(syncLanguage);
+  }
+  @override Widget build(BuildContext context)=>ValueListenableBuilder<String>(
+    valueListenable:selection,builder:(_,id,child)=>MaterialApp(
+    locale:currentLang.locale,
+    supportedLocales:Language.values.map((l)=>l.locale),
+    localizationsDelegates:GlobalMaterialLocalizations.delegates,
+    debugShowCheckedModeBanner:false,title:'PigDesk',
     theme:ThemeData(colorSchemeSeed:const Color(0xff1369cf),useMaterial3:true),
     darkTheme:ThemeData(colorSchemeSeed:const Color(0xff479cff),brightness:Brightness.dark,useMaterial3:true),
-    home:const Home()));
+    home:Home()));
 }
 class Home extends StatefulWidget{
   const Home({super.key});
@@ -643,15 +668,18 @@ class _HomeState extends State<Home>{
       if(mounted && ModalRoute.of(context)?.isCurrent==true)checkPigUpdate(context,silent:true);
     });
   }
-  @override Widget build(BuildContext context)=>Scaffold(
+  @override Widget build(BuildContext context){
+    Localizations.localeOf(context);
+    return Scaffold(
     appBar:AppBar(title:const Text('PigDesk',style:TextStyle(fontWeight:FontWeight.w700)),
-      actions:[const PigDeskButton(),IconButton(tooltip:'检查更新 · $pigVersion',onPressed:()=>checkPigUpdate(context),icon:const Icon(Icons.system_update_alt)),const SizedBox(width:8)]),
+      actions:[PigDeskButton(),LanguageMenu(),IconButton(tooltip:Msg.updates.fmt(pigVersion),onPressed:()=>checkPigUpdate(context),icon:const Icon(Icons.system_update_alt)),const SizedBox(width:8)]),
     body:SafeArea(child:Align(alignment:Alignment.topCenter,child:ConstrainedBox(
       constraints:const BoxConstraints(maxWidth:960),child:Column(children:[
         Padding(padding:const EdgeInsets.symmetric(vertical:12),child:SegmentedButton<bool>(
-          segments:const [ButtonSegment(value:true,label:Text('在线电脑'),icon:Icon(Icons.computer)),ButtonSegment(value:false,label:Text('地址簿'),icon:Icon(Icons.contacts_outlined))],
+          segments:[ButtonSegment(value:true,label:Text(Msg.computers.text),icon:Icon(Icons.computer)),ButtonSegment(value:false,label:Text(Msg.addressBook.text),icon:Icon(Icons.contacts_outlined))],
           selected:{online},onSelectionChanged:(s)=>setState(()=>online=s.first))),
         Expanded(child:PigDeskDirectory(key:ValueKey(online),onlineOnly:online)),
-        TextButton(onPressed:()=>checkPigUpdate(context),child:const Text('PigDesk $pigVersion  ·  检查更新')),
+        TextButton(onPressed:()=>checkPigUpdate(context),child:Text(Msg.footer.fmt(pigVersion))),
       ])))));
+}
 }

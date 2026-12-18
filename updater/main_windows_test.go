@@ -25,11 +25,11 @@ func TestExtract(t *testing.T) {
   must(z.Close())
   file:=filepath.Join(root,"test.zip")
   must(os.WriteFile(file,buf.Bytes(),0600))
-  sig:=ed25519.Sign(priv,[]byte(fmt.Sprintf("PigDesk/0.1.19+1/%x",sha256.Sum256(buf.Bytes()))))
+  sig:=ed25519.Sign(priv,[]byte(fmt.Sprintf("PigDesk/0.1.119/%x",sha256.Sum256(buf.Bytes()))))
   if extra=="unsigned" { sig[0]^=1 }
   func(){
    defer func(){ if (recover()==nil)!=(extra=="safe") { t.Fatal(extra) } }()
-   extract(root,t.TempDir(),file,"0.1.19+1",base64.StdEncoding.EncodeToString(sig))
+   extract(root,t.TempDir(),file,"0.1.119",base64.StdEncoding.EncodeToString(sig))
   }()
  }
 }

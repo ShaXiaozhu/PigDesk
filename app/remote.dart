@@ -13,11 +13,11 @@ Uint8List _derive(String password,List<int> salt) {
 Future<void> _setPassword(BuildContext context) async {
   String value='';
   final ok=await showDialog<bool>(context:context,builder:(c)=>StatefulBuilder(builder:(c,update)=>AlertDialog(
-    title:const Text('设置本机访问密码'),scrollable:true,
+    title:Text(Msg.localPassword.text),scrollable:true,
     content:TextField(obscureText:true,autocorrect:false,enableSuggestions:false,maxLength:128,
-      decoration:const InputDecoration(helperText:'至少 10 个字符，请使用独立密码'),onChanged:(v)=>update(()=>value=v)),
-    actions:[TextButton(onPressed:()=>Navigator.pop(c),child:const Text('取消')),
-      FilledButton(onPressed:value.trim().length<10?null:()=>Navigator.pop(c,true),child:const Text('保存'))])));
+      decoration:InputDecoration(helperText:Msg.passwordHint.text),onChanged:(v)=>update(()=>value=v)),
+    actions:[TextButton(onPressed:()=>Navigator.pop(c),child:Text(Msg.cancel.text)),
+      FilledButton(onPressed:value.trim().length<10?null:()=>Navigator.pop(c,true),child:Text(Msg.save.text))])));
   if(ok!=true)return;
   try{
     final rng=Random.secure();
@@ -25,9 +25,9 @@ Future<void> _setPassword(BuildContext context) async {
     final encoded=base64Encode([...salt,..._derive(value,salt)]);
     await _credential('save','desktop:host',secret:encoded);
     _bridge!.setKey(encoded);
-    if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('访问密码已更新，原有入站会话已断开')));
+    if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(Msg.passwordChanged.text)));
   }catch(_){
-    if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('保存失败，请检查本机存储')));
+    if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(Msg.saveError.text)));
   }
 }
 
@@ -72,7 +72,7 @@ class _RemoteState extends State<_Remote>{
   }
   Socket? socket;
   ui.Image? picture;
-  String status='正在验证设备…';
+  String status=Msg.verifying.text;
   bool ready=false;
   bool scroll=false;
   int? pointer;
@@ -89,7 +89,7 @@ class _RemoteState extends State<_Remote>{
       if(!mounted)return;
       final key=_derive(widget.password,challenge.sublist(0,16));
       s.add(Hmac(sha256,key).convert(challenge).bytes);
-      if((await reader.take(1))[0]!=1){status='密码错误或电脑正在被控制，请返回管理密码。';return;}
+      if((await reader.take(1))[0]!=1){status=Msg.refused.text;return;}
       ready=true;
       while(mounted){
         final length=ByteData.sublistView(await reader.take(4)).getUint32(0);
@@ -110,7 +110,7 @@ class _RemoteState extends State<_Remote>{
           }finally{codec.dispose();}
         }finally{meta.dispose();descriptor.dispose();}
       }
-    }catch(_){status=ready?'连接已断开，请返回设备列表重连。':'连接失败，请检查两端版本、接收状态和网络。';}
+    }catch(_){status=ready?Msg.disconnected.text:Msg.networkError.text;}
     finally{
       socket?.destroy();ready=false;
       if(mounted)setState((){picture?.dispose();picture=null;});
@@ -124,19 +124,19 @@ class _RemoteState extends State<_Remote>{
   Future<void> typeText()async{
     String value='';
     final text=await showDialog<String>(context:context,builder:(c)=>AlertDialog(
-      title:const Text('发送文字'),content:TextField(autofocus:true,maxLength:1024,onChanged:(v)=>value=v),
-      actions:[TextButton(onPressed:()=>Navigator.pop(c),child:const Text('取消')),
-        FilledButton(onPressed:()=>Navigator.pop(c,value),child:const Text('发送'))]));
+      title:Text(Msg.sendText.text),content:TextField(autofocus:true,maxLength:1024,onChanged:(v)=>value=v),
+      actions:[TextButton(onPressed:()=>Navigator.pop(c),child:Text(Msg.cancel.text)),
+        FilledButton(onPressed:()=>Navigator.pop(c,value),child:Text(Msg.send.text))]));
     if(!mounted||text==null)return;
     for(final unit in text.codeUnits){send(6,unit);}
   }
   @override Widget build(BuildContext context){
     final img=picture;
     return Scaffold(backgroundColor:Colors.black,appBar:AppBar(title:Text(widget.name),actions:[
-      IconButton(tooltip:'切换滚动模式',onPressed:()=>setState(()=>scroll=!scroll),icon:Icon(scroll?Icons.swap_vert:Icons.touch_app)),
-      IconButton(tooltip:'输入文字',onPressed:typeText,icon:const Icon(Icons.keyboard)),
+      IconButton(tooltip:Msg.scroll.text,onPressed:()=>setState(()=>scroll=!scroll),icon:Icon(scroll?Icons.swap_vert:Icons.touch_app)),
+      IconButton(tooltip:Msg.input.text,onPressed:typeText,icon:const Icon(Icons.keyboard)),
       PopupMenuButton<int>(onSelected:(v)=>send(7,v),itemBuilder:(_)=>[
-        for(final e in const {8:'退格',9:'Tab',13:'回车',27:'Esc',37:'←',38:'↑',39:'→',40:'↓',46:'删除'}.entries)
+        for(final e in {8:Msg.backspace.text,9:'Tab',13:Msg.enter.text,27:'Esc',37:'←',38:'↑',39:'→',40:'↓',46:Msg.remove.text}.entries)
           PopupMenuItem(value:e.key,child:Text(e.value))])
     ]),body:Center(child:img==null?Text(status,style:const TextStyle(color:Colors.white)):
       AspectRatio(aspectRatio:img.width/img.height,child:LayoutBuilder(builder:(context,size){

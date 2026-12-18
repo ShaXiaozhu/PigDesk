@@ -74,7 +74,7 @@ internal fun installPigVault(ctx: Context, messenger: BinaryMessenger) {
                 }
                 else -> result.notImplemented()
             }
-        } catch (_: Exception) { result.error("vault","无法访问本机密钥库",null) }
+        } catch (_: Exception) { result.error("vault","Secure storage unavailable",null) }
     }
 }
 

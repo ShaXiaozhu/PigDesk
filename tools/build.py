@@ -5,7 +5,7 @@ import os,sys,re,subprocess,shutil,zipfile,hashlib
 win=sys.platform=='win32'
 platform='windows' if win else 'android'
 version=os.environ['VERSION']
-assert re.fullmatch(r'0\.1\.\d+\+1',version)
+assert re.fullmatch(r'0\.1\.\d{1,5}',version)
 build=10000000+int(version.split('.')[2].split('+')[0])*100+1
 def run(*args,cwd='.'):
     print(">", *args, flush=True)
@@ -26,6 +26,8 @@ version: {version}
 environment:
   sdk: '>=3.4.0 <4.0.0'
 dependencies:
+  flutter_localizations:
+    sdk: flutter
   flutter:
     sdk: flutter
   crypto: 3.0.6
@@ -108,7 +110,7 @@ class MainActivity : FlutterActivity() {
     s=re.sub(r'ndkVersion\s*=?\s*flutter.ndkVersion','ndkVersion = "27.2.12479018"',s)
     save(gradle,s)
     run('flutter','build','apk','--release','--target-platform','android-arm64','--build-number='+str(build),'--build-name='+version,cwd=root)
-    artifact=out/'PigDesk-Directory.apk'
+    artifact=out/'PigDesk.apk'
     shutil.copy2(root/'build/app/outputs/flutter-apk/app-release.apk',artifact)
     with zipfile.ZipFile(artifact) as z:
         assert not z.testzip() and {'lib/arm64-v8a/'+x for x in ['libpigdesk.so','libapp.so','libflutter.so']}<=set(z.namelist())

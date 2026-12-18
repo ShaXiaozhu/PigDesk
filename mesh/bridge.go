@@ -32,12 +32,12 @@ func pipe(ctx context.Context, a,b net.Conn) {
  copyTo := func(dst,src net.Conn) {
   transferred,err:=io.CopyBuffer(struct{io.Writer}{dst},struct{io.Reader}{src},make([]byte,32768))
   if host,ok:=b.(*session);ok && ctx.Err()==nil && host.report!=nil {
-   direction:="主控端到桌面"
-   if src==b {direction="桌面到主控端"}
-   reason:="流结束"
+   direction:="in"
+   if src==b {direction="out"}
+   reason:="end"
    var code syscall.Errno
-   if errors.As(err,&code){reason=fmt.Sprintf("系统错误 %d",code)} else if err!=nil{reason="传输中断"}
-   host.report(fmt.Sprintf("%s · %s · %d 字节",direction,reason,transferred))
+   if errors.As(err,&code){reason=fmt.Sprintf("%d",code)} else if err!=nil{reason="io"}
+   host.report(fmt.Sprintf("|%s|%s|%d",direction,reason,transferred))
   }
   if cw,ok:=dst.(interface{CloseWrite() error}); ok && err==nil { err=cw.CloseWrite() }
   done<-err

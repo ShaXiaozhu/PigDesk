@@ -1,3 +1,4 @@
+import 'package:pigdesk/language.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk/main.dart';
@@ -11,7 +12,41 @@ void main(){
   expect(find.text('管理全部设备'),findsNothing);
   await tester.pumpWidget(const SizedBox());
  });
+ test('language fallback and complete placeholders',(){
+   expect(resolveLanguage([const Locale('zh','TW')]),Language.hant);
+   expect(resolveLanguage([const Locale('zh','HK')]),Language.hant);
+   expect(resolveLanguage([const Locale('zh','CN')]),Language.hans);
+   expect(resolveLanguage([const Locale('fr')]),Language.en);
+   for(final m in Msg.values){
+     final fields=RegExp(r'\{[0-9]+\}');
+     for(final value in [m.hant,m.en]){
+       expect(value.trim(),isNotEmpty);
+       expect(fields.allMatches(value).map((x)=>x[0]),fields.allMatches(m.hans).map((x)=>x[0]));
+     }
+   }
+ });
+ testWidgets('switch live without restarting', (tester) async {
+   await tester.pumpWidget(const PigApp());
+   await tester.pumpAndSettle();
+   await tester.tap(find.byIcon(Icons.language));
+   await tester.pumpAndSettle();
+   await tester.tap(find.text('English'));
+   await tester.pumpAndSettle();
+   expect(find.text('Sign in with Tailscale'),findsOneWidget);
+   await tester.tap(find.byIcon(Icons.language));
+   await tester.pumpAndSettle();
+   await tester.tap(find.text('繁體中文'));
+   await tester.pumpAndSettle();
+   expect(find.text('使用 Tailscale 登入'),findsOneWidget);
+   await tester.pumpWidget(const SizedBox());
+   selection.value='system';
+   currentLang=Language.hans;
+ });
  test('device and release restrictions',(){
+  expect(pigOrder('0.1.119')!,greaterThan(pigOrder('0.1.118+1')!));
+  expect(pigOrder('0.1.119beta'),isNull);
+  expect(pigLatest([{'tag_name':'pigdesk-v0.1.119','draft':false,
+    'assets':[{'name':'PigDesk.apk','size':80,'state':'uploaded'}]}],'PigDesk.apk'),'0.1.119');
   expect(matchDevice('pigdesk:v1:test',[{'ID':'test'}]),'test');
   expect(matchDevice('pigdesk:v1:other',[{'ID':'test'}]),isNull);
   expect(pigAssetHost(Uri.parse('https://release-assets.githubusercontent.com.evil.test')),isFalse);

@@ -1,7 +1,7 @@
 """Sign both verified build outputs. Never log signing material."""
 import base64,hashlib,os
 from pathlib import Path
-FILES = ("PigDesk-Directory.apk", "PigDesk-windows-x64.zip")
+FILES = ("PigDesk.apk", "PigDesk-windows-x64.zip")
 def require(ok,message):
     if not ok: raise ValueError(message)
 
@@ -62,8 +62,17 @@ if __name__=="__main__":
     proof=sign(files,version)
     out=Path("signed")
     out.mkdir()
-    notes=["仅通过 Tailscale 连接。请同时更新两端，设置 Windows 本机密码。更换签名后首次安装请先备份，安卓需卸载旧版，Windows 解压到新目录运行 pigdesk.exe。",proof]
+    import subprocess
+    changed=subprocess.check_output(["git","diff-tree","--root","--no-commit-id","--name-only","-r","HEAD"],text=True).splitlines()
+    if "RELEASE_NOTES.md" in changed:
+        changes=Path("RELEASE_NOTES.md").read_text(encoding="utf8").strip()
+    else:
+        title=subprocess.check_output(["git","log","-1","--format=%s"],text=True,encoding="utf8").strip()
+        changes="## 本版更新 · 本版更新內容 · Changes\n\n- "+title
+    require(changes and len(changes)<16000,"Invalid release notes")
+    notes=[changes,"<details>\n<summary>SHA-256 · Signatures</summary>",proof]
     for name,(data,digest) in files.items():
         (out/name).write_bytes(data)
         notes.append(name+" · "+digest)
+    notes.append("</details>")
     Path("release.md").write_text("\n\n".join(notes),encoding="utf8")

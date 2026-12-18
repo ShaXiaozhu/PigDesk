@@ -26,7 +26,7 @@ func must(err error) { if err != nil { panic(err) } }
 func extract(root, stage, file, version, encoded string) []string {
  pub,err:=os.ReadFile(filepath.Join(root,"pigdesk.pub")); must(err)
  sig,err:=base64.StdEncoding.DecodeString(encoded); must(err)
- require(len(pub)==32 && regexp.MustCompile("^0[.]1[.][0-9]{1,5}[+]1$").MatchString(version))
+ require(len(pub)==32 && regexp.MustCompile("^0[.]1[.][0-9]{1,5}([+]1)?$").MatchString(version))
  data,err:=os.ReadFile(file);must(err)
  msg:=fmt.Sprintf("PigDesk/%s/%x",version,sha256.Sum256(data))
  require(ed25519.Verify(pub,[]byte(msg),sig))
@@ -92,11 +92,14 @@ func apply(root, stage string, names []string) {
 }
 func main(){
  a:=os.Args
- if len(a)!=7 { os.Exit(2) }
+ if len(a)!=8 { os.Exit(2) }
  defer func(){
   if recover()!=nil {
    if a[1]=="apply" {
-    msg,_:=syscall.UTF16PtrFromString("更新失败。请关闭所有 PigDesk 窗口，重新打开后重试。")
+    notice:="Update failed. Close all PigDesk windows, reopen the app and try again."
+    if a[7]=="hans"{notice="更新失败。请关闭所有 PigDesk 窗口，重新打开后重试。"}
+    if a[7]=="hant"{notice="更新失敗。請關閉所有 PigDesk 視窗，重新開啟後再試。"}
+    msg,_:=syscall.UTF16PtrFromString(notice)
     title,_:=syscall.UTF16PtrFromString("PigDesk")
     syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0,uintptr(unsafe.Pointer(msg)),uintptr(unsafe.Pointer(title)),16)
    }

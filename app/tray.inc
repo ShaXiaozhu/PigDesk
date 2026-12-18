@@ -30,8 +30,14 @@ bool PigTray(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     POINT pt{};
     GetCursorPos(&pt);
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, 1, L"\u6253\u5f00 PigDesk");
-    AppendMenuW(menu, MF_STRING, 2, L"\u9000\u51fa PigDesk");
+    wchar_t lang[16]{};
+    GetEnvironmentVariableW(L"PIGDESK_UI_LANG", lang, 16);
+    const bool simplified = wcscmp(lang,L"hans")==0;
+    const bool traditional = wcscmp(lang,L"hant")==0;
+    AppendMenuW(menu, MF_STRING, 1, simplified ? L"\u6253\u5f00 PigDesk" :
+        traditional ? L"\u958b\u555f PigDesk" : L"Open PigDesk");
+    AppendMenuW(menu, MF_STRING, 2, simplified ? L"\u9000\u51fa PigDesk" :
+        traditional ? L"\u7d50\u675f PigDesk" : L"Exit PigDesk");
     SetForegroundWindow(h);
     choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
                             pt.x, pt.y, 0, h, nullptr);
