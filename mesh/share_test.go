@@ -154,3 +154,36 @@ func TestChannelHandshake(t *testing.T){
  }
  t.Fatal("no chat received")
 }
+
+func TestFastProfilesAndRepeat(t *testing.T){
+ list:=[]display{{0,0,1920,1080}}
+ for i,want:=range []int{15,30,30,60}{
+  v,_:=(options{fast:true}).resolve(list,profiles[i])
+  if !v.fast||v.fps!=want{t.Fatal(v)}
+ }
+ v,_:=(options{fast:true,width:1280,height:720,fps:22}).resolve(list,profiles[3])
+ if v.fps!=22{t.Fatal(v)}
+ a,b:=net.Pipe();defer b.Close()
+ b.SetDeadline(time.Now().Add(4*time.Second))
+ n:=&Node{configured:true,host:true,info:Info{State:"Running",Peers:[]Peer{{ID:"pc"}}},sessions:map[net.Conn]string{a:"pc"}}
+ first:=true
+ go n.stream(a,a,"pc",nil,func(p video)[]byte{
+  if p.fast&&!first{return []byte{}}
+  first=false;return []byte{99}
+ },func(byte,uint16,uint16){})
+ read:=func(size int)[]byte{
+  buf:=make([]byte,size);if _,e:=io.ReadFull(b,buf);e!=nil{t.Fatal(e)};return buf
+ }
+ g:=read(49);b.Write(g[17:])
+ if read(1)[0]!=1{t.Fatal("auth")}
+ b.Write([]byte{12,0,0,4,1})
+ for i:=0;i<6;i++{
+  head:=read(4);payload:=read(int(head[3]))
+  if head[0]==7{
+   if !bytes.Equal(payload,[]byte{0})||i==0{t.Fatal("bad repeat")}
+   return
+  }
+  if head[0]==0{b.Write([]byte{0,0,0,0,0})}
+ }
+ t.Fatal("missing repeat")
+}

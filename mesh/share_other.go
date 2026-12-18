@@ -1,7 +1,8 @@
 //go:build !windows
 package mesh
 import "errors"
-func capture(video)[]byte{return nil}
+type captureState struct{}
+func(*captureState)capture(video)[]byte{return nil}
 func control(byte,uint16,uint16){}
 func loopback()(func()[]byte,func(),error){return nil,nil,errors.New("unsupported")}
 func Play([]byte)bool{return false}

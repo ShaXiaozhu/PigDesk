@@ -89,7 +89,7 @@ static int focusedEdit(void){
 }
 */
 import "C"
-import("bytes";"image";"image/jpeg";"sync")
+import("bytes";"image";"image/jpeg")
 
 func textFocused()bool{return C.focusedEdit()!=0}
 func screens()([]display,display){
@@ -102,23 +102,37 @@ func screens()([]display,display){
  return list,display{int(C.GetSystemMetrics(76)),int(C.GetSystemMetrics(77)),int(C.GetSystemMetrics(78)),int(C.GetSystemMetrics(79))}
 }
 func endEncode(){C.encode(nil,0,0,0,nil,0)}
-var cache=sync.Pool{New:func()any{return make([]byte,0)}}
-func capture(p video)[]byte{
+// Buffers belong to one verified session. The writer finishes before the next capture.
+type captureState struct{
+ current,previous,encoded []byte
+ last video
+ jpeg bytes.Buffer
+}
+func resize(b []byte,n int)[]byte{
+ if cap(b)<n{return make([]byte,n)}
+ return b[:n]
+}
+func(f *captureState)capture(p video)[]byte{
  size:=p.width*p.height*4
- raw:=cache.Get().([]byte)
- if cap(raw)<size{raw=make([]byte,size)}
- raw=raw[:size];defer cache.Put(raw)
+ f.current=resize(f.current,size)
+ raw:=f.current
  var hide C.int
  if p.hide{hide=1}
  if C.screen((*C.uchar)(&raw[0]),C.int(p.x),C.int(p.y),C.int(p.w),C.int(p.h),C.int(p.width),C.int(p.height),hide)==0{return nil}
+ if p.fast&&!p.avc{
+  if p==f.last&&bytes.Equal(raw,f.previous){return []byte{}}
+  f.previous,f.current=raw,f.previous
+  f.last=p
+ }else{f.last=video{}}
  if p.avc{
-  buf:=make([]byte,min(0xffffff,size+65536))
+  f.encoded=resize(f.encoded,min(0xffffff,size+65536))
+  buf:=f.encoded
   n:=int(C.encode((*C.uchar)(&raw[0]),C.int(p.width),C.int(p.height),C.int(p.fps),(*C.uchar)(&buf[0]),C.int(len(buf))))
   if n>0&&n<=len(buf){return buf[:n]}
  }
  img:=&image.RGBA{Pix:raw,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
- var out bytes.Buffer
- if jpeg.Encode(&out,img,&jpeg.Options{Quality:p.quality})!=nil{return nil}
- return out.Bytes()
+ f.jpeg.Reset()
+ if jpeg.Encode(&f.jpeg,img,&jpeg.Options{Quality:p.quality})!=nil{return nil}
+ return f.jpeg.Bytes()
 }
 func control(op byte,x,y uint16){C.event(C.int(op),C.int(x),C.int(y))}

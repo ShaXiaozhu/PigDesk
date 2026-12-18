@@ -1,13 +1,13 @@
 ## 简体中文
 
-- Windows 和 Android 首页新增设置，可保存新连接的操作模式、画质、分辨率上限、帧率、解码、声音和性能监控偏好。
-- 手机双指滚动和捏合缩放分开识别。默认双指下滑向上滚动、上滑向下滚动，放大后可单指平移画面。
-- 新增横屏全屏和可重置的自定义手势，可配置轻点、长按、双指轻点、平移、缩放、滚动方向和速度。
-- 新版 Windows 被控端可识别常见输入框，手机自动弹出输入面板，确认后发送文字。保留手动键盘按钮。
+- Windows 远控画面顶部中央新增悬浮工具栏，一键进入全屏、打开设置或结束会话。支持 Ctrl + F11 切换全屏、Esc 退出全屏。
+- Android 点击远端输入框后直接使用手机输入法，中文选词上屏后才传送，取消逐次确认的「发送文字」弹窗。未识别的输入框仍可手动调出键盘。
+- 双端升级后，均衡和高清模式帧率上限提升至 30 FPS，流畅模式提升至 60 FPS。静止的 JPEG 画面只传重复帧通知，减少重复编码和传输。实际帧率取决于设备和网络。
+- 检查更新增加 GitHub 发布页备用查询和安装包直连下载，区分超时、限流、证书及数据错误。保留安装包校验。
 
 ## English
 
-- Added persistent session defaults on Windows and Android for input mode, quality, resolution limits, frame rate, decoding, audio playback and monitoring.
-- Separated pinch and scroll gestures. Swipe down with two fingers to scroll up or swipe up to scroll down. Pan with one finger when zoomed in.
-- Added landscape fullscreen, a gesture reset option and customizable taps, long presses, two-finger taps, panning, zoom, scroll direction and speed on Android.
-- Android opens the text composer when an updated Windows host detects a common text field. Confirm to send or use the manual keyboard button.
+- A compact bar at the top center of Windows sessions opens settings, toggles fullscreen or ends the session. Ctrl + F11 toggles fullscreen and Esc exits it.
+- Android now types directly into remote fields without a send dialog. Chinese input waits for committed candidates. Manual keyboard access remains available.
+- With both devices updated, Balanced and High quality support up to 30 FPS and Smooth up to 60 FPS. Unchanged JPEG frames use short repeat notifications to avoid redundant encoding and transmission. Actual rates depend on hardware and network conditions.
+- Update checks can fall back to GitHub release pages. Downloads support direct release links with package verification. Timeout, rate limit, certificate and data errors are reported separately.

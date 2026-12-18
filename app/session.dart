@@ -33,6 +33,9 @@ class _Meter{
   String fps='–',rate='–',decode='–';
   void frame(int cost){
     frames++;ms+=cost;
+    sample();
+  }
+  void sample(){
     final t=elapsed.elapsedMilliseconds;
     if(t<1000)return;
     fps=(frames*1000/t).toStringAsFixed(1);
@@ -104,8 +107,8 @@ class _SessionMenuState extends State<_SessionMenu>{
         if(h.config.displays.isNotEmpty)choices(Msg.displayChoice,h.config.displays,h.config.screen,(i){
           h.config.screen=i;h.cursor=const Offset(.5,.5);h.transform.value=Matrix4.identity();h.syncOptions();}),
         choices(Msg.quality,[
-          '${Msg.economy.text} · 960 / 15 FPS','${Msg.balanced.text} · 1280 / 18 FPS',
-          '${Msg.sharp.text} · 1920 / 24 FPS','${Msg.smooth.text} · 1280 / 30 FPS'
+          '${Msg.economy.text} · 960 / 15 FPS','${Msg.balanced.text} · 1280 / 30 FPS',
+          '${Msg.sharp.text} · 1920 / 30 FPS','${Msg.smooth.text} · 1280 / 60 FPS'
         ],h.config.custom?-1:h.quality,(v){h.config.custom=false;h.quality=v;h.syncOptions();}),
         if(h.config.displays.isNotEmpty)ListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.customSize.text),
           subtitle:h.config.custom?Text('${h.config.w} × ${h.config.h} · ${h.config.fps} FPS'):null,

@@ -5,6 +5,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk/main.dart';
 import 'package:pigdesk/pig_update.dart';
 void main(){
+ test('GitHub release page backup metadata is versioned and platform specific',(){
+   final hash=List.filled(64,'a').join();
+   final page='<code>PigDesk-Asset-v1 0.1.128 PigDesk.apk 1234 $hash -</code>';
+   expect(pigLatest(pigFeed(page,'PigDesk.apk'),'PigDesk.apk'),'0.1.128');
+   expect(pigFeed(page,'PigDesk-windows-x64.zip'),isEmpty);
+   expect(pigFeed(page.replaceAll('1234','300000000'),'PigDesk.apk'),isEmpty);
+   expect(pigFeed(page.replaceAll(hash,'bad'),'PigDesk.apk'),isEmpty);
+ });
  test('MJPEG index alignment',(){
    final clip=makeClip([Uint8List(7),Uint8List(8)],640,480,100);
    final data=ByteData.sublistView(clip);

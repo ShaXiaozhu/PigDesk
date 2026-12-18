@@ -17,6 +17,21 @@ void main(){
    expect(find.byType(SwitchListTile),findsWidgets);
    expect(tester.takeException(),isNull);
  });
+ testWidgets('direct IME waits for composition and sends committed text once', (tester)async{
+   sentOps.clear();
+   await tester.pumpWidget(MaterialApp(home:fixture()));
+   await tester.tap(find.byIcon(Icons.keyboard));await tester.pump();
+   expect(find.byType(AlertDialog),findsNothing);
+   expect(tester.testTextInput.isVisible,isTrue);
+   tester.testTextInput.updateEditingValue(const TextEditingValue(text:'\u200bni',
+     selection:TextSelection.collapsed(offset:3),composing:TextRange(start:1,end:3)));
+   await tester.pump();expect(sentOps,isEmpty);
+   tester.testTextInput.updateEditingValue(const TextEditingValue(text:'\u200b你',selection:TextSelection.collapsed(offset:2)));
+   await tester.pump();expect(sentOps,[6]);
+   tester.testTextInput.updateEditingValue(const TextEditingValue(text:'',selection:TextSelection.collapsed(offset:0)));
+   await tester.pump();expect(sentOps,[6,7]);
+   await tester.pumpWidget(const SizedBox());sentOps.clear();
+ });
  testWidgets('touch, right click, wheel, pinch and session menu', (tester)async{
    await tester.pumpWidget(MaterialApp(home:fixture()));
    const a=Offset(320,300),b=Offset(420,300);

@@ -94,5 +94,8 @@ if __name__=="__main__":
     for name,(data,digest) in files.items():
         (out/name).write_bytes(data)
         notes.append(name+" · "+digest)
+        signature=proof.split("PigDesk-Windows-Ed25519: ")[1].strip() if name.endswith(".zip") else "-"
+        # Plain text, independently parseable even when the API is rate limited.
+        notes.append(f"`PigDesk-Asset-v1 {version} {name} {len(data)} {digest[7:]} {signature}`")
     notes.append("</details>")
     Path("release.md").write_text("\n\n".join(notes),encoding="utf8")

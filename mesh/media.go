@@ -15,6 +15,11 @@ func packet(c net.Conn,kind byte,data []byte)error{
  binary.BigEndian.PutUint32(header[:],uint32(len(data)))
  header[0]=kind
  c.SetWriteDeadline(time.Now().Add(10*time.Second))
+ if len(data)<=128{
+  var small [132]byte
+  copy(small[:],header[:]);copy(small[4:],data)
+  _,e:=c.Write(small[:4+len(data)]);return e
+ }
  if _,e:=c.Write(header[:]);e!=nil{return e}
  _,e:=c.Write(data);return e
 }
@@ -25,13 +30,19 @@ type video struct{
  profile
  display
  width,height int
- avc,hide bool
+ avc,hide,fast bool
 }
 type options struct{
  width,height,fps,index int
- extended,avc,hide bool
+ extended,avc,hide,fast bool
 }
 func (o options)resolve(screens []display,p profile)(video,[]byte){
+ if o.fast{
+  switch p{
+   case profiles[1],profiles[2]:p.fps=30
+   case profiles[3]:p.fps=60
+  }
+ }
  i:=o.index
  if i<0 || i>=len(screens){i=0}
  d:=screens[i]
@@ -43,7 +54,7 @@ func (o options)resolve(screens []display,p profile)(video,[]byte){
  if w*d.h>h*d.w{w=h*d.w/d.h}else{h=w*d.h/d.w}
  w=max(w,2);h=max(h,2)
  if o.avc{w &= ^1;h &= ^1}
- v:=video{p,d,w,h,o.avc,o.hide}
+ v:=video{p,d,w,h,o.avc,o.hide,o.fast}
  b:=[]byte{byte(len(screens)),byte(i),byte(w>>8),byte(w),byte(h>>8),byte(h),byte(p.fps),0}
  for _,s:=range screens{b=append(b,byte(s.w>>8),byte(s.w),byte(s.h>>8),byte(s.h))}
  return v,b

@@ -41,7 +41,8 @@ func proof(key,nonce []byte)[]byte{
 // Only reachable after same-owner verification on the userspace network.
 // Send a fresh challenge per connection. No input or pixels before verification.
 func(n *Node)share(c,peer net.Conn,id string,pass []byte){
- n.stream(c,peer,id,pass,capture,control)
+ var frames captureState
+ n.stream(c,peer,id,pass,frames.capture,control)
 }
 func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte,input func(byte,uint16,uint16)){
  defer c.Close()
@@ -114,7 +115,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    }else if valid && b[0]==12{
     if b[4]==1{n.info.Channel=n.serial}
     requested.extended=true;requested.index=int(b[1]);requested.fps=int(b[2])
-    requested.avc=b[3]&1!=0;requested.hide=b[3]&2!=0
+    requested.avc=b[3]&1!=0;requested.hide=b[3]&2!=0;requested.fast=b[3]&4!=0
    }else if valid && b[0]==16{
     focusRequest=binary.BigEndian.Uint16(b[1:])
    }else if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};x,y:=binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:])
@@ -194,7 +195,13 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if encoding&&!p.avc{endEncode()}
   encoding=p.avc
   img:=grab(p)
-  if len(img)<1||len(img)>0xffffff{return}
+  if img==nil||len(img)>0xffffff{return}
+  if len(img)==0{
+   if !p.fast||p.avc||frame==0{return}
+   if post!=nil&&packet(c,5,post)!=nil{return}
+   if packet(c,7,[]byte{0})!=nil{return}
+   continue
+  }
   kind:=byte(0)
   if p.avc && len(img)>4 && img[0]==0 && img[1]==0{
    kind=4;layout[7]=1

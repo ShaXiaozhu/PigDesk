@@ -69,7 +69,7 @@ Map<String,int> checkPrefs(dynamic prefs)=>_validatedPrefs(prefs);
 Widget prefsFixture()=>const _Preferences(true);
 Widget fixture()=>const _Remote('test','','PC','');
 """)
-    save(root/'lib/remote.dart',remote.replace("super.initState();run();","""super.initState();
+    save(root/'lib/remote.dart',remote.replace("get mobileIme=>Platform.isAndroid","get mobileIme=>true").replace("super.initState();run();","""super.initState();
       final rec=ui.PictureRecorder();
       ui.Canvas(rec).drawColor(const Color(0xff112233),ui.BlendMode.src);
       picture=rec.endRecording().toImageSync(640,360);

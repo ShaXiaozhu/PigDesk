@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'language.dart';
 import 'dart:convert';
 
@@ -43,13 +44,38 @@ class _Result {
   _Result(this.message, [this.release]);
 }
 
-Future<_Result> _read(HttpClient client) async {
-  final req = await client.getUrl(Uri.https('api.github.com', '/repos/$_repo/releases', {'per_page':'100'}));
+List<Map<String,dynamic>> pigFeed(String page,String asset){
+  final items=<Map<String,dynamic>>[];
+  final pattern=RegExp(r'PigDesk-Asset-v1 (0\.1\.\d{1,5}) (PigDesk\.apk|PigDesk-windows-x64\.zip) (\d{1,9}) ([0-9a-f]{64}) (-|[a-zA-Z0-9+/]{86}==)(?=<|\s|$)');
+  for(final m in pattern.allMatches(page)){
+    final size=int.parse(m[3]!);
+    if(m[2]!=asset||size<1||size>250000000||asset.endsWith('.zip')&&m[5]=='-')continue;
+    items.add({'draft':false,'tag_name':'pigdesk-v'+m[1]!,
+      'body':'PigDesk-Windows-Ed25519: '+m[5]!,
+      'assets':[{'name':asset,'id':0,'size':size,'state':'uploaded','digest':'sha256:'+m[4]!}]});
+  }
+  return items;
+}
+class _QueryError implements Exception{
+  final String message;
+  _QueryError(this.message);
+}
+Future<_Result> _read(HttpClient client,bool web) async {
+  final req = await client.getUrl(web?Uri.parse(pigReleases):Uri.https('api.github.com', '/repos/$_repo/releases', {'per_page':'10'}));
   req.followRedirects = false;
-  req.headers.set('Accept', 'application/vnd.github+json');
+  req.headers.set('Accept', web?'text/html':'application/vnd.github+json');
   final response = await req.close();
-  if (response.statusCode != 200) throw const HttpException('Access denied');
-  final data = jsonDecode(await utf8.decoder.bind(response).join()) as List;
+  final code=response.statusCode;
+  if(code==429||code==403&&response.headers.value('x-ratelimit-remaining')=='0')throw _QueryError(Msg.rateLimit.text);
+  if(code!=200)throw _QueryError('GitHub HTTP $code');
+  int length=0;
+  final raw=await utf8.decoder.bind(response.map((chunk){
+    length+=chunk.length;
+    if(length>4194304)throw const FormatException('size');
+    return chunk;
+  })).join();
+  final data=web?pigFeed(raw,_asset):jsonDecode(raw);
+  if(data is! List||web&&data.isEmpty)throw const FormatException('feed');
   final latest = pigLatest(data, _asset);
   if (latest == null || pigOrder(latest)! < 2001) return _Result(Msg.noRelease.text);
   if (pigOrder(latest)! <= pigOrder(pigVersion)!) return _Result(Msg.upToDate.text);
@@ -65,15 +91,20 @@ Future<_Result> _read(HttpClient client) async {
 }
 
 Future<_Result> _query() async {
-  final client = HttpClient()..userAgent = 'PigDesk/$pigVersion';
-  try {
-    final result = await _read(client).timeout(const Duration(seconds:20));
-    return result;
-  } on HttpException {
-    return _Result(Msg.rateLimit.text);
-  } catch (_) {
-    return _Result(Msg.checkError.text);
-  } finally { client.close(force:true); }
+  String? reason;
+  for(final web in [false,true]){
+    final client=HttpClient()..userAgent='PigDesk/$pigVersion'..connectionTimeout=const Duration(seconds:6);
+    try{
+      return await _read(client,web).timeout(Duration(seconds:web?12:8));
+    }on _QueryError catch(e){reason??=e.message;}
+    on TimeoutException{reason??=Msg.updateTimeout.text;}
+    on HandshakeException{reason??=Msg.updateTls.text;}
+    on SocketException catch(e){reason??=Msg.updateHost.fmt(web?'github.com':'api.github.com')+' ('+(e.osError?.errorCode.toString()??'DNS')+')';}
+    on HttpException{reason??=Msg.updateTransport.text;}
+    catch(_){reason??=Msg.updateData.text;}
+    finally{client.close(force:true);}
+  }
+  return _Result(reason??Msg.checkError.text);
 }
 
 bool pigAssetHost(Uri uri) => uri.scheme == 'https' && uri.port == 443 &&
@@ -81,10 +112,22 @@ bool pigAssetHost(Uri uri) => uri.scheme == 'https' && uri.port == 443 &&
     'objects.githubusercontent.com','github-releases.githubusercontent.com'}.contains(uri.host);
 
 Future<void> _download(HttpClient client, _Release v, File file, void Function(double) progress) async {
-  final req = await client.getUrl(Uri.https('api.github.com','/repos/$_repo/releases/assets/${v.id}'));
-  req.followRedirects = false;
-  req.headers.set('Accept','application/octet-stream');
-  var response = await req.close();
+  Future<HttpClientResponse> open(bool direct)async{
+    final uri=direct?Uri.parse('$pigReleases/download/pigdesk-v${v.version}/$_asset')
+      :Uri.https('api.github.com','/repos/$_repo/releases/assets/${v.id}');
+    final req=await client.getUrl(uri);
+    req.followRedirects=false;
+    req.headers.set('Accept','application/octet-stream');
+    return req.close();
+  }
+  HttpClientResponse response;
+  try{
+    response=await open(true).timeout(const Duration(seconds:15));
+    if(response.statusCode!=302&&response.statusCode!=200)throw const HttpException('download');
+  }catch(_){
+    if(v.id==0)rethrow;
+    response=await open(false);
+  }
   if (response.statusCode == 302) {
     final uri = Uri.parse(response.headers.value(HttpHeaders.locationHeader)!);
     if (!pigAssetHost(uri)) throw StateError('redirect');
