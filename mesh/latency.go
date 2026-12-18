@@ -45,3 +45,30 @@ func(q *pressure) observe(wait,period time.Duration){
  }else{q.slow=0;q.good=0}
 }
 func(q pressure) quality(base int)int{return min(base,max(32,base-9*q.level))}
+
+// Only small ordered JPEG regions get extra
+// credits. Never skip a region: every subsequent delta depends on it.
+type frameWindow struct {
+ slots [4]struct{ small,heavy bool }
+ head,count int
+}
+func(w *frameWindow) push(kind byte,size int,adaptive bool){
+ slot:=&w.slots[(w.head+w.count)%len(w.slots)]
+ slot.small=kind==8 && size<=8192
+ slot.heavy=adaptive && size>12000
+ w.count++
+}
+func(w *frameWindow) blocked()bool{
+ if w.count<2{return false}
+ if w.count>=len(w.slots){return true}
+ for i:=0;i<w.count;i++{
+  if !w.slots[(w.head+i)%len(w.slots)].small{return true}
+ }
+ return false
+}
+func(w *frameWindow) pop()bool{
+ heavy:=w.slots[w.head].heavy
+ w.head=(w.head+1)%len(w.slots)
+ w.count--
+ return heavy
+}

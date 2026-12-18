@@ -64,7 +64,16 @@ original=(root/'lib/main.dart').read_text(encoding='utf8')
 remote=(root/'lib/remote.dart').read_text(encoding='utf8')
 try:
     save(root/'lib/main.dart',original+"""
-final sentOps=<int>[],wheelOps=<int>[];
+final sentOps=<int>[],wheelOps=<int>[],writeSizes=<int>[];
+void captureOps(Uint8List data){
+  writeSizes.add(data.length);
+  final b=ByteData.sublistView(data);
+  for(int i=0;i<data.length;i+=5){
+    final op=b.getUint8(i);
+    sentOps.add(op);
+    if(op==5)wheelOps.add(b.getInt16(i+1));
+  }
+}
 Map<String,int> checkPrefs(dynamic prefs)=>_validatedPrefs(prefs);
 Widget prefsFixture()=>const _Preferences(true);
 Widget fixture()=>const _Remote('test','','PC','');
@@ -75,7 +84,7 @@ Widget fixture()=>const _Remote('test','','PC','');
       picture=rec.endRecording().toImageSync(640,360);
       ready=true; enhanced=true;
       config.displays=['1 · 640×360','2 · 1920×1080'];
-    """).replace("socket?.add(b.buffer.asUint8List());","sentOps.add(op);if(op==5)wheelOps.add(x);"))
+    """).replace("void emitOps(Uint8List data){socket?.add(data);}","void emitOps(Uint8List data){captureOps(data);}"))
     shutil.copy2('tools/gesture_test.dart',root/'test/gesture_test.dart')
     run('flutter','test','test/gesture_test.dart',cwd=root)
 finally:

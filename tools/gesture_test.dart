@@ -42,8 +42,10 @@ void main(){
  testWidgets('touch, right click, wheel, pinch and session menu', (tester)async{
    await tester.pumpWidget(MaterialApp(home:fixture()));
    const a=Offset(320,300),b=Offset(420,300);
+   writeSizes.clear();
    await tester.tapAt(a);
    expect(sentOps,[2,3]);
+   expect(writeSizes,[10]);
    sentOps.clear();
    final p=await tester.startGesture(a,pointer:11);
    final q=await tester.startGesture(b,pointer:12);

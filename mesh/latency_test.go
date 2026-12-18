@@ -29,3 +29,26 @@ func TestPressureRecovery(t *testing.T){
  for i:=0;i<96;i++{q.observe(0,period)}
  if q.quality(68)!=68{t.Fatal("no recovery")}
 }
+
+func TestOrderedPatchCredits(t *testing.T){
+ var w frameWindow
+ for round:=0;round<100;round++{
+  for i:=0;i<4;i++{
+   if w.blocked(){t.Fatal("early stall",round,i)}
+   w.push(8,8192,true)
+  }
+  if !w.blocked(){t.Fatal("unbounded patches")}
+  if w.pop()||w.blocked(){t.Fatal("patch credit")}
+  w.push(0,50000,true)
+  for i:=0;i<3;i++{
+   if !w.blocked()||w.pop(){t.Fatal("full frame must drain in order")}
+  }
+  if w.blocked()||!w.pop(){t.Fatal("lost pressure sample")}
+  for _,kind:=range []byte{0,4,7,8}{
+   w.push(kind,8193,false)
+   w.push(8,400,true)
+   if !w.blocked(){t.Fatal("extended ineligible window",kind)}
+   w.pop();w.pop()
+  }
+ }
+}

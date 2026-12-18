@@ -42,6 +42,7 @@ type Node struct{
  info Info
  ctx context.Context
  stop context.CancelFunc
+ selectionChanged chan struct{}
  done chan struct{}
  revoke context.CancelFunc
 }
@@ -63,7 +64,7 @@ func New(dir string,host bool)(*Node,error){
  quiet:=func(string,...any){}
  s:=&tsnet.Server{Dir:dir,Hostname:name,UserLogf:quiet,Logf:quiet}
  ctx,stop:=context.WithCancel(context.Background())
- n:=&Node{book:records,host:host,dir:dir,saved:loadBookmark(dir),ctx:ctx,stop:stop,server:s,done:make(chan struct{}),info:Info{State:"Starting"}}
+ n:=&Node{selectionChanged:make(chan struct{},1),book:records,host:host,dir:dir,saved:loadBookmark(dir),ctx:ctx,stop:stop,server:s,done:make(chan struct{}),info:Info{State:"Starting"}}
  go n.run()
  return n,nil
 }
@@ -87,6 +88,7 @@ func (n *Node) Select(id string)bool{
  n.info.Selected=id
  n.info.Local=""
  n.info.Route=""
+ select{case n.selectionChanged<-struct{}{}:default:}
  if id=="" {return n.remember("")==nil}
  return true
 }
@@ -244,6 +246,6 @@ func (n *Node) run(){
     }
    }
   }
-  select{case <-n.ctx.Done():return;case <-tick.C:case <-inboundDone:stopInbound();case <-closed:shutdown();n.mu.Lock();n.info.Local="";n.epoch++;n.dialProbe=nil;n.info.Check="";n.mu.Unlock()}
+  select{case <-n.ctx.Done():return;case <-tick.C:case <-n.selectionChanged:case <-inboundDone:stopInbound();case <-closed:shutdown();n.mu.Lock();n.info.Local="";n.epoch++;n.dialProbe=nil;n.info.Check="";n.mu.Unlock()}
  }
 }
