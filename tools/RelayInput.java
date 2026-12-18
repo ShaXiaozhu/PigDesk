@@ -16,7 +16,7 @@ public class RelayInput {
    out.write(greeting,17,32);
    out.write(new byte[]{12,0,0,(byte)220,31,10,1,0,0,1});
    if(in.read()!=1)throw new IOException("session");
-   int count=0;
+   int count=0; boolean marked=false;
    long start=0;
    while(true){
     int kind;
@@ -31,6 +31,7 @@ public class RelayInput {
     int size=(in.readUnsignedByte()<<16)|in.readUnsignedShort();
     byte[] data=new byte[size];
     in.readFully(data);
+    if(kind==14){if(size!=2||data[0]!=0||data[1]!=42)throw new IOException("token");marked=true;continue;}
     if(kind==0){out.write(new byte[5]);continue;}
     if(kind!=8)continue;
     Bitmap b=BitmapFactory.decodeByteArray(data,4,size-4);
@@ -39,10 +40,10 @@ public class RelayInput {
     b.recycle();
     if(++count==4){
      start=System.nanoTime();
-     out.write(new byte[]{2,0,0,0,0,3,0,0,0,0});
+     out.write(new byte[]{2,0,0,0,0,(byte)131,0,0,0,0,0,42});
      s.setSoTimeout(560);
     }else if(count==5){
-     if(pixel!=0xff020000)throw new IOException("stale response");
+     if(!marked||pixel!=0xff020000)throw new IOException("stale response");
      return (System.nanoTime()-start)/1000;
     }
    }
