@@ -86,6 +86,9 @@ def bindings():
     run('cargo','install','flutter_rust_bridge_codegen','--version','1.80.1','--features','uuid','--locked',cwd=UP)
 
 def network():
+    run("gofmt","-w","updater/main_windows.go")
+    run("go","test","-mod=mod","./updater")
+    run("go","build","-mod=mod","-trimpath","-ldflags=-H=windowsgui","-o",STAGE/"pigupdate.exe","./updater")
     run('go','test','-mod=mod','./mesh','./native',CGO_ENABLED='1',CC='gcc')
     run('go','build','-mod=mod','-trimpath','-buildmode=c-shared','-o','pigdesk.dll','./native',CGO_ENABLED='1',CC='gcc')
 

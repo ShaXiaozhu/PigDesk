@@ -21,6 +21,7 @@ def release(root,changes,here,mobile,windows,server):
         raise ValueError('Build number out of range')
     version=f'0.1.{run}+{attempt}'
     changes[root/SPEC]=once(changes[root/SPEC],'version: 1.4.4+62','version: '+version)
+    changes[root/SPEC]=once(changes[root/SPEC],"  path_provider: ^2.1.1","  path_provider: ^2.1.1\n  crypto: ^3.0.3")
     gradle=root/'flutter/android/app/build.gradle'
     changes[gradle]=once(changes[gradle],'versionCode flutterVersionCode.toInteger()',f'versionCode {10000000+run*100+attempt}')
     changes[gradle]=once(changes[gradle],'versionName flutterVersionName',f'versionName "{version}"')

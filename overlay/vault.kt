@@ -23,6 +23,7 @@ internal fun installPigVault(ctx: Context, messenger: BinaryMessenger) {
             val dataKey = "cipher." + pair
             val ivKey = "iv." + pair
             when (call.method) {
+                "install" -> result.success(installUpdate(ctx, requireNotNull(call.argument<String>("path"))))
                 "resume" -> result.success(if (prefs.getBoolean("auto", false)) prefs.getString("pair", "") else "")
                 "forget" -> {
                     if (pair.isNotEmpty()) {
@@ -75,4 +76,29 @@ internal fun installPigVault(ctx: Context, messenger: BinaryMessenger) {
             }
         } catch (_: Exception) { result.error("vault","无法访问本机密钥库",null) }
     }
+}
+
+class PigUpdateProvider : androidx.core.content.FileProvider()
+
+@Suppress("DEPRECATION")
+private fun installUpdate(ctx: Context, path: String): Boolean {
+    val file = java.io.File(path).canonicalFile
+    require(file.parentFile == java.io.File(ctx.cacheDir, "pig-updates").canonicalFile && file.isFile)
+    val pm = ctx.packageManager
+    val flags = android.content.pm.PackageManager.GET_SIGNATURES
+    val current = pm.getPackageInfo(ctx.packageName, flags)
+    val next = requireNotNull(pm.getPackageArchiveInfo(file.path, flags))
+    require(next.packageName == ctx.packageName && next.versionCode > current.versionCode)
+    val trusted = requireNotNull(current.signatures).single()
+    require(requireNotNull(next.signatures).single() == trusted)
+    if (android.os.Build.VERSION.SDK_INT >= 26 && !pm.canRequestPackageInstalls()) {
+        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            android.net.Uri.parse("package:" + ctx.packageName)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        return false
+    }
+    val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".pigupdates", file)
+    ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW)
+        .setDataAndType(uri, "application/vnd.android.package-archive")
+        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    return true
 }

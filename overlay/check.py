@@ -1,4 +1,5 @@
 """Verify overlay against the tagged upstream sources, without running upstream code."""
+from desktop import INPUTS
 from release import EXTRA
 import hashlib
 import sys
@@ -10,7 +11,7 @@ from apply import TABS, SETTINGS, apply, MOBILE, WINDOWS, SERVER, OUT, MANIFEST,
 REV = '7d06de00fb29fcc2cfc93a722a1fe506923b1f74'
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    for name in [MOBILE, WINDOWS, SERVER, MANIFEST, GRADLE, CLIENT, IO, CONN, ACTIVITY, TABS, *SETTINGS, *EXTRA]:
+    for name in [MOBILE, WINDOWS, SERVER, MANIFEST, GRADLE, CLIENT, IO, CONN, ACTIVITY, TABS, *SETTINGS, *EXTRA, *INPUTS]:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         if len(sys.argv) > 1:
@@ -35,6 +36,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert f'VERSION_AS_STRING "{version}"' in (root/'flutter/windows/runner/Runner.rc').read_text()
     update=(root/'flutter/lib/pig_update.dart').read_text()
     assert "Uri.https('api.github.com'" in update and 'followRedirects = false' in update
+    assert "PigTray(hwnd" in (root/INPUTS[2]).read_text()
+    assert "widget.desktopCard" in (root/INPUTS[0]).read_text()
+    assert "REQUEST_INSTALL_PACKAGES" in (root/MANIFEST).read_text()
+    assert "sha256.bind" in update and "launchUrl" not in update
     assert 'pigdesk-release-v1' in (root/OUT).read_text()
     assert 'pigdesk-release-v1' in (root/ACTIVITY).with_name("PigVault.kt").read_text()
     directory=(root/TABS).read_text()

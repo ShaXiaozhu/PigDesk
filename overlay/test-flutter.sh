@@ -18,6 +18,7 @@ dependencies:
   qr_code_scanner: ^1.0.0
   url_launcher: ^6.3.1
   path_provider: ^2.1.1
+  crypto: ^3.0.3
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -36,6 +37,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk_check/pigdesk.dart';
 import 'package:pigdesk_check/pig_update.dart';
 void main() {
+  test("private download host restrictions", () {
+    expect(pigAssetHost(Uri.parse("https://release-assets.githubusercontent.com/a")),isTrue);
+    for (final url in ["https://release-assets.githubusercontent.com.evil.test/a", "http://objects.githubusercontent.com/a","https://bad@objects.githubusercontent.com/a"]) {
+      expect(pigAssetHost(Uri.parse(url)), isFalse);
+    }
+  });
   test('project update ignores draft, unrelated tag and wrong platform', () {
     Map release(String tag, String name, {bool draft = false}) => {
       'tag_name':tag,'draft':draft,

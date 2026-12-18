@@ -1,4 +1,5 @@
-"""Upload this pipeline's verified binaries to a private PigDesk draft only."""
+"""Upload this pipeline's verified binaries to a private PigDesk prerelease after signing."""
+import base64
 import hashlib
 import json
 import os
@@ -30,7 +31,7 @@ def request(path, payload=None):
     data = payload if binary or payload is None else json.dumps(payload).encode()
     token = os.environ.get("PIGDESK_RELEASE_TOKEN")
     require(token, "Missing restricted PigDesk release credential")
-    req = Request((UPLOAD if binary else API) + path, data=data, headers={
+    req = Request((UPLOAD if binary else API) + path, data=data, method="PATCH" if path.startswith("/releases/") and isinstance(payload,dict) else None, headers={
         "Authorization": "Bearer " + token,
         "Accept": "application/vnd.github+json",
         "Content-Type": "application/octet-stream" if binary else "application/json",
@@ -62,7 +63,54 @@ def verify(asset, name, data, digest):
             "Unverified or conflicting asset, refusing replacement: " + name)
 
 
-def deliver(root, sha, version, call=request):
+def identity(seed):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+    from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
+    import datetime as dt
+    import hmac
+    require(len(seed)==32, 'Expected 32 random bytes')
+    def derive(label):
+        return hmac.digest(seed, label, 'sha256')
+    windows=ed25519.Ed25519PrivateKey.from_private_bytes(derive(b'PigDesk/windows/v1'))
+    android=ec.derive_private_key(int.from_bytes(derive(b'PigDesk/android/v1'),'big'),ec.SECP256R1())
+    name=x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'PigDesk')])
+    cert=(x509.CertificateBuilder().subject_name(name).issuer_name(name)
+          .public_key(android.public_key()).serial_number(1)
+          .not_valid_before(dt.datetime(2020,1,1)).not_valid_after(dt.datetime(2070,1,1))
+          .sign(android,hashes.SHA256(),ecdsa_deterministic=True))
+    return windows,android.private_bytes(Encoding.DER,PrivateFormat.PKCS8,NoEncryption()),cert.public_bytes(Encoding.DER)
+
+
+def sign(files,version):
+    import io, subprocess, tempfile, zipfile
+    win,key,cert=identity(base64.b64decode(os.environ.pop('PIGDESK_SIGNING_SEED').strip(),validate=True))
+    env={k:v for k,v in os.environ.items() if k!='PIGDESK_RELEASE_TOKEN'}
+    tool=Path(os.environ['ANDROID_HOME'])/'build-tools/34.0.0/apksigner'
+    with tempfile.TemporaryDirectory() as tmp:
+        p=Path(tmp)
+        (p/'key.pk8').write_bytes(key)
+        (p/'cert.der').write_bytes(cert)
+        (p/'input.apk').write_bytes(files[FILES[0]][0])
+        subprocess.run([tool,'sign','--key',p/'key.pk8','--cert',p/'cert.der','--out',p/'signed.apk',p/'input.apk'],check=True,env=env)
+        info=subprocess.check_output([tool,'verify','--print-certs',p/'signed.apk'],text=True,env=env)
+        fingerprint=hashlib.sha256(cert).hexdigest()
+        require('Signer #1 certificate SHA-256 digest: '+fingerprint in info and 'Signer #2' not in info,'APK signature')
+        apk=(p/'signed.apk').read_bytes()
+    buf=io.BytesIO(files[FILES[1]][0])
+    with zipfile.ZipFile(buf,'a') as z:
+        require('pigupdate.exe' in z.namelist() and 'pigdesk.pub' not in z.namelist() and not z.testzip(),'Invalid ZIP')
+        z.writestr(zipfile.ZipInfo('pigdesk.pub'),win.public_key().public_bytes_raw())
+    for name,data in zip(FILES,[apk,buf.getvalue()]):
+        files[name]=(data,'sha256:'+hashlib.sha256(data).hexdigest())
+    message=('PigDesk/'+version+'/'+files[FILES[1]][1][7:]).encode()
+    signature=win.sign(message)
+    win.public_key().verify(signature,message)
+    return 'Android SHA256: '+fingerprint+'\n\nPigDesk-Windows-Ed25519: '+base64.b64encode(signature).decode()
+
+
+def deliver(root, sha, version, call=request, signer=sign):
     require(os.getenv("CIRCLE_BRANCH") == "main" and not os.getenv("CIRCLE_TAG"), "Only main")
     require(re.fullmatch("[0-9a-f]{40}", sha) and re.fullmatch(r"0\.1\.\d+\+1", version), "Invalid build")
     files = bundles(root)
@@ -73,6 +121,7 @@ def deliver(root, sha, version, call=request):
         require(repo["private"] is True and repo["full_name"] == REPO, "Unexpected repository")
 
     guard()
+    proof = signer(files,version)
     matches = []
     for page in range(1, 101):
         rows = call(f"/releases?per_page=100&page={page}")
@@ -84,8 +133,8 @@ def deliver(root, sha, version, call=request):
     require(len(matches) <= 1, "Ambiguous version")
     if not matches:
         body = ("从 Assets 下载两个附件。Windows 请完整解压后运行 rustdesk.exe。"
-                "Android 使用临时测试签名。构建校验通过，真机连接效果待验证。\n\n"
-                "源码 " + sha + "\n\n" +
+                "Android 改用固定签名，旧测试版可能需要先备份并卸载。构建校验通过，真机连接效果待验证。\n\n"
+                + proof + "\n\n源码 " + sha + "\n\n" +
                 "\n".join(f"- {name} · {len(data)} 字节 · `{digest}`"
                           for name, (data, digest) in files.items()))
         matches.append(call("/releases", dict(tag_name=tag, target_commitish=sha,
@@ -98,6 +147,7 @@ def deliver(root, sha, version, call=request):
         row = call(path)
         require(row["draft"] is True and row["target_commitish"] == sha and row["tag_name"] == tag,
                 "Refusing non-draft or different source")
+        require(proof in row["body"].replace("\r\n","\n"),"Mismatched signing identity or archive")
         require(row["upload_url"].split("{")[0] == UPLOAD + path + "/assets", "Wrong upload URL")
         return row
 
@@ -119,7 +169,11 @@ def deliver(root, sha, version, call=request):
     row = fresh()
     for name, args in files.items():
         verify(next((a for a in row["assets"] if a["name"] == name), {}), name, *args)
-    print("Verified private draft", row["html_url"])
+    require(len(row["assets"])==2, "Unexpected assets")
+    guard()
+    published=call(path,dict(draft=False,prerelease=True,make_latest="false"))
+    require(published["draft"] is False and published["prerelease"] is True,"Not published")
+    print("Verified private prerelease", published["html_url"])
 
 
 if __name__ == "__main__":

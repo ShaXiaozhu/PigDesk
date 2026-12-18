@@ -1,3 +1,4 @@
+from desktop import desktop
 """Apply only to an unmodified RustDesk 1.4.4 checkout."""
 from release import release
 from pathlib import Path
@@ -74,7 +75,9 @@ def apply(root):
         raise FileExistsError(OUT)
     changes[root / OUT] = (HERE / 'pigdesk.dart').read_text(encoding='utf-8')
     release(root,changes,HERE,MOBILE,WINDOWS,SERVER)
+    desktop(root,changes,HERE,WINDOWS,MANIFEST)
     for path, content in changes.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding='utf-8')
 
 if __name__ == '__main__':

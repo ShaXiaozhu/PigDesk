@@ -7,7 +7,7 @@ import sys
 import zipfile
 
 REQUIRED = ('rustdesk.exe', 'librustdesk.dll', 'dylib_virtual_display.dll',
-            'pigdesk.dll', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat')
+            'pigdesk.dll', 'pigupdate.exe', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat')
 
 
 def display_dll(lines, target):
@@ -57,7 +57,7 @@ def build(root):
         raise FileNotFoundError('flutter')
     subprocess.run([flutter, 'build', 'windows', '--release'], cwd=root / 'flutter', check=True)
     dist = root / 'flutter/build/windows/x64/runner/Release'
-    for file in (dll, root.parent / 'pigdesk.dll', target / 'release/librustdesk.dll'):
+    for file in (dll, root.parent / 'stage/pigupdate.exe', root.parent / 'pigdesk.dll', target / 'release/librustdesk.dll'):
         shutil.copy2(file, dist / file.name)
     bundle(dist, root.parent / 'bundle/PigDesk-windows-x64.zip')
 

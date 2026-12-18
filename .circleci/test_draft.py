@@ -34,6 +34,9 @@ class Upload(unittest.TestCase):
             self.rows.append(row)
             return row
         if path == '/releases/77':
+            if payload:
+                self.assertEqual(payload,dict(draft=False,prerelease=True,make_latest='false'))
+                self.rows[0].update(payload)
             return self.rows[0]
         self.assertTrue(path.startswith('/releases/77/assets?name='))
         name = path.split('=')[1]
@@ -44,11 +47,14 @@ class Upload(unittest.TestCase):
         return item
 
     def deliver(self):
-        draft.deliver(self.root,'a'*40,'0.1.18+1',self.call)
+        draft.deliver(self.root,'a'*40,'0.1.18+1',self.call,lambda *_:'test-proof')
 
     def test_reuse(self):
         self.deliver()
+        self.assertFalse(self.rows[0]['draft'])
+        self.rows[0]['draft']=True
         self.deliver()
+        self.rows[0]['draft']=True
         self.assertEqual(self.uploads,list(draft.FILES))
         self.rows[0]['assets'].pop()
         self.deliver()
@@ -58,6 +64,7 @@ class Upload(unittest.TestCase):
     def test_guardrails(self):
         self.deliver()
         row=self.rows[0]
+        row["draft"]=True
         for obj,key,value in [(self.repo,'private',False),(row,'draft',False),
                               (row,'target_commitish','b'*40),(row,'upload_url','https://invalid'),
                               (row['assets'][0],'digest','bad'),(os.environ,'CIRCLE_BRANCH','other'),
