@@ -157,7 +157,7 @@ class _RemoteState extends State<_Remote>{
   Offset startPoint=Offset.zero,lastCenter=Offset.zero,initialA=Offset.zero,initialB=Offset.zero;
   int askedAt=-10000;
   void invalidateFocus(){focusId=focusId%65535+1;askedAt=-10000;}
-  void place(double scale,Offset offset,Size size){
+  void place(double scale,Offset offset,ui.Size size){
     final box=viewport.currentContext?.findRenderObject() as RenderBox?;
     if(box==null)return;
     double bound(double delta,double screen,double image){
@@ -168,11 +168,11 @@ class _RemoteState extends State<_Remote>{
     transform.value=Matrix4.identity()..translate(bound(offset.dx,box.size.width,size.width),
       bound(offset.dy,box.size.height,size.height))..scale(scale);
   }
-  void shift(Offset delta,Size size){
+  void shift(Offset delta,ui.Size size){
     final old=transform.value.getTranslation();
     place(transform.value.getMaxScaleOnAxis(),Offset(old.x,old.y)+delta,size);
   }
-  void twoMove(Size size){
+  void twoMove(ui.Size size){
     if(fingers.length!=2||intent==3)return;
     final a=fingers.values.first,b=fingers.values.last;
     final center=(a+b)/2,gap=(a-b).distance;
