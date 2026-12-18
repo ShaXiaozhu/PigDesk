@@ -74,6 +74,11 @@ int nextBandRow(int expected,int y,int width,int height,int w,int h){
   return y+h==height?0:y+h;
 }
 
+int reusedBandRow(ByteData marker,int expected,int w,int h,bool available){
+  if(!available||marker.lengthInBytes!=4)throw const FormatException('missing band reference');
+  return nextBandRow(expected,marker.getUint16(0),w,h,w,marker.getUint16(2));
+}
+
 class _Reader {
   final StreamIterator<Uint8List> it;
   Uint8List chunk=Uint8List(0);
@@ -672,23 +677,21 @@ class _RemoteState extends State<_Remote>{
           final w=config.width,h=config.height;
           final rebuild=textureShown||layoutChanged||picture?.width!=w||picture?.height!=h;
           if(kind==15){
-            if(!hasBandReference||rebuild)throw const FormatException('missing band reference');
-            bandRow=nextBandRow(bandRow,y,w,h,w,ByteData.sublistView(data).getUint16(2));
+            bandRow=reusedBandRow(ByteData.sublistView(data),bandRow,w,h,hasBandReference&&!rebuild);
           }else{
-          final piece=await decodeFrame(Uint8List.sublistView(data,2));
-          if(!mounted){piece.dispose();return;}
-          try{
-            bandRow=nextBandRow(bandRow,y,w,h,piece.width,piece.height);
-          }catch(_){piece.dispose();rethrow;}
-
-          if(y==0&&rebuild){
-            final rec=ui.PictureRecorder();
-            ui.Canvas(rec).drawColor(Colors.black,ui.BlendMode.src);
-            final background=rec.endRecording();
-            try{picture=background.toImageSync(w,h);}finally{background.dispose();}
-          }
-          lastJpeg=null;textureShown=false;
-          layers.append(piece,0,y);
+            final piece=await decodeFrame(Uint8List.sublistView(data,2));
+            if(!mounted){piece.dispose();return;}
+            try{
+              bandRow=nextBandRow(bandRow,y,w,h,piece.width,piece.height);
+            }catch(_){piece.dispose();rethrow;}
+            if(y==0&&rebuild){
+              final rec=ui.PictureRecorder();
+              ui.Canvas(rec).drawColor(Colors.black,ui.BlendMode.src);
+              final background=rec.endRecording();
+              try{picture=background.toImageSync(w,h);}finally{background.dispose();}
+            }
+            lastJpeg=null;textureShown=false;
+            layers.append(piece,0,y);
           }
           bandCost+=watch.elapsedMicroseconds;
           if(bandRow==0){
