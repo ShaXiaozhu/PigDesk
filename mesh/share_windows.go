@@ -75,4 +75,3 @@ func capture()[]byte{
  return out.Bytes()
 }
 func control(op byte,x,y uint16){C.event(C.int(op),C.int(x),C.int(y))}
-func releaseInput(){C.event(9,0,0)}

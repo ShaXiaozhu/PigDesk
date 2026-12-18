@@ -27,6 +27,9 @@ func proof(key,nonce []byte)[]byte{
 // Only reachable after same-owner verification on the userspace network.
 // Send a fresh challenge per connection. No input or pixels before verification.
 func(n *Node)share(c,peer net.Conn,id string,pass []byte){
+ n.stream(c,peer,id,pass,capture,control)
+}
+func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func()[]byte,input func(byte,uint16,uint16)){
  defer c.Close()
  c.SetDeadline(time.Now().Add(20*time.Second))
  var challenge [48]byte
@@ -48,9 +51,12 @@ func(n *Node)share(c,peer net.Conn,id string,pass []byte){
  ack:=make(chan struct{},2)
  done:=make(chan struct{})
  defer close(done)
+ stopped:=make(chan struct{})
  go func(){
   defer c.Close()
-  defer releaseInput()
+  defer close(stopped)
+  var held bool
+  defer func(){if held{input(9,0,0)}}()
   var b [5]byte
   for {
    c.SetReadDeadline(time.Now().Add(25*time.Second))
@@ -58,7 +64,7 @@ func(n *Node)share(c,peer net.Conn,id string,pass []byte){
    if b[0]==0{select{case ack<-struct{}{}:case <-done:return};continue}
    n.mu.Lock()
    valid:=n.sessions[peer]==id && n.allowed(id)
-   if valid{control(b[0],binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:]))}
+   if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};input(b[0],binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:]))}
    n.mu.Unlock()
    if !valid{return}
   }
@@ -67,10 +73,10 @@ func(n *Node)share(c,peer net.Conn,id string,pass []byte){
  var header [4]byte
  for frame:=0;;frame++{
   if frame>=2 {
-   select{case <-ack:case <-time.After(12*time.Second):return}
+   select{case <-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
   }
   <-tick.C
-  img:=capture()
+  img:=grab()
   if len(img)==0||len(img)>4000000{return}
   binary.BigEndian.PutUint32(header[:],uint32(len(img)))
   c.SetWriteDeadline(time.Now().Add(12*time.Second))

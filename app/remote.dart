@@ -58,6 +58,18 @@ class _Remote extends StatefulWidget {
   @override State<_Remote> createState()=>_RemoteState();
 }
 class _RemoteState extends State<_Remote>{
+  final keys=FocusNode();
+  void onKey(KeyEvent e){
+    if(!ready || e is KeyUpEvent)return;
+    final action={LogicalKeyboardKey.enter:13,LogicalKeyboardKey.tab:9,
+      LogicalKeyboardKey.escape:27,LogicalKeyboardKey.backspace:8,
+      LogicalKeyboardKey.delete:46,LogicalKeyboardKey.arrowLeft:37,
+      LogicalKeyboardKey.arrowRight:39,LogicalKeyboardKey.arrowUp:38,
+      LogicalKeyboardKey.arrowDown:40}[e.logicalKey];
+    if(action!=null){send(7,action);return;}
+    if(HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isAltPressed)return;
+    for(final unit in e.character?.codeUnits??const <int>[]){if(unit>=32)send(6,unit);}
+  }
   Socket? socket;
   ui.Image? picture;
   String status='正在验证设备…';
@@ -65,7 +77,7 @@ class _RemoteState extends State<_Remote>{
   bool scroll=false;
   int? pointer;
   @override void initState(){super.initState();run();}
-  @override void dispose(){socket?.destroy();picture?.dispose();super.dispose();}
+  @override void dispose(){keys.dispose();socket?.destroy();picture?.dispose();super.dispose();}
   Future<void> run()async{
     try{
       final port=int.parse(widget.local.split(':').last);
@@ -129,10 +141,11 @@ class _RemoteState extends State<_Remote>{
     ]),body:Center(child:img==null?Text(status,style:const TextStyle(color:Colors.white)):
       AspectRatio(aspectRatio:img.width/img.height,child:LayoutBuilder(builder:(context,size){
         void point(int op,Offset p)=>send(op,(p.dx/size.maxWidth*65535).clamp(0,65535).round(),(p.dy/size.maxHeight*65535).clamp(0,65535).round());
-        return Listener(
+        return KeyboardListener(focusNode:keys,autofocus:true,onKeyEvent:onKey,child:Listener(
           onPointerSignal:(e){if(e is PointerScrollEvent)send(5,e.scrollDelta.dy>0?-120:120);},
           onPointerHover:(e)=>point(1,e.localPosition),
           onPointerDown:(e){
+            keys.requestFocus();
             if(pointer!=null)return;
             if(e.buttons==2){point(4,e.localPosition);return;}
             pointer=e.pointer;point(scroll?1:2,e.localPosition);
@@ -140,7 +153,7 @@ class _RemoteState extends State<_Remote>{
           onPointerMove:(e){if(e.pointer==pointer){if(scroll){send(5,(e.delta.dy*5).round());}else{point(1,e.localPosition);}}},
           onPointerUp:(e){if(pointer==e.pointer){if(!scroll)point(3,e.localPosition);pointer=null;}},
           onPointerCancel:(e){if(pointer==e.pointer){send(9);pointer=null;}},
-          child:RawImage(image:img,fit:BoxFit.fill));
+          child:RawImage(image:img,fit:BoxFit.fill)));
       }))));
   }
 }
