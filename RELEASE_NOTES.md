@@ -1,13 +1,13 @@
 ## 简体中文
 
-- Android 检查更新优先使用系统网络，保留 GitHub API 和发布页两条查询路径。失败时分别显示原因，并可选择仅本次使用 Cloudflare 加密 DNS 重试。
-- 手机远控页顶部设置按钮右侧新增横屏全屏快捷键，轻点和触控板移动时立即显示本地位置提示。
-- 双端更新后，JPEG 远控可只传变化区域，局部刷新后定期用整帧同步。大范围变化、录像和旧版连接仍使用整帧。
-- 增加低延迟自适应，持续拥堵时降低 JPEG 编码画质，传输恢复后逐步提升。可在首页设置或会话设置中关闭。
+- Android 检查更新同时尝试 GitHub API 和发布页，复用正在进行的检查。若系统 DNS 失败，可手动选择加密 DNS 直连重试或打开官方发布页。
+- 性能监控默认透明。首页设置可保存背景开关、八种颜色和文字、背景各自的不透明度。会话设置支持临时调整与预览。
+- 连接等待期间每 80 毫秒检查一次就绪状态。触屏按下和拖动时本地显示位置提示，合并密集的非拖动指针移动。往返时间只取同一探测的首次回包。
+- Windows 端减少静止桌面重复帧，给下一次 JPEG 局部变化留出传输空间。建议两端同步升级。
 
 ## English
 
-- Android checks for updates through the system network first and retains GitHub API and release page fallbacks. Each failure shows its own cause. An optional encrypted DNS retry uses Cloudflare for this update only.
-- Added a landscape fullscreen shortcut beside session settings on Android and immediate local feedback for taps and trackpad movement.
-- Updated JPEG sessions send small changed regions with periodic full refreshes. Large changes, recording and older clients retain full frames.
-- Adaptive low latency reduces JPEG quality during sustained congestion and restores it gradually. It can be turned off in home or session settings.
+- Check the API and releases page concurrently. Retry directly via encrypted DNS on request, or open the official releases page.
+- Transparent monitor by default, with eight background colors, separate opacity sliders and live preview. Save defaults at home or adjust for one session.
+- Poll readiness every 80 ms during connection, preview touch-down and dragging locally, coalesce unpressed pointer motion and ignore duplicate timing replies.
+- Reduce idle JPEG repeat packets in partial-frame sessions. Update both clients for all improvements.

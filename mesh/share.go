@@ -143,13 +143,16 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var feedback pressure
  var period time.Duration
  var heavy [2]bool
+ var sent,acked int
+ var lastVideo time.Time
  for frame:=0;;frame++{
-  if frame>=2{
+  if sent-acked>=2{
    begin:=time.Now()
    select{case <-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
-   if heavy[frame%2]{feedback.observe(time.Since(begin),period)}
+   if heavy[acked%2]{feedback.observe(time.Since(begin),period)}
+   acked++
   }
-  heavy[frame%2]=false
+  heavy[sent%2]=false
   if wait:=time.Until(next);wait>0{select{case <-time.After(wait):case <-stopped:return}}
   n.mu.Lock()
   valid:=n.sessions[peer]==id && n.allowed(id)
@@ -209,7 +212,12 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if len(img)==0{
    if !p.fast||p.avc||frame==0{return}
    if post!=nil&&packet(c,5,post)!=nil{return}
+   // Empty frames also consume a credit. Keep one-second heartbeats while
+   // idle so high-RTT links have room for the next real screen change.
+   if p.patch&&post==nil&&time.Since(lastVideo)<time.Second{continue}
    if packet(c,7,[]byte{0})!=nil{return}
+   lastVideo=time.Now()
+   sent++
    continue
   }
   kind:=byte(0)
@@ -219,7 +227,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if p.patch&&!p.avc&&len(img)>6&&img[0]=='P'&&img[1]=='D'{
    kind=8;img=img[2:]
   }
-  heavy[frame%2]=p.adaptive&&!p.avc&&len(img)>12000
+  heavy[sent%2]=p.adaptive&&!p.avc&&len(img)>12000
   if channel!=0{layout[7]|=2}
   if opts.extended && string(layout)!=prev{
    if packet(c,3,layout)!=nil{return}
@@ -230,5 +238,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   n.mu.Unlock()
   if post!=nil&&packet(c,5,post)!=nil{return}
   if packet(c,kind,img)!=nil{return}
+  lastVideo=time.Now()
+  sent++
  }
 }

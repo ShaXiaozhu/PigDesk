@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'dart:async';
+import 'package:url_launcher/url_launcher.dart';
 import 'language.dart';
 import 'dart:convert';
 
@@ -82,7 +83,7 @@ _Result _parseFeed(String raw,bool web){
   final data=web?pigFeed(raw,_asset):jsonDecode(raw);
   if(data is! List||web&&data.isEmpty)throw const FormatException('feed');
   final latest = pigLatest(data, _asset);
-  if (latest == null || pigOrder(latest)! < 2001) return _Result(Msg.noRelease.text);
+  if (latest == null || pigOrder(latest)! < 2001) throw _QueryError(Msg.noRelease.text);
   if (pigOrder(latest)! <= pigOrder(pigVersion)!) return _Result(Msg.upToDate.text);
   final row = data.firstWhere((e) => e['tag_name'] == 'pigdesk-v$latest' && e['draft'] == false);
   final a = (row['assets'] as List).singleWhere((e) => e['name'] == _asset);
@@ -90,7 +91,7 @@ _Result _parseFeed(String raw,bool web){
   final sig = RegExp(r'^PigDesk-Windows-Ed25519: ([A-Za-z0-9+/=]+)', multiLine:true)
       .firstMatch(row['body'].toString())?.group(1) ?? '';
   if (!RegExp(r'^sha256:[0-9a-f]{64}$').hasMatch(digest) || a['size'] > 250000000 ||
-      (Platform.isWindows && sig.isEmpty)) return _Result(Msg.unsigned.text);
+      (Platform.isWindows && sig.isEmpty)) throw _QueryError(Msg.unsigned.text);
   return _Result(Msg.available.fmt(latest, (a['size']/1048576).toStringAsFixed(1)),
       _Release(latest,digest.substring(7),sig,a['id'],a['size']));
 }
@@ -117,10 +118,17 @@ List<InternetAddress> updateAddresses(dynamic raw){
   return addresses;
 }
 Future<InternetAddress> _lookupUpdate(String host)async{
+  try{
+    return await _resolveVia(host,'1.1.1.1').timeout(const Duration(milliseconds:2500));
+  }catch(_){
+    return _resolveVia(host,'1.0.0.1').timeout(const Duration(milliseconds:3000));
+  }
+}
+Future<InternetAddress> _resolveVia(String host,String server)async{
   if(!updateHostAllowed(host))throw StateError('host');
   final dns=HttpClient()..connectionTimeout=const Duration(seconds:4);
   try{
-    dns.connectionFactory=(uri,proxy,port)=>Socket.startConnect(proxy??InternetAddress('1.1.1.1'),port??443);
+    dns.connectionFactory=(uri,proxy,port)=>Socket.startConnect(proxy??InternetAddress(server),port??443);
     final request=await dns.getUrl(Uri.https('cloudflare-dns.com','/dns-query',{'name':host,'type':'A'}));
     request.followRedirects=false;
     request.headers.set('Accept','application/dns-json');
@@ -137,13 +145,15 @@ Future<InternetAddress> _lookupUpdate(String host)async{
 }
 Future<HttpClient> _client(bool encrypted)async{
   final client=HttpClient()..userAgent='PigDesk/$pigVersion'..connectionTimeout=const Duration(seconds:7);
-  if(Platform.isAndroid){
+  if(Platform.isAndroid&&!encrypted){
     try{
       final proxy=await const MethodChannel('pigdesk/update').invokeMethod<String>('proxy').timeout(const Duration(seconds:2));
       if(proxy!=null&&proxy.startsWith('PROXY '))client.findProxy=(_)=>proxy;
     }catch(_){}
   }
   if(encrypted){
+    // Explicit DNS retry must not send the unresolved name back to a failing proxy.
+    client.findProxy=(_)=>'DIRECT';
     client.connectionFactory=(uri,proxy,port)async{
       if(proxy!=null)return Socket.startConnect(proxy,port!);
       if(uri.scheme!='https'||uri.port!=443||!updateHostAllowed(uri.host))throw StateError('update host');
@@ -172,23 +182,54 @@ String _failure(Object e){
   if(e is HttpException)return Msg.updateTransport.text;
   return Msg.updateData.text;
 }
-Future<_Result> _query({bool encrypted=false})async{
+Future<_Result>? _activeCheck;
+Future<_Result> _query({bool encrypted=false}){
+  if(encrypted)return _checkSources(true);
+  return _activeCheck??=_checkSources(false).whenComplete((){_activeCheck=null;});
+}
+
+Future<_Result> _checkSources(bool encrypted)async{
+  final result=Completer<_Result>();
   final reasons=<String>[];
-  for(final web in [false,true]){
+  final clients=<HttpClient>{};
+  Future<void> attempt(bool web,bool native)async{
     final host=web?'github.com':'api.github.com';
-    if(Platform.isAndroid&&!encrypted){
-      try{
-        final bytes=await const MethodChannel('pigdesk/update').invokeMethod<Uint8List>('releases',web).timeout(const Duration(seconds:8));
-        if(bytes!=null)return _parseFeed(utf8.decode(bytes),web);
-      }catch(e){reasons.add('$host · Android · '+_failure(e));}
-    }
-    final client=await _client(encrypted);
+    HttpClient? client;
     try{
-      return await _read(client,web).timeout(Duration(seconds:encrypted?14:8));
-    }catch(e){reasons.add('$host · '+_failure(e));}
-    finally{client.close(force:true);}
+      final _Result value;
+      if(native){
+        final bytes=await const MethodChannel('pigdesk/update').invokeMethod<Uint8List>('releases',web).timeout(const Duration(seconds:8));
+        if(result.isCompleted)return;
+        if(bytes==null)throw const FormatException('empty');
+        value=_parseFeed(utf8.decode(bytes),web);
+      }else{
+        client=await _client(encrypted);
+        if(result.isCompleted)return;
+        clients.add(client);
+        value=await _read(client,web).timeout(Duration(seconds:encrypted?14:8));
+      }
+      if(!result.isCompleted)result.complete(value);
+    }catch(e){
+      final reason='$host · '+_failure(e);
+      if(!reasons.contains(reason))reasons.add(reason);
+    }finally{
+      clients.remove(client);
+      client?.close(force:true);
+    }
   }
-  return _Result(reasons.join('\n'),null,true);
+  Future<void> run()async{
+    // Use different stacks concurrently. Only try the opposite pairing after failure.
+    final android=Platform.isAndroid&&!encrypted;
+    await Future.wait([attempt(false,android),attempt(true,false)]);
+    if(!result.isCompleted&&android){
+      await Future.wait([attempt(false,false),attempt(true,true)]);
+    }
+    if(!result.isCompleted)result.complete(_Result(reasons.join('\n'),null,true));
+  }
+  unawaited(run());
+  final answer=await result.future;
+  for(final c in clients){c.close(force:true);}
+  return answer;
 }
 
 Future<void> _download(HttpClient client, _Release v, File file, void Function(double) progress) async {
@@ -301,9 +342,15 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
           content: Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Text(Msg.current.fmt(pigVersion)), const SizedBox(height:12),
             if (!waiting) Text(s.data?.message ?? Msg.checkFailed.text),
-            if(!waiting&&s.data?.failed==true&&!encrypted)...[
+            if(!waiting&&s.data?.failed==true)...[
+              TextButton(onPressed:busy?null:()async{
+                try{if(await launchUrl(Uri.parse(pigReleases),mode:LaunchMode.externalApplication))return;}catch(_){}
+                if(ctx.mounted)change(()=>status=pigReleases);
+              },child:Text(Msg.releasesPage.text)),
+              if(!encrypted)...[
               Text(Msg.dnsHelp.text),
-              TextButton(onPressed:(){encrypted=true;refresh();},child:Text(Msg.altDns.text)),
+              TextButton(onPressed:busy?null:(){encrypted=true;refresh();},child:Text(Msg.altDns.text)),
+              ],
             ],
             if (v!=null) Text(Platform.isWindows ? Msg.restartHint.text : Msg.installHint.text),
             const Divider(),
@@ -326,7 +373,7 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
           ]),
           actions:[
             TextButton(onPressed:busy ? null : () => Navigator.pop(ctx),child:Text(Msg.close.text)),
-            if (!waiting && v == null) TextButton(onPressed:()=>refresh(),child:Text(Msg.again.text)),
+            if (!waiting && v == null) TextButton(onPressed:busy?null:(){encrypted=false;refresh();},child:Text(Msg.again.text)),
             if (v!=null) ElevatedButton(onPressed:busy ? null : ()=>install(v),
               child:Text(cached != null ? Msg.resume.text : Platform.isWindows ? Msg.restart.text : Msg.download.text)),
           ]));

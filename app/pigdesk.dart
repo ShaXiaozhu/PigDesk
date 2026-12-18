@@ -359,12 +359,18 @@ class _DevicesState extends State<_Devices> {
     finally{opening=false;if(mounted)refresh();}
   }
 
+  Timer? probeTimer;
   void quick(String id) {
     choose(id);
     if (info['Selected'] != id) return;
     probing = false;
     pending = id;
     deadline = DateTime.now().add(const Duration(seconds: 12));
+    probeTimer?.cancel();
+    probeTimer=Timer.periodic(const Duration(milliseconds:80),(t){
+      if(mounted&&pending==id)refresh();
+      if(!mounted||pending!=id)t.cancel();
+    });
     refresh();
   }
 
@@ -384,6 +390,7 @@ class _DevicesState extends State<_Devices> {
   @override
   void dispose() {
 
+    probeTimer?.cancel();
     timer?.cancel();
     super.dispose();
   }

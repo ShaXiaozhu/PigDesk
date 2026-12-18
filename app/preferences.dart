@@ -1,7 +1,7 @@
 part of 'main.dart';
 
 const _standard=<String,int>{
-  'adaptive':1,'mode':0,'quality':1,'decode':0,'monitor':0,'listen':0,'speed':10,
+  'panel':0,'rgb':0,'bgAlpha':55,'textAlpha':100,'adaptive':1,'mode':0,'quality':1,'decode':0,'monitor':0,'listen':0,'speed':10,
   'tap':0,'hold':1,'pair':1,'pan':1,'pairPan':0,'reverse':0,'wheel':10,
   'pinch':1,'ime':1,'fps':0,'width':1920,'height':1080,
 };
@@ -9,7 +9,7 @@ Map<String,int> _prefs=Map.of(_standard);
 Map<String,int> _validatedPrefs(dynamic raw){
   final values=Map.of(_standard);
   if(raw is! Map)return values;
-  const limits={'mode':3,'quality':3,'decode':2,'tap':4,'hold':4,'pair':4,'speed':30,'wheel':30};
+  const limits={'panel':1,'rgb':0xffffff,'bgAlpha':100,'textAlpha':100,'mode':3,'quality':3,'decode':2,'tap':4,'hold':4,'pair':4,'speed':30,'wheel':30};
   for(final k in limits.keys.followedBy(['adaptive','monitor','listen','pan','pairPan','reverse','pinch','ime'])){
     final v=raw[k];
     if(v is int&&v>=(k=='speed'||k=='wheel'?4:0)&&v<=(limits[k]??1))values[k]=v;
@@ -80,7 +80,9 @@ class _PreferencesState extends State<_Preferences>{
                 Text(Msg.sizeHelp.text,style:TextStyle(color:valid?null:Theme.of(context).colorScheme.error))],
               choose('decode',Msg.decoding,[Msg.engine,Msg.software,Msg.accel]),
               toggle('adaptive',Msg.adaptive,Msg.adaptiveHint),
-              toggle('monitor',Msg.monitoring),toggle('listen',Msg.listen),
+              toggle('monitor',Msg.monitoring),
+              if(v['monitor']==1)_monitorControls(v,(k,n)=>setState(()=>v[k]=n)),
+              toggle('listen',Msg.listen),
               rate('speed',Msg.pointerSpeed),
             ],
             if(Platform.isAndroid||widget.gestures)...[
@@ -99,4 +101,40 @@ class _PreferencesState extends State<_Preferences>{
             }),child:Text(Msg.factoryDefaults.text))
           ]))))));
   }
+}
+
+Color monitorBackground(Map<String,int> values)=>values['panel']==1
+  ?Color(values['rgb']!).withAlpha((values['bgAlpha']!*255/100).round()):Colors.transparent;
+
+TextStyle monitorStyle(Map<String,int> values){
+  final a=(values['textAlpha']!*255/100).round();
+  return TextStyle(fontSize:12,color:Colors.white.withAlpha(a),
+    shadows:[Shadow(color:Colors.black.withAlpha(a),blurRadius:2,offset:const Offset(0,1))]);
+}
+
+Widget _monitorControls(Map<String,int> v,void Function(String,int) change){
+  Widget slider(String key,Msg title)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    Text('${title.text}  ${v[key]}%'),
+    Slider(value:v[key]!.toDouble(),max:100,divisions:100,
+      label:'${v[key]}%',onChanged:(n)=>change(key,n.round())),
+  ]);
+  return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Container(padding:const EdgeInsets.all(10),decoration:const BoxDecoration(
+      gradient:LinearGradient(colors:[Color(0xff546678),Color(0xffb3c5cc)])),
+      child:Align(alignment:Alignment.centerLeft,child:Container(
+        padding:const EdgeInsets.all(5),color:monitorBackground(v),
+        child:Text('1920×1080   60 FPS   8 Mbps',style:monitorStyle(v))))),
+    slider('textAlpha',Msg.textAlpha),
+    SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.monitorBg.text),
+      value:v['panel']==1,onChanged:(b)=>change('panel',b?1:0)),
+    if(v['panel']==1)...[
+      Text(Msg.bgColor.text),
+      Wrap(children:[for(final rgb in const [0,0x27364b,0x00575a,0x164183,0x60378a,0x922637,0x84501b,0xffffff])
+        IconButton(tooltip:'#'+rgb.toRadixString(16).padLeft(6,'0'),
+          onPressed:()=>change('rgb',rgb),icon:Container(width:30,height:30,
+            decoration:BoxDecoration(shape:BoxShape.circle,color:Color(0xff000000|rgb),border:Border.all(color:Colors.grey)),
+            child:v['rgb']==rgb?Icon(Icons.check,size:18,color:rgb==0xffffff?Colors.black:Colors.white):null))]),
+      slider('bgAlpha',Msg.bgAlpha),
+    ],
+  ]);
 }

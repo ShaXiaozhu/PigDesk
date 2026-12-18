@@ -140,6 +140,7 @@ class _SessionMenuState extends State<_SessionMenu>{
           })),
         SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.monitoring.text),value:h.monitor,
           onChanged:(v)=>change(()=>h.monitor=v)),
+        if(h.monitor)_monitorControls(h.panelStyle,(k,n)=>change(()=>h.panelStyle[k]=n)),
         if(h.picture!=null||h.hw.visible)...[
           Text('${Msg.scaleView.text} · ${(h.transform.value.getMaxScaleOnAxis()*100).round()}%'),
           Slider(min:1,max:5,divisions:40,value:h.transform.value.getMaxScaleOnAxis().clamp(1.0,5.0).toDouble(),

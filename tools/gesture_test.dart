@@ -9,6 +9,12 @@ void main(){
    expect(clean['pinch'],1);expect(clean['fps'],0);
    expect(checkPrefs({'width':1280,'height':720,'fps':45})['fps'],45);
    expect(checkPrefs(clean),clean);
+   expect(monitorBackground(clean),Colors.transparent);
+   final style=checkPrefs({'panel':1,'rgb':0x123456,'bgAlpha':50,'textAlpha':80});
+   expect(monitorBackground(style),const Color(0x80123456));
+   expect(monitorStyle(style).color, const Color(0xccffffff));
+   expect(checkPrefs({'bgAlpha':-1,'textAlpha':101,'rgb':0x1000000})['textAlpha'],100);
+   expect(checkPrefs(style),style);
  });
  testWidgets('custom gestures fit a narrow display', (tester)async{
    await tester.binding.setSurfaceSize(const Size(320,560));

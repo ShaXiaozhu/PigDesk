@@ -234,6 +234,7 @@ class _RemoteState extends State<_Remote>{
   final transform=TransformationController();
   final meter=_Meter();
   final clock=Stopwatch()..start();
+  final panelStyle=Map.of(_prefs);
   Timer? ping;
   int stamp=0,lastPing=0;
   Offset cursor=const Offset(.5,.5),origin=Offset.zero;
@@ -314,6 +315,7 @@ class _RemoteState extends State<_Remote>{
     setState(fn);
   }
   void cancelGesture(){
+    moveTimer?.cancel();moveTimer=null;queuedMove=null;
     clearPreview?.cancel();pointerPreview.value=null;
     if(imeFocus.hasFocus)imeFocus.unfocus();
     if(dragging)send(9);
@@ -353,7 +355,7 @@ class _RemoteState extends State<_Remote>{
       config.custom=true;config.w=_prefs['width']!;config.h=_prefs['height']!;config.fps=_prefs['fps']!;
     }
   }
-  @override void dispose(){if(full)fullscreen(false);clearPreview?.cancel();pointerPreview.dispose();hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();picture?.dispose();super.dispose();}
+  @override void dispose(){if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();picture?.dispose();super.dispose();}
   Future<void> run()async{
     try{
       final port=int.parse(widget.local.split(':').last);
@@ -414,8 +416,9 @@ class _RemoteState extends State<_Remote>{
         }
         if(kind==2){
           enhanced=true;
-          if(ByteData.sublistView(data).getUint16(2)==stamp){
+          if(lastPing>=0&&ByteData.sublistView(data).getUint16(2)==stamp){
             meter.rtt=clock.elapsedMilliseconds-lastPing;
+            lastPing=-1; // Ignore repeated status packets echoing an old probe.
             if(listen&&data[1]<=3)soundStatus=data[1];
           }
           continue;
@@ -463,8 +466,31 @@ class _RemoteState extends State<_Remote>{
       if(mounted)setState((){picture?.dispose();picture=null;});
     }
   }
+  Timer? moveTimer;
+  (int,int)? queuedMove;
+  int lastMoveUs=-10000;
+  void flushMove(){
+    moveTimer?.cancel();moveTimer=null;
+    final pos=queuedMove;queuedMove=null;
+    if(pos!=null&&mounted&&ready&&!zoom&&modeIndex!=3){
+      lastMoveUs=clock.elapsedMicroseconds;
+      writeOp(1,pos.$1,pos.$2);
+    }
+  }
   void send(int op,[int x=0,int y=0]){
     if(!ready || ((modeIndex==3||zoom)&&op!=0&&op!=10&&op!=11&&op!=12&&op!=9))return;
+    // Send the leading event immediately. Only merge unpressed absolute
+    // movement, never drawing strokes, wheel events or button transitions.
+    if(op==1&&!dragging){
+      queuedMove=(x,y);
+      final wait=8000-(clock.elapsedMicroseconds-lastMoveUs);
+      if(wait<=0){flushMove();}else{moveTimer??=Timer(Duration(microseconds:wait),flushMove);}
+      return;
+    }
+    if(op>=1&&op<=9&&queuedMove!=null)flushMove();
+    writeOp(op,x,y);
+  }
+  void writeOp(int op,int x,int y){
     final b=ByteData(5)..setUint8(0,op)..setUint16(1,x&65535)..setUint16(3,y&65535);
     socket?.add(b.buffer.asUint8List());
   }
@@ -543,6 +569,7 @@ class _RemoteState extends State<_Remote>{
           moved=false;multi=false;intent=0;startPoint=e.position;
           pan=e.kind==ui.PointerDeviceKind.touch&&_prefs['pan']==1&&transform.value.getMaxScaleOnAxis()>1.001;
           pressed=DateTime.now();origin=e.localPosition;
+          if(!pan&&modeIndex==0&&e.kind==ui.PointerDeviceKind.touch)preview(norm(origin));
           if(e.buttons==2||rightNext){
             point(4,modeIndex==1?cursor:norm(origin));
             touches.remove(e.pointer);fingers.remove(e.pointer);setState(()=>rightNext=false);return;
@@ -576,7 +603,11 @@ class _RemoteState extends State<_Remote>{
             preview(cursor);point(1,cursor);
           }else{
             if(!dragging&&moved){dragging=true;point(2,norm(origin));}
-            if(dragging)point(1,norm(e.localPosition));
+            if(dragging){
+              final pos=norm(e.localPosition);
+              if(e.kind==ui.PointerDeviceKind.touch)preview(pos);
+              point(1,pos);
+            }
           }
         },
         onPointerUp:(e){
@@ -646,14 +677,14 @@ class _RemoteState extends State<_Remote>{
           IconButton.filledTonal(onPressed:options,icon:const Icon(Icons.tune)),
           IconButton.filledTonal(onPressed:()=>setState(()=>fullscreen(false)),icon:const Icon(Icons.fullscreen_exit))]))),
         if(monitor||locked||rightNext)Positioned(left:6,top:6,right:6,child:IgnorePointer(child:Align(alignment:Alignment.topLeft,
-          child:Container(padding:const EdgeInsets.all(7),color:Colors.black87,
+          child:Container(padding:const EdgeInsets.all(7),color:monitor?monitorBackground(panelStyle):Colors.transparent,
             child:Text([
               if(zoom)Msg.zoomPan.text,
               if(modeIndex==3)Msg.watchOnly.text,
               if(rightNext)Msg.rightClick.text,
               if(monitor)'${hw.visible?hw.width:img?.width}×${hw.visible?hw.height:img?.height}  ${hw.visible?'H.264 GPU':'JPEG'}   ${meter.fps} FPS   ${meter.rate} Mbps',
               if(monitor)'${Msg.frameTime.text} ${meter.decode} ms   ${Msg.roundTrip.text} ${meter.rtt<0?"–":meter.rtt} ms',
-            ].join('\n'),style:const TextStyle(color:Colors.white,fontSize:12)))))),
+            ].join('\n'),style:monitor?monitorStyle(panelStyle):monitorStyle(_standard)))))),
         if(Platform.isWindows)sessionBar(),
       ])));
   }
