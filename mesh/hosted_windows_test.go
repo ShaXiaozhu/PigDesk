@@ -21,4 +21,24 @@ func TestHostedDesktop(t *testing.T){
  if err!=nil{t.Fatal(err)}
  t.Logf("GDI lossless=%t %dx%d capture=%v encode=%v bytes=%d",enabled,p.width,p.height,elapsed,p.bands.encode,n)
 }
+
+ // Force a full refresh during a speculative patch. Neither the old
+ // reference nor the JPEG scratch buffer should have been rewritten.
+ p.bands=nil
+ p.scroll=true
+ deferred:=false
+ p.deferred=&deferred
+ cap.patches=120
+ cap.last=video{}
+ previous:=&cap.previous[0]
+ cap.jpeg.Reset()
+ cap.jpeg.WriteString("untouched")
+ start=time.Now()
+ if data:=cap.capture(p);data==nil||len(data)!=0||!deferred||previous!=&cap.previous[0]||cap.patches!=120||cap.jpeg.String()!="untouched"{
+  t.Fatal("full preview encoded or committed")
+ }
+ t.Logf("deferred GDI refresh without JPEG=%v",time.Since(start))
+ p.deferred=nil
+ p.bands=&bandFrame{}
+ if cap.capture(p)==nil||len(p.bands.pixels)==0{t.Fatal("lost next refresh")}
 }

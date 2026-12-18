@@ -44,4 +44,5 @@ func TestAndroidInteraction(t *testing.T){
    return []byte{}
   },func(op byte,x,y uint16){if op==3{clicked.Store(true)}})
  }
+ serveEditor(t,l)
 }

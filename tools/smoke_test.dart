@@ -19,6 +19,15 @@ void main(){
    expect(()=>nextBandRow(96,192,1280,720,1280,96),throwsFormatException);
    expect(()=>nextBandRow(0,0,1280,720,1279,96),throwsFormatException);
  });
+ test('full screen references require a complete matching layout',(){
+   final marker=ByteData(4)..setUint16(0,96)..setUint16(2,96);
+   expect(reusedBandRow(marker,96,1280,720,true),192);
+   expect(()=>reusedBandRow(marker,96,1280,720,false),throwsFormatException);
+   expect(()=>reusedBandRow(marker,0,1280,720,true),throwsFormatException);
+   expect(()=>reusedBandRow(ByteData(2),96,1280,720,true),throwsFormatException);
+   marker.setUint16(2,625);
+   expect(()=>reusedBandRow(marker,96,1280,720,true),throwsFormatException);
+ });
  test('late session probes retain their original timestamps',(){
    final probes=SessionProbes();
    final first=probes.start(0);

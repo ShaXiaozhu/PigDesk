@@ -74,6 +74,11 @@ int nextBandRow(int expected,int y,int width,int height,int w,int h){
   return y+h==height?0:y+h;
 }
 
+int reusedBandRow(ByteData marker,int expected,int w,int h,bool available){
+  if(!available||marker.lengthInBytes!=4)throw const FormatException('missing band reference');
+  return nextBandRow(expected,marker.getUint16(0),w,h,w,marker.getUint16(2));
+}
+
 class _Reader {
   final StreamIterator<Uint8List> it;
   Uint8List chunk=Uint8List(0);
@@ -445,7 +450,10 @@ class _RemoteState extends State<_Remote>{
   final probes=SessionProbes();
   final arrow=ValueNotifier<Offset?>(null);
   bool arrowSupported=false,scrollSupported=false,bandsSupported=false,pngSupported=false;
+  bool reuseSupported=false,hasBandReference=false;
   int bandRow=0,bandCost=0;
+  int bandHeaderUs=0,bandBytes=0;
+  String lastFullFrame='';
   Offset cursor=const Offset(.5,.5),origin=Offset.zero;
   final touches=<int>{};
   final viewport=GlobalKey();
@@ -551,7 +559,7 @@ class _RemoteState extends State<_Remote>{
     final path=status?['Route'];
     final key=monitor&&!config.hardware?'${path ?? "Unknown"}':'';
     if(key!=samplePath){
-      routeEpoch++;samplePath=key;
+      routeEpoch++;samplePath=key;lastFullFrame='';
       inputTimes.clear();feedbackMs.clear();
     }
     if(monitor){
@@ -565,7 +573,7 @@ class _RemoteState extends State<_Remote>{
     final flags=(config.hardware?256:0)|(config.hide?512:0)|1024|
         (clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|
         (monitor?8192:0)|(path=='Relay'?16384:0);
-    writeOp(12,screen,flags|(pngSupported?31:bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
+    writeOp(12,screen,flags|(reuseSupported?63:pngSupported?31:bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
     if(proof!=null){
       if(path!='Direct')writeOp(12,screen,flags|25);
       writeOp(12,screen,flags|9);
@@ -646,37 +654,52 @@ class _RemoteState extends State<_Remote>{
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         var kind=header>>24;
         final length=header&0xffffff;
-        if(kind>14||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+        if(kind>15||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+        // Count from the first band header, never from the previous
+        // frame (which would include an idle desktop or a credit wait).
+        final headerUs=clock.elapsedMicroseconds;
         var data=await reader.take(length);
+        final receivedUs=clock.elapsedMicroseconds;
         if(!mounted)return;
         meter.bytes+=length+4;
         if(kind==13){(kind,data)=unpackRelay(data);}
-        if(bandRow!=0&&kind!=12)throw const FormatException('interrupted bands');
+        if(bandRow!=0&&kind!=12&&kind!=15)throw const FormatException('interrupted bands');
+        if(kind==0||kind==3||kind==4||kind==8||kind==9||kind==11)hasBandReference=false;
         if(kind==14){
           frameTag=ByteData.sublistView(data).getUint16(0);
           continue;
         }
-        if(kind==12){
+        if(kind==12||kind==15){
+          if(bandRow==0){bandHeaderUs=headerUs;bandBytes=0;}
+          bandBytes+=length+4;
           final watch=Stopwatch()..start();
           final y=ByteData.sublistView(data).getUint16(0);
-          final piece=await decodeFrame(Uint8List.sublistView(data,2));
-          if(!mounted){piece.dispose();return;}
           final w=config.width,h=config.height;
-          try{
-            bandRow=nextBandRow(bandRow,y,w,h,piece.width,piece.height);
-          }catch(_){piece.dispose();rethrow;}
-          if(bandRow==0)send(0);
           final rebuild=textureShown||layoutChanged||picture?.width!=w||picture?.height!=h;
-          if(y==0&&rebuild){
-            final rec=ui.PictureRecorder();
-            ui.Canvas(rec).drawColor(Colors.black,ui.BlendMode.src);
-            final background=rec.endRecording();
-            try{picture=background.toImageSync(w,h);}finally{background.dispose();}
+          if(kind==15){
+            bandRow=reusedBandRow(ByteData.sublistView(data),bandRow,w,h,hasBandReference&&!rebuild);
+          }else{
+            final piece=await decodeFrame(Uint8List.sublistView(data,2));
+            if(!mounted){piece.dispose();return;}
+            try{
+              bandRow=nextBandRow(bandRow,y,w,h,piece.width,piece.height);
+            }catch(_){piece.dispose();rethrow;}
+            if(y==0&&rebuild){
+              final rec=ui.PictureRecorder();
+              ui.Canvas(rec).drawColor(Colors.black,ui.BlendMode.src);
+              final background=rec.endRecording();
+              try{picture=background.toImageSync(w,h);}finally{background.dispose();}
+            }
+            lastJpeg=null;textureShown=false;
+            layers.append(piece,0,y);
           }
-          lastJpeg=null;textureShown=false;
-          layers.append(piece,0,y);
           bandCost+=watch.elapsedMicroseconds;
           if(bandRow==0){
+            hasBandReference=true;send(0);
+            if(monitor){
+              final span=(receivedUs-bandHeaderUs)/1000;
+              lastFullFrame='${Msg.bandSpan.text} ${span.toStringAsFixed(1)} ms · ${(bandBytes/1024).toStringAsFixed(1)} KiB';
+            }
             frameSubmitted();
             meter.frame(bandCost/1000);
             bandCost=0;
@@ -719,6 +742,7 @@ class _RemoteState extends State<_Remote>{
           inputTags=data[7]&64!=0;
           bandsSupported=data[7]&16!=0;
           pngSupported=bandsSupported&&data[7]&32!=0;
+          reuseSupported=pngSupported&&data[7]&128!=0;
           if(!arrowSupported&&data[7]&4!=0){
             arrowSupported=true;scrollSupported=data[7]&8!=0;syncOptions();
           }
@@ -1051,6 +1075,7 @@ class _RemoteState extends State<_Remote>{
               if(rightNext)Msg.rightClick.text,
               if(monitor)'${route.isEmpty?"":"$route  "}${hw.visible?hw.width:img?.width}×${hw.visible?hw.height:img?.height}  ${hw.visible?'H.264 GPU':'JPEG'}   ${meter.fps} FPS   ${meter.rate} Mbps',
               if(monitor)'${textureShown&&hw.id!=null?Msg.submitTime.text:Msg.frameTime.text} ${meter.decode} ms   ${Msg.roundTrip.text} ${meter.rtt<0?"–":meter.rtt} ms',
+              if(monitor&&lastFullFrame.isNotEmpty)lastFullFrame,
               if(monitor&&feedbackMs.isNotEmpty)feedbackLabel(),
               if(monitor&&capturePeak!=null)'${Msg.capturePeak.text} $capturePeak ms   ${Msg.gatePeak.text} $gatePeak ms',
             ].join('\n'),style:monitor?monitorStyle(panelStyle):monitorStyle(_standard)))))),

@@ -1,11 +1,11 @@
 ## 简体中文
 
-- 在低延迟自适应中继会话中，已有多个小块更新等待确认时，点击、滚动和键盘操作可提前触发一次小范围画面回传。检测到队列增长或更新过大时仍等待确认。分辨率和 JPEG 质量不变。
-- 两端升级后，在 JPEG 模式打开性能监控，可查看最近最多 64 个有效样本的输入至下一帧提交时间（P50、P95 和样本数）。检测到路径切换时重新统计。连续输入以采集前最后一次为准，结果不代表应用处理完成或屏幕已实际显示。
-- 实际速度仍取决于两端网络、设备和中继路线。建议控制端和被控端同时升级。
+- 在 JPEG 低延迟自适应模式下，优先发送整帧的第一块，后续分块并行编码并按顺序发送。部分多色界面可使用更小的无损 PNG。分辨率和 JPEG 质量设置保持不变。
+- 两端升级后，连续分块整帧中逐字节相同的区域可以复用，减少重复编码、传输和解码。缺少上一帧或布局改变时仍发送完整内容。等待确认期间，Windows 端会跳过无法立即发送的整帧预览编码。
+- 性能监控新增上次分块整帧的接收时长与传输量。计时从读到首块包头开始，到读完最后一块结束，包含中间分块的处理等待，不包含首包到达前的网络等待。实际效果取决于网络、设备和画面内容。
 
 ## English
 
-- In adaptive low-latency relay sessions, clicks, scrolling and keyboard input can trigger a small screen update while earlier patches await acknowledgment. The host still waits when queues grow or the update is too large. Resolution and JPEG quality are unchanged.
-- After updating both ends, enable the performance monitor in JPEG mode to see input-to-next-frame submission times for up to 64 recent valid samples (P50, P95 and count). Statistics reset on detected route changes. Only the last input before capture is measured. This does not confirm application completion or physical display.
-- Performance still depends on both networks, devices and relay routing. Update both the controller and the host.
+- Adaptive low-latency JPEG mode prioritizes the first band of a full frame, then encodes later bands in parallel and sends them in order. Some multicolor screens can use smaller lossless PNGs. Resolution and JPEG quality settings are unchanged.
+- With both ends updated, consecutive banded frames can reuse byte-identical regions to avoid repeated encoding, transmission and decoding. Missing references or layout changes require a full refresh. Windows skips encoding speculative full frames that cannot be sent while waiting for acknowledgment.
+- The performance monitor shows the last banded frame's receive duration and transfer size. Timing runs from reading the first band header to reading the final byte, including intermediate processing waits and excluding network delay before the first header. Results depend on the connection, devices and screen content.
