@@ -3,6 +3,8 @@ package mesh
 import (
  "bytes"
  "image"
+ "image/color"
+ "encoding/binary"
  "image/png"
 )
 
@@ -22,6 +24,7 @@ func flatScreen(img *image.RGBA)bool{
  return same*100>=total*62
 }
 type screenPNG struct{
+ indices []byte
  out bytes.Buffer
  pool *png.EncoderBuffer
 }
@@ -32,6 +35,42 @@ func(s *screenPNG)smaller(img *image.RGBA,prefix []byte,limit int)[]byte{
  s.out.Reset()
  s.out.Write(prefix)
  encoder:=png.Encoder{CompressionLevel:png.BestSpeed,BufferPool:s}
+ if indexed:=s.exactPalette(img);indexed!=nil{
+  if encoder.Encode(&s.out,indexed)==nil&&s.out.Len()*100<=limit*94{return s.out.Bytes()}
+  s.out.Reset()
+  s.out.Write(prefix)
+ }
  if encoder.Encode(&s.out,img)!=nil||s.out.Len()*100>limit*94{return nil}
  return s.out.Bytes()
+}
+
+// Use indices only when every pixel is exactly representable. Never round
+// antialiasing colors or discard alpha. The indices belong to this encoder.
+func(s *screenPNG)exactPalette(img *image.RGBA)*image.Paletted{
+ w,h:=img.Rect.Dx(),img.Rect.Dy()
+ if cap(s.indices)<w*h{s.indices=make([]byte,w*h)}
+ pixels:=s.indices[:w*h]
+ table:=make(map[uint32]byte)
+ palette:=make(color.Palette,0,16)
+ var last uint32
+ var index byte
+ for y:=0;y<h;y++{
+  row:=img.Pix[y*img.Stride:][:w*4]
+  for x:=0;x<w;x++{
+   v:=binary.LittleEndian.Uint32(row[x*4:])
+   if v!=last||len(palette)==0{
+    if v>>24!=255{return nil}
+    i,ok:=table[v]
+    if !ok{
+     if len(palette)==256{return nil}
+     i=byte(len(palette))
+     palette=append(palette,color.RGBA{byte(v),byte(v>>8),byte(v>>16),255})
+     table[v]=i
+    }
+    index,last=i,v
+   }
+   pixels[y*w+x]=index
+  }
+ }
+ return &image.Paletted{Pix:pixels,Stride:w,Rect:image.Rect(0,0,w,h),Palette:palette}
 }
