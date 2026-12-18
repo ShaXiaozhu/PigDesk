@@ -8,6 +8,7 @@ version=os.environ['VERSION']
 assert re.fullmatch(r'0\.1\.\d+\+1',version)
 build=10000000+int(version.split('.')[2].split('+')[0])*100+1
 def run(*args,cwd='.'):
+    print(">", *args, flush=True)
     subprocess.run([shutil.which(str(args[0])) or str(args[0]),*map(str,args[1:])],cwd=cwd,check=True)
 def save(p,s):
     p.parent.mkdir(parents=True,exist_ok=True)
@@ -53,6 +54,7 @@ if win:
     edit(f,'#include "flutter_window.h"','#include "flutter_window.h"\n#include <windows.h>\n'+Path('app/tray.inc').read_text().replace('pigMainWindow = false','pigMainWindow = true'))
     edit(f,'// Give Flutter','if (PigTray(hwnd,message,wparam,lparam)) return 0;\n  // Give Flutter')
     edit(runner/'main.cpp','L"pigdesk"','L"PigDesk"')
+    os.environ.update(CGO_ENABLED="1",CC="gcc")
     run('go','test','-mod=mod','./mesh','./native','./updater')
     run('go','build','-mod=mod','-trimpath','-buildmode=c-shared','-o','pigdesk.dll','./native')
     run('go','build','-mod=mod','-trimpath','-ldflags=-H=windowsgui','-o','pigupdate.exe','./updater')
