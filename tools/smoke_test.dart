@@ -6,6 +6,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk/main.dart';
 import 'package:pigdesk/pig_update.dart';
 void main(){
+ test('only buffered complete JPEG can supersede a full frame',(){
+   final packet=Uint8List.fromList([7,0,0,0,4,255,216,255,217]);
+   expect(completeJpegAhead(packet,1),isTrue);
+   for(final k in [1,2,3,4,5,6,7,8]){
+     packet[1]=k;expect(completeJpegAhead(packet,1),isFalse);
+   }
+   packet[1]=0;
+   for(int n=1;n<packet.length;n++){
+     expect(completeJpegAhead(Uint8List.sublistView(packet,0,n),1),isFalse);
+   }
+   packet[8]=0;expect(completeJpegAhead(packet,1),isFalse);
+ });
  test('encrypted lookup accepts only public update addresses',(){
    expect(updateHostAllowed('api.github.com'),isTrue);
    expect(updateHostAllowed('github.com.bad.example'),isFalse);

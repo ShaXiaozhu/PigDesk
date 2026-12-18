@@ -46,31 +46,45 @@ func(q *pressure) observe(wait,period time.Duration){
 }
 func(q pressure) quality(base int)int{return min(base,max(32,base-9*q.level))}
 
-// Only small ordered JPEG regions get extra
-// credits. Never skip a region: every subsequent delta depends on it.
+// Never skip a region or a compressed reference frame. Bound both bytes and frames.
 type frameWindow struct {
- slots [4]struct{ small,heavy bool; sent time.Time }
+ slots [6]struct{ small,heavy,motion bool; sent time.Time; size int }
+ motion motionPace
+ congested bool
  head,count int
  pace patchPace
 }
 func(w *frameWindow) push(kind byte,size int,adaptive bool,sent time.Time){
  slot:=&w.slots[(w.head+w.count)%len(w.slots)]
  slot.sent=sent
+ slot.size=size
+ slot.motion=adaptive&&(kind==0||kind==4||kind==8)&&size<=128*1024
  slot.small=kind==8 && size<=8192
- slot.heavy=adaptive && size>12000
+ slot.heavy=adaptive && kind!=4 && size>12000
  w.count++
 }
 func(w *frameWindow) blocked()bool{
  if w.count<2{return false}
- if !w.pace.expand || w.count>=len(w.slots){return true}
+ if w.count>=len(w.slots){return true}
+ tiny,eligible,total:=true,true,0
  for i:=0;i<w.count;i++{
-  if !w.slots[(w.head+i)%len(w.slots)].small{return true}
+  slot:=w.slots[(w.head+i)%len(w.slots)]
+  tiny=tiny&&slot.small
+  eligible=eligible&&slot.motion
+  total+=slot.size
  }
- return false
+ if tiny{return !w.pace.expand||w.count>=4}
+ return !eligible||w.count>=w.motion.limit||total>=320*1024
 }
 func(w *frameWindow) pop(at time.Time)bool{
  slot:=w.slots[w.head]
  w.pace.observe(slot.small,slot.sent,at)
+ w.congested=false
+ if (slot.motion||slot.heavy)&&!slot.small{
+  w.congested=w.motion.observe(slot.sent,at)
+ }else if !slot.small{
+  w.motion=motionPace{}
+ }
  w.head=(w.head+1)%len(w.slots)
  w.count--
  return slot.heavy
@@ -98,4 +112,41 @@ func(p *patchPace)observe(small bool,sent,ack time.Time){
   }
  }else if sent.Sub(p.sent)>500*time.Millisecond{p.expand=false}
  p.sent,p.ack=sent,ack
+}
+
+// Estimate whether frames are backing up from the difference between
+// send and ACK spacing. Propagation delay alone is not congestion.
+type motionPace struct{
+ sent,ack,baselineAt time.Time
+ baseline time.Duration
+ limit,good,cool,bad int
+}
+func(p *motionPace) observe(sent,ack time.Time)bool{
+ elapsed:=ack.Sub(sent)
+ if elapsed<=0{return false}
+ gap:=sent.Sub(p.sent)
+ if p.sent.IsZero()||gap>time.Second{
+  *p=motionPace{sent:sent,ack:ack,baseline:elapsed,baselineAt:ack,limit:2}
+  return false
+ }
+ if elapsed<p.baseline||ack.Sub(p.baselineAt)>8*time.Second{
+  p.baseline=elapsed;p.baselineAt=ack
+ }
+ arrival:=ack.Sub(p.ack)
+ overlapping:=sent.Before(p.ack)
+ p.sent,p.ack=sent,ack
+ growing:=overlapping&&arrival>gap+max(8*time.Millisecond,gap/3)
+ stalled:=elapsed>p.baseline+max(35*time.Millisecond,p.baseline/3)
+ if growing||stalled{
+  p.limit=2;p.cool=8;p.good=0
+  p.bad=min(4,p.bad+1)
+  return true
+ }
+ if p.cool>0{p.cool--;return false}
+ p.bad=0
+ if overlapping&&gap>0&&gap<=60*time.Millisecond&&arrival>0&&arrival<=gap+4*time.Millisecond{
+  p.good++
+  if p.good>=2{p.limit=min(6,p.limit+1);p.good=0}
+ }
+ return false
 }

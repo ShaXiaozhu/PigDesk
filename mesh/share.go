@@ -68,13 +68,13 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  defer func(){n.mu.Lock();n.active=false;n.info.Channel=0;n.info.Pending=0;n.inbox=nil;n.outbox=nil;n.mu.Unlock()}()
  if _,e:=c.Write([]byte{1});e!=nil{return}
  c.SetDeadline(time.Time{})
- var negotiated,wantSound bool
+ var negotiated,wantSound,wantTiming bool
  preset:=1
  var stamp uint16
  var requested options
  var current,bounds display
  defer endEncode()
- ack:=make(chan time.Time,4)
+ ack:=make(chan time.Time,6)
  changed:=make(chan struct{},1)
  done:=make(chan struct{})
  defer close(done)
@@ -120,6 +120,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     requested.avc=b[3]&1!=0;requested.hide=b[3]&2!=0;requested.fast=b[3]&4!=0
     requested.patch=requested.fast&&b[3]&8!=0
     requested.adaptive=requested.fast&&b[3]&16!=0
+    wantTiming=b[3]&32!=0
    }else if valid && b[0]==16{
     focusRequest=binary.BigEndian.Uint16(b[1:])
    }else if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};x,y:=binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:])
@@ -148,15 +149,33 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var period time.Duration
  var window frameWindow
  var wire videoWriter
- var lastVideo time.Time
+ var lastVideo,lastChange time.Time
+ var motionLevel int
+ var lastScale time.Time
  var idle bool
+ var maxGate,maxCapture time.Duration
  for frame:=0;;frame++{
+  gateStart:=time.Now()
   for window.blocked(){
    begin:=time.Now()
    var at time.Time
    select{case at=<-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
-   if window.pop(at){feedback.observe(time.Since(begin),period)}
+   if window.pop(at){
+    wait:=time.Since(begin)
+    if window.congested{
+     feedback.observe(period,period)
+     if window.motion.bad>=2&&time.Since(lastScale)>350*time.Millisecond{
+      motionLevel=min(3,motionLevel+1);lastScale=time.Now()
+     }
+    }else if window.motion.limit>2||wait<period/6{
+     feedback.observe(0,period)
+     if motionLevel>0&&window.motion.cool==0&&time.Since(lastScale)>2*time.Second{
+      motionLevel--;lastScale=time.Now()
+     }
+    }
+   }
   }
+  maxGate=max(maxGate,time.Since(gateStart))
   if wait:=time.Until(next);wait>0{
    // An unchanged capture used no video bandwidth. Wake on the first
    // new input, but never advance consecutive transmitted frames.
@@ -172,7 +191,6 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    case <-stopped:return
    }
   }
-  idle=false
   select{case <-changed:default:}
   n.mu.Lock()
   valid:=n.sessions[peer]==id && n.allowed(id)
@@ -181,6 +199,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if channel!=0&&len(n.outbox)>0{post=n.outbox[0];n.outbox=n.outbox[1:]}
   token:=focusRequest
   focusRequest=0
+  timing:=wantTiming
   opts:=requested
   idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
   n.mu.Unlock()
@@ -199,7 +218,13 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   p,layout:=opts.resolve(list,profiles[idx])
   period=time.Second/time.Duration(p.fps)
   next=time.Now().Add(period)
+  if !p.patch||!p.adaptive||p.avc{motionLevel=0}
+  if idle&&time.Since(lastChange)>450*time.Millisecond{
+   motionLevel=0;feedback=pressure{}
+  }
+  scaleMotion(&p,layout,motionLevel)
   if p.adaptive&&!p.avc{p.quality=feedback.quality(p.quality)}else{feedback=pressure{}}
+  idle=false
   state:=byte(0)
   if !audio||!allowed{
    if stop!=nil{stop();stop=nil}
@@ -216,7 +241,14 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   status:=[4]byte{byte(idx),state,byte(echo>>8),byte(echo)}
   if report && (status!=last||frame==0||frame%30==0){
-   if packet(c,2,status[:])!=nil{return}
+   if timing{
+    var detail [8]byte
+    copy(detail[:],status[:])
+    binary.BigEndian.PutUint16(detail[4:6],uint16(min(65535,maxCapture.Milliseconds())))
+    binary.BigEndian.PutUint16(detail[6:],uint16(min(65535,maxGate.Milliseconds())))
+    if packet(c,2,detail[:])!=nil{return}
+   }else if packet(c,2,status[:])!=nil{return}
+   maxGate,maxCapture=0,0
    last=status
   }
   if stop!=nil{
@@ -227,7 +259,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   if encoding&&!p.avc{endEncode()}
   encoding=p.avc
+  captureStart:=time.Now()
   img:=grab(p)
+  maxCapture=max(maxCapture,time.Since(captureStart))
   if img==nil||len(img)>0xffffff{return}
   if len(img)==0{
    if !p.fast||p.avc||frame==0{return}
@@ -259,6 +293,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   started:=time.Now()
   if wire.send(c,kind,img)!=nil{return}
   lastVideo=time.Now()
-  window.push(kind,len(img),p.adaptive&&!p.avc,started)
+  lastChange=lastVideo
+  window.push(kind,len(img),p.adaptive&&(p.patch||p.avc),started)
  }
 }

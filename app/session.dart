@@ -111,7 +111,7 @@ class _SessionMenuState extends State<_SessionMenu>{
           '${Msg.economy.text} · 960 / 15 FPS','${Msg.balanced.text} · 1280 / 30 FPS',
           '${Msg.sharp.text} · 1920 / 30 FPS','${Msg.smooth.text} · 1280 / 60 FPS'
         ],h.config.custom?-1:h.quality,(v){h.config.custom=false;h.quality=v;h.syncOptions();}),
-        if(!h.config.hardware)SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.adaptive.text),
+        SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.adaptive.text),
           subtitle:Text(Msg.adaptiveHint.text),value:h.adaptive,onChanged:(v)=>change((){h.adaptive=v;h.syncOptions();})),
         if(h.config.displays.isNotEmpty)ListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.customSize.text),
           subtitle:h.config.custom?Text('${h.config.w} × ${h.config.h} · ${h.config.fps} FPS'):null,
@@ -140,7 +140,7 @@ class _SessionMenuState extends State<_SessionMenu>{
             h.listen=v;h.soundStatus=0;if(!v)_play(null);h.syncOptions();
           })),
         SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.monitoring.text),value:h.monitor,
-          onChanged:(v)=>change(()=>h.monitor=v)),
+          onChanged:(v)=>change((){h.monitor=v;h.syncOptions();})),
         if(h.monitor)_monitorControls(h.panelStyle,(k,n)=>change(()=>h.panelStyle[k]=n)),
         if(h.picture!=null||h.hw.visible)...[
           Text('${Msg.scaleView.text} · ${(h.transform.value.getMaxScaleOnAxis()*100).round()}%'),

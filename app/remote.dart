@@ -34,10 +34,19 @@ Future<void> _setPassword(BuildContext context) async {
   }
 }
 
+bool completeJpegAhead(Uint8List bytes,int start){
+  if(start<0||bytes.length-start<8||bytes[start]!=0)return false;
+  final n=ByteData.sublistView(bytes).getUint32(start);
+  return n>=4&&n<=bytes.length-start-4&&bytes[start+4]==255&&bytes[start+5]==216
+    &&bytes[start+2+n]==255&&bytes[start+3+n]==217;
+}
 class _Reader {
   final StreamIterator<Uint8List> it;
   Uint8List chunk=Uint8List(0);
   int offset=0;
+  // Only an immediately following, fully buffered independent JPEG may
+  // supersede a frame. Do not consume or skip patches or AVC references.
+  bool get hasFullJpeg=>completeJpegAhead(chunk,offset);
   _Reader(Socket socket):it=StreamIterator(socket.timeout(const Duration(seconds:25)));
   Future<Uint8List> take(int n)async{
     if(n<=chunk.length-offset){
@@ -364,11 +373,17 @@ class _RemoteState extends State<_Remote>{
   Offset lastPos=Offset.zero;
   bool moved=false,dragging=false,multi=false;
   DateTime pressed=DateTime.now();
+  int? capturePeak,gatePeak;
+  String route='';
   void syncOptions()=>batchOps((){
+    if(monitor){
+      final path=_bridge?.read()['Route'];
+      route=path=='Direct'?Msg.direct.text:path=='Relay'?Msg.relay.text:Msg.pending.text;
+    }
     lastPing=clock.elapsedMilliseconds;
     stamp=stamp%65535+1;
     send(11,config.w,config.h);
-    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|(clip==null&&!config.hardware?2048:0)|(adaptive?4096:0)|1);
+    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0)|1024|(clip==null&&!config.hardware?2048:0)|(adaptive?4096:0)|(monitor?8192:0)|1);
     send(10,(quality<<8)|(listen?1:0),stamp);
   });
   void updateOptions(VoidCallback fn){
@@ -445,7 +460,7 @@ class _RemoteState extends State<_Remote>{
       while(mounted){
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         final kind=header>>24,length=header&0xffffff;
-        if(kind>8||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4)throw StateError('invalid packet');
+        if(kind>8||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
         final data=await reader.take(length);
         if(!mounted)return;
         meter.bytes+=length+4;
@@ -481,6 +496,10 @@ class _RemoteState extends State<_Remote>{
         }
         if(kind==2){
           enhanced=true;
+          if(data.length==8){
+            final stats=ByteData.sublistView(data);
+            capturePeak=stats.getUint16(4);gatePeak=stats.getUint16(6);
+          }else{capturePeak=null;gatePeak=null;}
           if(lastPing>=0&&ByteData.sublistView(data).getUint16(2)==stamp){
             meter.rtt=clock.elapsedMilliseconds-lastPing;
             lastPing=-1; // Ignore repeated status packets echoing an old probe.
@@ -493,6 +512,9 @@ class _RemoteState extends State<_Remote>{
             listen=false;soundStatus=3;syncOptions();_play(null);
           }
           continue;
+        }
+        if(kind==0&&picture!=null&&clip==null&&!config.hardware&&reader.hasFullJpeg){
+          send(0);continue;
         }
         final watch=Stopwatch()..start();
         ui.Image? image;
@@ -764,8 +786,9 @@ class _RemoteState extends State<_Remote>{
               if(zoom)Msg.zoomPan.text,
               if(modeIndex==3)Msg.watchOnly.text,
               if(rightNext)Msg.rightClick.text,
-              if(monitor)'${hw.visible?hw.width:img?.width}×${hw.visible?hw.height:img?.height}  ${hw.visible?'H.264 GPU':'JPEG'}   ${meter.fps} FPS   ${meter.rate} Mbps',
+              if(monitor)'${route.isEmpty?"":"$route  "}${hw.visible?hw.width:img?.width}×${hw.visible?hw.height:img?.height}  ${hw.visible?'H.264 GPU':'JPEG'}   ${meter.fps} FPS   ${meter.rate} Mbps',
               if(monitor)'${textureShown&&hw.id!=null?Msg.submitTime.text:Msg.frameTime.text} ${meter.decode} ms   ${Msg.roundTrip.text} ${meter.rtt<0?"–":meter.rtt} ms',
+              if(monitor&&capturePeak!=null)'${Msg.capturePeak.text} $capturePeak ms   ${Msg.gatePeak.text} $gatePeak ms',
             ].join('\n'),style:monitor?monitorStyle(panelStyle):monitorStyle(_standard)))))),
         if(Platform.isWindows)sessionBar(),
       ])));
