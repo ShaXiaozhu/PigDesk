@@ -39,7 +39,7 @@ func(f *flatPNG)encode(img *image.RGBA,prefix []byte)[]byte{
  f.chunk(pos)
  pos=f.out.Len()
  f.out.WriteString("\x00\x00\x00\x00IDAT")
- if f.z==nil{f.z,_=zlib.NewWriterLevel(&f.out,3)}else{f.z.Reset(&f.out)}
+ if f.z==nil{f.z,_=zlib.NewWriterLevel(&f.out,6)}else{f.z.Reset(&f.out)}
  if cap(f.row)<1+3*w{f.row=make([]byte,1+3*w)}
  row:=f.row[:1+3*w]
  for y:=0;y<h;y++{
