@@ -271,7 +271,7 @@ enum Msg {
   noHardware("H.264 硬解不可用，已恢复 JPEG", "H.264 硬解無法使用，已恢復 JPEG", "Hardware H.264 unavailable. Restored JPEG."),
   pointerSpeed("指针速度", "指標速度", "Pointer speed"),
   hidePointer("隐藏远端光标", "隱藏遠端游標", "Hide remote cursor"),
-  immersive("隐藏工具栏", "隱藏工具列", "Hide toolbar"),
+  immersive("全屏模式", "全螢幕模式", "Fullscreen"),
   pasteText("粘贴本机文本", "貼上本機文字", "Paste local text"),
   gestureHint("双指轻点右击，双指滑动滚动，捏合缩放。触控板轻点两次并按住可拖动。", "雙指輕點右擊，雙指滑動捲動，捏合縮放。觸控板點兩下並按住可拖曳。", "Two-finger tap to right-click, swipe to scroll or pinch to zoom. Double-tap and hold to drag on the trackpad."),
   chatFiles("会话聊天与文件", "對話與檔案", "Chat and files"),
@@ -282,6 +282,14 @@ enum Msg {
   finishClip("停止并保存", "停止並儲存", "Stop and save"),
   startClip("录制短片", "錄製短片", "Record clip"),
   clipLimits("截图与无声录像仅适用于 JPEG。录像最长 2 分钟或 32 MB，离开会话前请停止保存。", "截圖及無聲錄影僅適用於 JPEG。最長 2 分鐘或 32 MB，離開前請停止儲存。", "JPEG only. Silent clips up to 2 min or 32 MB. Stop and save before leaving."),
+  edgePan("鼠标靠近边缘时平移","滑鼠靠近邊緣時平移","Pan near viewport edges"),
+  scaleView("画面缩放","畫面縮放","Zoom"),
+  verifyLocal("核验官方版本", "核驗官方版本", "Verify installation"),
+  licenseSummary("个人和单位内部自用免费。转售、收费代装、换标商业分发及收费远控服务需另行授权。", "個人及單位內部自用免費。轉售、收費代裝、換標商業散布及收費遠端服務需另行授權。", "Free for personal and internal use. Resale, paid installation, commercial rebranding and paid remote services require permission."),
+  terms("授权条款", "授權條款", "License terms"),
+  verifyOffline("暂时无法核验，请检查网络或稍后重试。", "暫時無法核驗，請檢查網路或稍後重試。", "Could not verify. Check the connection and retry."),
+  officialMatch("已核验的文件与官方发布版本一致。", "已核驗的檔案符合官方發佈版本。", "Checked files match the official release."),
+  verifyFailed("文件与官方版本不符，请从官方仓库重新下载。", "檔案與官方版本不符，請從官方儲存庫重新下載。", "Files differ from the official release. Download again from the official repository."),
   bytes('{0} 字节','{0} 位元組','{0} bytes');
 
   final String hans,hant,en;

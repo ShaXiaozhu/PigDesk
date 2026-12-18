@@ -63,8 +63,13 @@ class _Remote extends StatefulWidget {
 class _RemoteState extends State<_Remote>{
   final keys=FocusNode();
   void onKey(KeyEvent e){
-    if(!ready || modeIndex==3 || zoom || e is KeyUpEvent)return;
-    final action={LogicalKeyboardKey.enter:13,LogicalKeyboardKey.tab:9,
+    if(e is KeyUpEvent)return;
+    if(full&&e.logicalKey==LogicalKeyboardKey.escape){setState(()=>fullscreen(false));return;}
+    if(!ready || modeIndex==3 || zoom)return;
+    final fn=RegExp(r'^F([1-9]|1[0-2])$').firstMatch(e.logicalKey.keyLabel);
+    if(fn!=null){send(7,111+int.parse(fn[1]!));return;}
+    if(e.logicalKey==LogicalKeyboardKey.tab&&HardwareKeyboard.instance.isAltPressed){send(13,9);return;}
+    final action={LogicalKeyboardKey.pageUp:33,LogicalKeyboardKey.pageDown:34,LogicalKeyboardKey.end:35,LogicalKeyboardKey.home:36,LogicalKeyboardKey.enter:13,LogicalKeyboardKey.tab:9,
       LogicalKeyboardKey.escape:27,LogicalKeyboardKey.backspace:8,
       LogicalKeyboardKey.delete:46,LogicalKeyboardKey.arrowLeft:37,
       LogicalKeyboardKey.arrowRight:39,LogicalKeyboardKey.arrowUp:38,
@@ -100,7 +105,32 @@ class _RemoteState extends State<_Remote>{
   }
   bool channel=false;
   int unread=0;
-  bool full=false;
+  bool full=false,follow=true;
+  void fullscreen(bool next){
+    full=next;
+    if(Platform.isWindows){
+      DynamicLibrary.executable().lookupFunction<Void Function(Int32),void Function(int)>('PigFullscreen')(next?1:0);
+    }else if(Platform.isAndroid){
+      SystemChrome.setEnabledSystemUIMode(next?SystemUiMode.immersiveSticky:SystemUiMode.edgeToEdge);
+    }
+  }
+  void setScale(double target){
+    final box=viewport.currentContext?.findRenderObject() as RenderBox?;
+    if(box==null)return;
+    final scale=target.clamp(1.0,5.0).toDouble();
+    final pos=box.size.center(Offset.zero)*(1-scale);
+    transform.value=Matrix4.identity()..translate(pos.dx,pos.dy)..scale(scale);
+  }
+  void panEdge(Offset at){
+    final scale=transform.value.getMaxScaleOnAxis();
+    if(!follow||scale<=1)return;
+    final box=viewport.currentContext?.findRenderObject() as RenderBox?;
+    if(box==null)return;
+    final pos=box.globalToLocal(at);
+    final old=transform.value.getTranslation();
+    double adjust(double now,double v,double size)=>(now+(v<28?12:v>size-28?-12:0)).clamp(size*(1-scale),0).toDouble();
+    transform.value=Matrix4.identity()..translate(adjust(old.x,pos.dx,box.size.width),adjust(old.y,pos.dy,box.size.height))..scale(scale);
+  }
   int jpegWait=0;
   void fallback(){
     hw.close();config.hardware=false;jpegWait=0;
@@ -164,7 +194,7 @@ class _RemoteState extends State<_Remote>{
   }
   int? pointer;
   @override void initState(){super.initState();run();}
-  @override void dispose(){hw.close();ping?.cancel();transform.dispose();_play(null);keys.dispose();socket?.destroy();picture?.dispose();super.dispose();}
+  @override void dispose(){if(full)fullscreen(false);hw.close();ping?.cancel();transform.dispose();_play(null);keys.dispose();socket?.destroy();picture?.dispose();super.dispose();}
   Future<void> run()async{
     try{
       final port=int.parse(widget.local.split(':').last);
@@ -277,7 +307,7 @@ class _RemoteState extends State<_Remote>{
       void point(int op,Offset p)=>send(op,(p.dx*65535).clamp(0,65535).round(),(p.dy*65535).clamp(0,65535).round());
       return Listener(behavior:HitTestBehavior.opaque,
         onPointerSignal:(e){if(e is PointerScrollEvent)send(5,e.scrollDelta.dy>0?-120:120);},
-        onPointerHover:(e){if(modeIndex==0)point(1,norm(e.localPosition));},
+        onPointerHover:(e){if(modeIndex==0){panEdge(e.position);point(1,norm(e.localPosition));}},
         onPointerDown:(e){
           if(modeIndex==3)return;
           keys.requestFocus();
@@ -388,7 +418,7 @@ class _RemoteState extends State<_Remote>{
         if(clip!=null)Positioned(bottom:12,right:12,child:SafeArea(child:FilledButton.icon(
           style:FilledButton.styleFrom(backgroundColor:Colors.red.shade800),onPressed:saveClip,
           icon:const Icon(Icons.stop),label:Text('REC ${clip!.watch.elapsed.inSeconds}s')))),
-        if(full)Positioned(right:8,top:8,child:SafeArea(child:IconButton.filledTonal(onPressed:()=>setState(()=>full=false),icon:const Icon(Icons.fullscreen_exit)))),
+        if(full)Positioned(right:8,top:8,child:SafeArea(child:IconButton.filledTonal(onPressed:()=>setState(()=>fullscreen(false)),icon:const Icon(Icons.fullscreen_exit)))),
         if(monitor||locked||rightNext)Positioned(left:6,top:6,right:6,child:IgnorePointer(child:Align(alignment:Alignment.topLeft,
           child:Container(padding:const EdgeInsets.all(7),color:Colors.black87,
             child:Text([

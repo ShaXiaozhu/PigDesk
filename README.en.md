@@ -4,7 +4,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-Hant.md) · [English](README.en.md)
 
-Control the primary screen of your Windows PC from an Android phone or another Windows PC. PigDesk includes Tailscale, so you do not need a separate VPN app or router port forwarding.
+Control the desktop of your Windows PC from an Android phone or another Windows PC. PigDesk includes Tailscale, so you do not need a separate VPN app or router port forwarding.
 
 [Downloads and release notes](https://github.com/ShaXiaozhu/PigDesk/releases)
 
@@ -12,6 +12,12 @@ Control the primary screen of your Windows PC from an Android phone or another W
 | --- | --- | --- |
 | Windows x64 | `PigDesk-windows-x64.zip` | Controller or host |
 | Android arm64 | `PigDesk.apk` | Controller for Windows |
+
+## Free use and verification
+
+Personal and internal organizational use is free. Reselling, paid installation, commercial rebranding and paid remote services require prior written permission for covered original material. Third-party licenses remain in effect. See the [license](LICENSE.md).
+
+Download from the [official releases](https://github.com/ShaXiaozhu/PigDesk/releases). Compare SHA-256 independently before installing. In the update dialog, Verify installation checks files listed in the Windows manifest or the installed Android APK. No local files are uploaded. If tampering is suspected, check the original download on a trusted system.
 
 ## First connection
 
@@ -24,9 +30,13 @@ Control the primary screen of your Windows PC from an Android phone or another W
 
 Select the sliders icon during a session. Update both ends for full functionality. Older hosts stream at a fixed quality.
 
+- **Displays and quality** — Choose a physical screen and set a stream size limit up to 3840 × 2160 and 1–60 FPS. Aspect ratio and Windows display settings are preserved. Actual FPS varies with hardware and network conditions.
+- **Gestures** — Tap with two fingers for right-click, scroll with two fingers or pinch to zoom. Double-tap and hold to drag in trackpad mode. Pointer speed and edge panning are adjustable.
+- **Hardware decoding** — Requires H.264 encoding on the Windows host and compatible Windows D3D11 or Android 10+ hardware. The overlay shows the active path. JPEG is the fallback.
+- **Chat and files** — Send text and files up to 4 MB each. Recipients save manually. Some names receive a .bin suffix. Open only trusted files.
+- **Capture** — JPEG mode supports screenshots and silent AVI clips up to 2 minutes or 32 MB each. Stop and save before leaving.
 - **Controls** — Tap and drag directly or use the trackpad. Slide to move, tap to click, hold to right-click and scroll with two fingers. View only disables keyboard and pointer input on this client.
 - **Zoom** — Enable Zoom and pan to pinch and drag the viewport. Turn it off to interact while zoomed in. Reset view restores the original scale.
-- **Quality** — Economy, Balanced, High quality and Smooth cap the long edge and FPS at 960 / 15, 1280 / 18, 1920 / 24 and 1280 / 30 respectively. Actual rates vary with network and device performance.
 - **Decoding and metrics** — Choose the Flutter engine or a separate software JPEG decoder. The performance overlay shows resolution, FPS, receive rate, decode time and session round-trip time.
 - **Audio** — Enable system audio sharing in My devices on the host PC, then enable Play remote audio in session settings. Sharing is off by default and resets when the host app exits.
 
@@ -47,7 +57,7 @@ Select **Check for updates** on the home screen. No GitHub token is required. Wi
 
 ## Limitations
 
-Only the primary screen is shared. Microphone input, file transfer, lock-screen login, privilege elevation, secure desktops, system services and complex shortcuts are unsupported. PigDesk has not undergone an independent security audit. Keep another way to recover access to your computer.
+One physical screen at a time. Voice calls, virtual displays, privacy screens, system services and secure desktops are not supported.
 
 ## Common questions
 

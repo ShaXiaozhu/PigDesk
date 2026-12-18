@@ -1,9 +1,35 @@
 #include <shellapi.h>
 bool pigMainWindow = false;
+static HWND pigHandle = nullptr;
+extern "C" __declspec(dllexport) void PigFullscreen(int value) {
+  if (pigHandle) PostMessageW(pigHandle, WM_APP + 0x332, value ? 1 : 0, 0);
+}
 namespace {
 constexpr UINT kPigTray = WM_APP + 0x331;
 bool PigTray(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (!pigMainWindow) return false;
+  pigHandle=h;
+  static WINDOWPLACEMENT placement{};
+  static LONG_PTR previousStyle=0;
+  if(msg==WM_APP+0x332){
+    if(wp && !previousStyle){
+      MONITORINFO mi{};
+      mi.cbSize=sizeof(mi);
+      placement.length=sizeof(placement);
+      if(GetMonitorInfoW(MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST),&mi) && GetWindowPlacement(h,&placement)){
+        previousStyle=GetWindowLongPtrW(h,GWL_STYLE);
+        SetWindowLongPtrW(h,GWL_STYLE,previousStyle & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW));
+        RECT r=mi.rcMonitor;
+        SetWindowPos(h,HWND_TOP,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECHANGED);
+      }
+    }else if(!wp && previousStyle){
+      SetWindowLongPtrW(h,GWL_STYLE,previousStyle);
+      previousStyle=0;
+      SetWindowPlacement(h,&placement);
+      SetWindowPos(h,nullptr,0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER);
+    }
+    return true;
+  }
   static const UINT taskbar = RegisterWindowMessageW(L"TaskbarCreated");
   static bool hidden = false;
   NOTIFYICONDATAW icon{};

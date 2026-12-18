@@ -47,6 +47,7 @@ internal fun installPigVault(ctx: Context, messenger: BinaryMessenger) {
             val dataKey = "cipher." + pair
             val ivKey = "iv." + pair
             when (call.method) {
+                "localApk" -> result.success(ctx.applicationInfo.sourceDir)
                 "install" -> result.success(installUpdate(ctx, requireNotNull(call.argument<String>("path"))))
                 "resume" -> result.success(if (prefs.getBoolean("auto", false)) prefs.getString("pair", "") else "")
                 "forget" -> {

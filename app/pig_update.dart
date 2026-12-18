@@ -122,7 +122,7 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
   if (!context.mounted || _showing) return;
   _showing = true;
   var busy = false;
-  String status = '';
+  String status = '',validation='';
   double? progress;
   File? cached;
   try {
@@ -178,6 +178,21 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
             Text(Msg.current.fmt(pigVersion)), const SizedBox(height:12),
             if (!waiting) Text(s.data?.message ?? Msg.checkFailed.text),
             if (v!=null) Text(Platform.isWindows ? Msg.restartHint.text : Msg.installHint.text),
+            const Divider(),
+            Text(Msg.licenseSummary.text),
+            Wrap(children:[
+              TextButton(onPressed:busy?null:()async{
+                change((){busy=true;validation=Msg.validating.text;progress=null;});
+                final value=await _verifyLocal().timeout(const Duration(seconds:60),onTimeout:()=>Msg.verifyOffline.text);
+                if(ctx.mounted)change((){busy=false;validation=value;});
+              },child:Text(Msg.verifyLocal.text)),
+              TextButton(onPressed:busy?null:()async{
+                final license=await rootBundle.loadString('LICENSE.md');
+                if(ctx.mounted)showDialog<void>(context:ctx,builder:(d)=>AlertDialog(title:Text(Msg.terms.text),scrollable:true,
+                  content:SelectableText(license),actions:[TextButton(onPressed:()=>Navigator.pop(d),child:Text(Msg.close.text))]));
+              },child:Text(Msg.terms.text)),
+            ]),
+            if(validation.isNotEmpty)Text(validation),
             if (status.isNotEmpty) Text(status),
             if (waiting || busy) LinearProgressIndicator(value:progress),
           ]),
@@ -191,3 +206,44 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
   } finally { _showing = false; }
 }
 
+
+// Compare the current installation with the matching official release, not
+// with a digest supplied by the installed app itself. Never upload local data.
+Future<String> _verifyLocal()async{
+  final c=HttpClient()..connectionTimeout=const Duration(seconds:12);
+  try{
+    final tag='pigdesk-v$pigVersion';
+    final req=await c.getUrl(Uri.https('api.github.com','/repos/$_repo/releases/tags/$tag'));
+    req.followRedirects=false;
+    final res=await req.close();
+    if(res.statusCode!=200)return Msg.verifyOffline.text;
+    final row=jsonDecode(await utf8.decoder.bind(res).join());
+    if(row['draft']!=false||row['tag_name']!=tag)return Msg.verifyOffline.text;
+    final asset=(row['assets'] as List).singleWhere((a)=>a['name']==_asset&&a['state']=='uploaded');
+    if(Platform.isAndroid){
+      final apk=await const MethodChannel('pigdesk/pair').invokeMethod<String>('localApk');
+      if(apk==null||!RegExp(r'^sha256:[0-9a-f]{64}$').hasMatch(asset['digest']??''))return Msg.verifyOffline.text;
+      final actual=await sha256.bind(File(apk).openRead()).first;
+      return 'sha256:$actual'==asset['digest']?Msg.officialMatch.text:Msg.verifyFailed.text;
+    }
+    if(!Platform.isWindows)return Msg.verifyOffline.text;
+    final expected=RegExp(r'^PigDesk-Manifest-SHA256: ([a-f0-9]{64})\r?$',multiLine:true).firstMatch(row['body']??'')?.group(1);
+    if(expected==null)return Msg.verifyOffline.text;
+    final dir=File(Platform.resolvedExecutable).parent;
+    final file=File('${dir.path}/pigdesk.manifest');
+    if(!await file.exists()||await file.length()>2000000)return Msg.verifyFailed.text;
+    final bytes=await file.readAsBytes();
+    if(sha256.convert(bytes).toString()!=expected)return Msg.verifyFailed.text;
+    final manifest=jsonDecode(utf8.decode(bytes)) as Map<String,dynamic>;
+    if(manifest['version']!=pigVersion)return Msg.verifyFailed.text;
+    final hashes=manifest['files'] as Map<String,dynamic>;
+    if(!hashes.keys.toSet().containsAll(['pigdesk.exe','pigdesk.dll','pigdesk.pub','pigupdate.exe','data/app.so']))return Msg.verifyFailed.text;
+    for(final e in hashes.entries){
+      if(e.key.contains(':')||e.key.contains('\\')||e.key.startsWith('/')||e.key.split('/').contains('..'))return Msg.verifyFailed.text;
+      final f=File('${dir.path}/${e.key}');
+      if(!await f.exists()||(await sha256.bind(f.openRead()).first).toString()!=e.value)return Msg.verifyFailed.text;
+    }
+    return Msg.officialMatch.text;
+  }catch(_){return Msg.verifyOffline.text;}
+  finally{c.close(force:true);}
+}

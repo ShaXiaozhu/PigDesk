@@ -1,5 +1,5 @@
 """Sign both verified build outputs. Never log signing material."""
-import base64,hashlib,os
+import base64,hashlib,os,json
 from pathlib import Path
 FILES = ("PigDesk.apk", "PigDesk-windows-x64.zip")
 def require(ok,message):
@@ -59,12 +59,17 @@ def sign(files,version):
     with zipfile.ZipFile(buf,'a') as z:
         require('pigupdate.exe' in z.namelist() and 'pigdesk.pub' not in z.namelist() and not z.testzip(),'Invalid ZIP')
         z.writestr(zipfile.ZipInfo('pigdesk.pub'),win.public_key().public_bytes_raw())
+        require('pigdesk.manifest' not in z.namelist() and len(set(z.namelist()))==len(z.namelist()),'Ambiguous ZIP')
+        hashes={name:hashlib.sha256(z.read(name)).hexdigest() for name in z.namelist()}
+        manifest=json.dumps({'version':version,'files':hashes},sort_keys=True,separators=(',',':')).encode()
+        manifest_sha=hashlib.sha256(manifest).hexdigest()
+        z.writestr(zipfile.ZipInfo('pigdesk.manifest'),manifest)
     for name,data in zip(FILES,[apk,buf.getvalue()]):
         files[name]=(data,'sha256:'+hashlib.sha256(data).hexdigest())
     message=('PigDesk/'+version+'/'+files[FILES[1]][1][7:]).encode()
     signature=win.sign(message)
     win.public_key().verify(signature,message)
-    return 'Android SHA256: '+fingerprint+'\n\nPigDesk-Windows-Ed25519: '+base64.b64encode(signature).decode()
+    return 'PigDesk-Manifest-SHA256: '+manifest_sha+'\n\nAndroid SHA256: '+fingerprint+'\n\nPigDesk-Windows-Ed25519: '+base64.b64encode(signature).decode()
 
 
 if __name__=="__main__":

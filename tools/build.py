@@ -45,7 +45,9 @@ flutter:
   uses-material-design: true
   assets:
     - branding/PigDesk.png
+    - LICENSE.md
 """)
+shutil.copy2('LICENSE.md',root/'LICENSE.md')
 brand=Path('branding')
 (root/'branding').mkdir(exist_ok=True)
 shutil.copy2(brand/'PigDesk.png',root/'branding/PigDesk.png')
@@ -57,13 +59,38 @@ save(root/'test/smoke_test.dart',Path('tools/smoke_test.dart').read_text(encodin
 run('flutter','pub','get',cwd=root)
 run('dart','analyze','--no-fatal-warnings','lib',cwd=root)
 run('flutter','test',cwd=root)
+# Run the actual pointer handlers with a synthetic frame and an in-memory sink.
+original=(root/'lib/main.dart').read_text(encoding='utf8')
+remote=(root/'lib/remote.dart').read_text(encoding='utf8')
+try:
+    save(root/'lib/main.dart',original+"""
+final sentOps=<int>[];
+Widget fixture()=>const _Remote('test','','PC','');
+""")
+    save(root/'lib/remote.dart',remote.replace("super.initState();run();","""super.initState();
+      final rec=ui.PictureRecorder();
+      ui.Canvas(rec).drawColor(const Color(0xff112233),ui.BlendMode.src);
+      picture=rec.endRecording().toImageSync(640,360);
+      ready=true; enhanced=true;
+      config.displays=['1 · 640×360','2 · 1920×1080'];
+    """).replace("socket?.add(b.buffer.asUint8List());","sentOps.add(op);"))
+    shutil.copy2('tools/gesture_test.dart',root/'test/gesture_test.dart')
+    run('flutter','test','test/gesture_test.dart',cwd=root)
+finally:
+    save(root/'lib/main.dart',original)
+    save(root/'lib/remote.dart',remote)
+    (root/'test/gesture_test.dart').unlink(missing_ok=True)
 if win:
     runner=root/'windows/runner'
     shutil.copy2(brand/'app_icon.ico',runner/'resources/app_icon.ico')
     shutil.copy2('app/codec.cpp',runner/'codec.cpp')
+    shutil.copy2('tools/codec_test.cpp',runner/'codec_test.cpp')
     cm=runner/'CMakeLists.txt'
     save(cm,cm.read_text()+"""
 target_sources(${BINARY_NAME} PRIVATE "codec.cpp")
+add_executable(codec_test "codec.cpp" "codec_test.cpp")
+target_compile_features(codec_test PRIVATE cxx_std_17)
+add_dependencies(${BINARY_NAME} codec_test)
 set_source_files_properties(codec.cpp PROPERTIES COMPILE_OPTIONS "/WX-;/std:c++17")
 """)
     f=runner/'flutter_window.cpp' 
@@ -76,7 +103,12 @@ set_source_files_properties(codec.cpp PROPERTIES COMPILE_OPTIONS "/WX-;/std:c++1
     run('go','build','-mod=mod','-trimpath','-ldflags=-H=windowsgui','-o','pigupdate.exe','./updater')
     run('flutter','build','windows','--release',cwd=root)
     dist=root/'build/windows/x64/runner/Release'
+    test=dist/'codec_test.exe'
+    if not test.exists():test=next((root/'build/windows').rglob('codec_test.exe'))
+    run(test.resolve())
+    test.unlink()
     for f in ['pigdesk.dll','pigupdate.exe']:shutil.copy2(f,dist)
+    shutil.copy2('LICENSE.md',dist/'LICENSE.md')
     artifact=out/'PigDesk-windows-x64.zip'
     with zipfile.ZipFile(artifact,'w',zipfile.ZIP_DEFLATED) as z:
         for p in sorted(dist.rglob('*')):
