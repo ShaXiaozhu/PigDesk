@@ -70,7 +70,12 @@ class _RemoteState extends State<_Remote>{
       LogicalKeyboardKey.arrowRight:39,LogicalKeyboardKey.arrowUp:38,
       LogicalKeyboardKey.arrowDown:40}[e.logicalKey];
     if(action!=null){send(7,action);return;}
-    if(HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isAltPressed)return;
+    if(HardwareKeyboard.instance.isControlPressed){
+      final key=e.logicalKey.keyLabel.toUpperCase();
+      if(key.length==1 && 'ACVXZYS'.contains(key))send(13,key.codeUnitAt(0));
+      return;
+    }
+    if(HardwareKeyboard.instance.isAltPressed)return;
     for(final unit in e.character?.codeUnits??const <int>[]){if(unit>=32)send(6,unit);}
   }
   Socket? socket;
@@ -79,6 +84,16 @@ class _RemoteState extends State<_Remote>{
   bool ready=false;
   int modeIndex=0,quality=1,soundStatus=0;
   bool software=false,listen=false,monitor=false,zoom=false,enhanced=false,rightNext=false;
+  final config=_SessionConfig();
+  final hw=_Accelerator();
+  bool full=false;
+  int jpegWait=0;
+  void fallback(){
+    hw.close();config.hardware=false;jpegWait=0;
+    if(!mounted)return;
+    syncOptions();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(Msg.noHardware.text)));
+  }
   final transform=TransformationController();
   final meter=_Meter();
   final clock=Stopwatch()..start();
@@ -86,11 +101,20 @@ class _RemoteState extends State<_Remote>{
   int stamp=0,lastPing=0;
   Offset cursor=const Offset(.5,.5),origin=Offset.zero;
   final touches=<int>{};
+  final viewport=GlobalKey();
+  final fingers=<int,Offset>{};
+  double separation=0,startZoom=1;
+  bool pinch=false;
+  Offset pivot=Offset.zero;
+  DateTime? lastTap;
+  Offset lastPos=Offset.zero;
   bool moved=false,dragging=false,multi=false;
   DateTime pressed=DateTime.now();
   void syncOptions(){
     lastPing=clock.elapsedMilliseconds;
     stamp=stamp%65535+1;
+    send(11,config.w,config.h);
+    send(12,config.screen<<8|(config.custom?config.fps:0),(config.hardware?256:0)|(config.hide?512:0));
     send(10,(quality<<8)|(listen?1:0),stamp);
   }
   void updateOptions(VoidCallback fn){
@@ -99,7 +123,7 @@ class _RemoteState extends State<_Remote>{
   }
   void cancelGesture(){
     if(dragging)send(9);
-    dragging=false;pointer=null;multi=false;touches.clear();rightNext=false;
+    dragging=false;pointer=null;multi=false;touches.clear();fingers.clear();pinch=false;rightNext=false;
   }
   void options()async{
     cancelGesture();
@@ -112,7 +136,7 @@ class _RemoteState extends State<_Remote>{
     try{
       final meta=await ui.ImageDescriptor.encoded(descriptor);
       try{
-        if(meta.width>1920||meta.height>1920)throw StateError('dimensions');
+        if(!validSize(meta.width,meta.height))throw StateError('dimensions');
         if(software){
           try{return await _pixels(meta,data);}catch(_){
             software=false;
@@ -126,7 +150,7 @@ class _RemoteState extends State<_Remote>{
   }
   int? pointer;
   @override void initState(){super.initState();run();}
-  @override void dispose(){ping?.cancel();transform.dispose();_play(null);keys.dispose();socket?.destroy();picture?.dispose();super.dispose();}
+  @override void dispose(){hw.close();ping?.cancel();transform.dispose();_play(null);keys.dispose();socket?.destroy();picture?.dispose();super.dispose();}
   Future<void> run()async{
     try{
       final port=int.parse(widget.local.split(':').last);
@@ -152,10 +176,14 @@ class _RemoteState extends State<_Remote>{
       while(mounted){
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         final kind=header>>24,length=header&0xffffff;
-        if(kind>2||length<1||length>4000000||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4)throw StateError('invalid packet');
+        if(kind>4||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4)throw StateError('invalid packet');
         final data=await reader.take(length);
         if(!mounted)return;
         meter.bytes+=length+4;
+        if(kind==3){
+          if(!config.readLayout(data))throw FormatException('screen');
+          continue;
+        }
         if(kind==2){
           enhanced=true;
           if(ByteData.sublistView(data).getUint16(2)==stamp){
@@ -171,7 +199,19 @@ class _RemoteState extends State<_Remote>{
           continue;
         }
         final watch=Stopwatch()..start();
-        final image=await decodeFrame(data);
+        ui.Image? image;
+        if(kind==4){
+          jpegWait=0;
+          if(config.hardware){
+            try{image=await hw.decode(data,config.width,config.height);}
+            catch(_){if(mounted&&config.hardware)fallback();}
+          }
+          if(!mounted){image?.dispose();return;}
+          if(image==null){if(hw.visible)setState((){});meter.frame(watch.elapsedMilliseconds);send(0);continue;}
+        }else{
+          if(config.hardware && ++jpegWait>=15)fallback();
+          image=await decodeFrame(data);
+        }
         if(!mounted){image.dispose();return;}
         meter.frame(watch.elapsedMilliseconds);
         final old=picture;
@@ -181,25 +221,30 @@ class _RemoteState extends State<_Remote>{
       }
     }catch(_){status=ready?Msg.disconnected.text:Msg.networkError.text;}
     finally{
-      ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;
+      hw.close();ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;
       if(mounted)setState((){picture?.dispose();picture=null;});
     }
   }
   void send(int op,[int x=0,int y=0]){
-    if(!ready || ((modeIndex==3||zoom)&&op!=0&&op!=10&&op!=9))return;
+    if(!ready || ((modeIndex==3||zoom)&&op!=0&&op!=10&&op!=11&&op!=12&&op!=9))return;
     final b=ByteData(5)..setUint8(0,op)..setUint16(1,x&65535)..setUint16(3,y&65535);
     socket?.add(b.buffer.asUint8List());
   }
-  Future<void> typeText()async{
+  Future<void> typeText({bool paste=false})async{
     String value='';
+    if(paste){
+      value=(await Clipboard.getData('text/plain'))?.text??'';
+      if(!mounted)return;
+      if(value.length>1024)value=value.substring(0,1024);
+    }
     final text=await showDialog<String>(context:context,builder:(c)=>AlertDialog(
-      title:Text(Msg.sendText.text),content:TextField(autofocus:true,maxLength:1024,onChanged:(v)=>value=v),
+      title:Text(Msg.sendText.text),content:TextFormField(initialValue:value,autofocus:true,maxLength:1024,onChanged:(v)=>value=v),
       actions:[TextButton(onPressed:()=>Navigator.pop(c),child:Text(Msg.cancel.text)),
         FilledButton(onPressed:()=>Navigator.pop(c,value),child:Text(Msg.send.text))]));
     if(!mounted||text==null)return;
     for(final unit in text.codeUnits){send(6,unit);}
   }
-  Widget desktop(ui.Image img)=>Center(child:AspectRatio(aspectRatio:img.width/img.height,
+  Widget desktop(ui.Image? img)=>Center(child:AspectRatio(aspectRatio:hw.id!=null&&hw.visible?hw.width/hw.height:img!.width/img.height,
     child:LayoutBuilder(builder:(context,size){
       Offset norm(Offset p)=>Offset(p.dx/size.maxWidth,p.dy/size.maxHeight);
       void point(int op,Offset p)=>send(op,(p.dx*65535).clamp(0,65535).round(),(p.dy*65535).clamp(0,65535).round());
@@ -209,64 +254,115 @@ class _RemoteState extends State<_Remote>{
         onPointerDown:(e){
           if(modeIndex==3)return;
           keys.requestFocus();
-          touches.add(e.pointer);
-          if(pointer!=null){multi=true;return;}
-          moved=false;multi=false;
+          touches.add(e.pointer);fingers[e.pointer]=e.position;
+          if(pointer!=null){
+            if(dragging){send(9);dragging=false;}
+            multi=true;
+            if(fingers.length==2){
+              separation=(fingers.values.first-fingers.values.last).distance;
+              startZoom=transform.value.getMaxScaleOnAxis();
+              pivot=e.position;
+            }
+            return;
+          }
+          moved=false;multi=false;pinch=false;
           pressed=DateTime.now();origin=e.localPosition;
           if(e.buttons==2||rightNext){
             point(4,modeIndex==1?cursor:norm(origin));
             setState(()=>rightNext=false);return;
           }
           pointer=e.pointer;
-          if(modeIndex==0){dragging=true;point(2,norm(origin));}
+          if(modeIndex==0 && e.kind!=ui.PointerDeviceKind.touch){dragging=true;point(2,norm(origin));}
+          if(modeIndex==1&&lastTap!=null&&pressed.difference(lastTap!).inMilliseconds<320&&(origin-lastPos).distance<32){
+            point(2,cursor);dragging=true;lastTap=null;
+          }
         },
         onPointerMove:(e){
+          if(!touches.contains(e.pointer))return;
+          fingers[e.pointer]=e.position;
+          if(multi){
+            if(fingers.length!=2)return;
+            final gap=(fingers.values.first-fingers.values.last).distance;
+            if(separation>10 && (gap-separation).abs()>14)pinch=true;
+            if(pinch){
+              final scale=(startZoom*gap/separation).clamp(1.0,5.0).toDouble();
+              final box=viewport.currentContext?.findRenderObject() as RenderBox?;
+              if(box!=null){
+                final center=box.globalToLocal(pivot);
+                final r=scale/transform.value.getMaxScaleOnAxis();
+                final old=transform.value.getTranslation();
+                final dx=(center.dx+(old.x-center.dx)*r).clamp(box.size.width*(1-scale),0.0).toDouble();
+                final dy=(center.dy+(old.y-center.dy)*r).clamp(box.size.height*(1-scale),0.0).toDouble();
+                transform.value=Matrix4.identity()..translate(dx,dy)..scale(scale);
+              }
+            }else if(e.localDelta.dy.abs()>.4){moved=true;send(5,(-e.localDelta.dy*3).round().clamp(-480,480).toInt());}
+            return;
+          }
           if(e.pointer!=pointer)return;
           if((e.localPosition-origin).distance>5)moved=true;
-          if(modeIndex==2||modeIndex==1&&touches.length>1){
+          if(modeIndex==2){
             send(5,(e.localDelta.dy*6).round().clamp(-600,600).toInt());
           }else if(modeIndex==1){
-            final p=cursor+norm(e.localDelta)*1.25;
+            final p=cursor+norm(e.localDelta)*config.speed;
             cursor=Offset(p.dx.clamp(0.0,1.0).toDouble(),p.dy.clamp(0.0,1.0).toDouble());
             point(1,cursor);
-          }else{point(1,norm(e.localPosition));}
+          }else{
+            if(!dragging&&moved){dragging=true;point(2,norm(origin));}
+            if(dragging)point(1,norm(e.localPosition));
+          }
         },
         onPointerUp:(e){
-          touches.remove(e.pointer);
+          touches.remove(e.pointer);fingers.remove(e.pointer);
+          final duration=DateTime.now().difference(pressed).inMilliseconds;
+          final pos=modeIndex==1?cursor:norm(e.localPosition);
+          if(multi){
+            if(touches.isEmpty){
+              if(!moved&&!pinch&&duration<360)point(4,modeIndex==1?cursor:norm(origin));
+              multi=false;pointer=null;lastTap=null;
+            }
+            return;
+          }
           if(e.pointer!=pointer)return;
-          if(dragging){point(3,norm(e.localPosition));dragging=false;}
-          if(modeIndex==1&&!moved&&!multi){
-            if(DateTime.now().difference(pressed).inMilliseconds>500){point(4,cursor);}
-            else{point(2,cursor);point(3,cursor);}
+          if(dragging){point(3,pos);dragging=false;}
+          else if(modeIndex!=2&&!moved){
+            if(duration>500){point(4,pos);}
+            else{point(2,pos);point(3,pos);lastTap=DateTime.now();lastPos=origin;}
           }
           pointer=null;
         },
         onPointerCancel:(_)=>cancelGesture(),
-        child:RawImage(image:img,fit:BoxFit.fill));
+        child:hw.id!=null&&hw.visible?Texture(textureId:hw.id!):RawImage(image:img,fit:BoxFit.fill));
     })));
   @override Widget build(BuildContext context){
     final img=picture;
     final locked=modeIndex==3||zoom;
-    return Scaffold(backgroundColor:Colors.black,appBar:AppBar(title:Text(widget.name,overflow:TextOverflow.ellipsis),actions:[
+    return Scaffold(backgroundColor:Colors.black,appBar:full?null:AppBar(title:Text(widget.name,overflow:TextOverflow.ellipsis),actions:[
       IconButton(tooltip:Msg.sessionSettings.text,onPressed:options,icon:const Icon(Icons.tune)),
       if(!locked)IconButton(tooltip:Msg.input.text,onPressed:typeText,icon:const Icon(Icons.keyboard)),
       if(!locked)PopupMenuButton<int>(tooltip:Msg.toolbar.text,onSelected:(v){
-        if(v==1000){setState(()=>rightNext=true);}else{send(7,v);}
+        if(v==1001){typeText(paste:true);}
+        else if(v>2000){send(13,v-2000);}
+        else if(v==1000){setState(()=>rightNext=true);}else{send(7,v);}
       },itemBuilder:(_)=>[
+        PopupMenuItem(value:1001,child:Text(Msg.pasteText.text)),
+        for(final k in 'ACVXZYS'.codeUnits) PopupMenuItem(value:2000+k,child:Text('Ctrl + ${String.fromCharCode(k)}')),
+        const PopupMenuItem(value:2009,child:Text('Alt + Tab')),
+        for(int i=1;i<=12;i++)PopupMenuItem(value:111+i,child:Text('F$i')),
         PopupMenuItem(value:1000,child:Text(Msg.rightClick.text)),
         for(final e in {8:Msg.backspace.text,9:'Tab',13:Msg.enter.text,27:'Esc',37:'←',38:'↑',39:'→',40:'↓',46:Msg.remove.text}.entries)
           PopupMenuItem(value:e.key,child:Text(e.value))])
-    ]),body:img==null?Center(child:Text(status,style:const TextStyle(color:Colors.white))):
+    ]),body:img==null&&!(hw.visible&&hw.id!=null)?Center(child:Text(status,style:const TextStyle(color:Colors.white))):
       KeyboardListener(focusNode:keys,autofocus:true,onKeyEvent:onKey,child:Stack(fit:StackFit.expand,children:[
-        InteractiveViewer(transformationController:transform,panEnabled:zoom,scaleEnabled:zoom,maxScale:5,
+        InteractiveViewer(key:viewport,transformationController:transform,panEnabled:zoom,scaleEnabled:zoom,maxScale:5,
           child:IgnorePointer(ignoring:locked,child:desktop(img))),
+        if(full)Positioned(right:8,top:8,child:SafeArea(child:IconButton.filledTonal(onPressed:()=>setState(()=>full=false),icon:const Icon(Icons.fullscreen_exit)))),
         if(monitor||locked||rightNext)Positioned(left:6,top:6,right:6,child:IgnorePointer(child:Align(alignment:Alignment.topLeft,
           child:Container(padding:const EdgeInsets.all(7),color:Colors.black87,
             child:Text([
               if(zoom)Msg.zoomPan.text,
               if(modeIndex==3)Msg.watchOnly.text,
               if(rightNext)Msg.rightClick.text,
-              if(monitor)'${img.width}×${img.height}   ${meter.fps} FPS   ${meter.rate} Mbps',
+              if(monitor)'${hw.visible?hw.width:img?.width}×${hw.visible?hw.height:img?.height}  ${hw.visible?'H.264 GPU':'JPEG'}   ${meter.fps} FPS   ${meter.rate} Mbps',
               if(monitor)'${Msg.frameTime.text} ${meter.decode} ms   ${Msg.roundTrip.text} ${meter.rtt<0?"–":meter.rtt} ms',
             ].join('\n'),style:const TextStyle(color:Colors.white,fontSize:12)))))),
       ])));

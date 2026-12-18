@@ -1,13 +1,13 @@
 ## 简体中文
 
-- 恢复远控设置。直接触控、触控板、滚动和仅观看四种模式可随时切换，新增右键、缩放和平移。
-- 省流、均衡、高清和流畅四档画质会调整电脑端采集尺寸、JPEG 质量和帧率上限。高清长边最高 1920 像素，流畅模式最高 30 FPS。
-- 支持默认解码和独立软件 JPEG 解码，软件解码失败会回退。性能面板显示分辨率、帧率、接收速率、解码耗时和会话往返时间。
-- Windows 可授权共享系统声音，Windows 和 Android 可播放。默认关闭，不采集麦克风。音频、画质协商和往返计时需要两端升级。
+- Windows 支持切换物理显示器，按虚拟桌面坐标映射鼠标。回传画面支持自定义分辨率上限和 1–60 FPS，保持源屏幕比例。
+- 新增可选 H.264 硬件解码。Windows 使用 D3D11，Android 10 及以上检测硬件解码器。不可用时回退 JPEG。
+- 手机支持双指点击右键、双指滚动、捏合缩放、双击按住拖动和指针调速。
+- 增加隐藏工具栏、隐藏远端光标、组合键、F1–F12 和确认后发送本机剪贴板文字。连接继续使用 Tailscale。
 
 ## English
 
-- Restored session controls with direct touch, trackpad, scrolling and view-only modes, plus right-click, zoom and pan.
-- Economy, Balanced, High quality and Smooth presets adjust host capture size, JPEG quality and frame rate. High quality supports up to 1920 pixels on the long edge. Smooth targets up to 30 FPS.
-- Added a separate software JPEG decoder with automatic fallback and a live overlay for resolution, FPS, receive rate, decode time and round-trip time.
-- Windows hosts can opt in to system audio sharing for Windows and Android clients. Sound is off by default and excludes microphones. Audio, quality negotiation and timing require updated devices.
+- Switch between physical Windows displays with virtual desktop pointer mapping. Set an aspect-preserving stream size limit and a frame rate cap from 1 to 60 FPS.
+- Optional H.264 decoding uses D3D11 on Windows or a hardware decoder on Android 10 and later, with JPEG fallback.
+- Added two-finger right-click and scrolling, pinch zoom, double-tap drag and adjustable pointer speed on mobile.
+- Added toolbar and cursor visibility controls, shortcuts, F1–F12 and manual clipboard text sending with preview. Connections remain on Tailscale.

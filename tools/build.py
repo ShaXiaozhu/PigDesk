@@ -59,7 +59,13 @@ run('flutter','test',cwd=root)
 if win:
     runner=root/'windows/runner'
     shutil.copy2(brand/'app_icon.ico',runner/'resources/app_icon.ico')
-    f=runner/'flutter_window.cpp'
+    shutil.copy2('app/codec.cpp',runner/'codec.cpp')
+    cm=runner/'CMakeLists.txt'
+    save(cm,cm.read_text()+"""
+target_sources(${BINARY_NAME} PRIVATE "codec.cpp")
+set_source_files_properties(codec.cpp PROPERTIES COMPILE_OPTIONS "/WX-;/std:c++17")
+""")
+    f=runner/'flutter_window.cpp' 
     edit(f,'#include "flutter_window.h"','#include "flutter_window.h"\n#include <windows.h>\n'+Path('app/tray.inc').read_text().replace('pigMainWindow = false','pigMainWindow = true'))
     edit(f,'// Give Flutter','if (PigTray(hwnd,message,wparam,lparam)) return 0;\n  // Give Flutter')
     edit(runner/'main.cpp','L"pigdesk"','L"PigDesk"')
@@ -94,12 +100,19 @@ else:
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 class MainActivity : FlutterActivity() {
+    private var video:PigVideo?=null
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        video?.close()
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        video=PigVideo(flutterEngine)
         installPigVault(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 }
 ''')
+    shutil.copy2('app/Video.kt',kt.with_name('Video.kt'))
     shutil.copy2('app/vault.kt',kt.with_name('Vault.kt'))
     m=main/'AndroidManifest.xml'
     edit(m,'<application','''<uses-permission android:name="android.permission.INTERNET" />

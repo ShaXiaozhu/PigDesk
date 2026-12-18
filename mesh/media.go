@@ -18,3 +18,38 @@ func packet(c net.Conn,kind byte,data []byte)error{
  if _,e:=c.Write(header[:]);e!=nil{return e}
  _,e:=c.Write(data);return e
 }
+
+// display coordinates are physical pixels and may have negative origins.
+type display struct{x,y,w,h int}
+type video struct{
+ profile
+ display
+ width,height int
+ avc,hide bool
+}
+type options struct{
+ width,height,fps,index int
+ extended,avc,hide bool
+}
+func (o options)resolve(screens []display,p profile)(video,[]byte){
+ i:=o.index
+ if i<0 || i>=len(screens){i=0}
+ d:=screens[i]
+ w,h:=p.edge,p.edge
+ if o.fps>=1&&o.fps<=60&&o.width>=320&&o.width<=3840&&o.height>=180&&o.height<=3840&&o.width*o.height<=8294400{
+  w,h,p.fps=o.width,o.height,o.fps
+ }
+ w=min(w,d.w);h=min(h,d.h)
+ if w*d.h>h*d.w{w=h*d.w/d.h}else{h=w*d.h/d.w}
+ w=max(w,2);h=max(h,2)
+ if o.avc{w &= ^1;h &= ^1}
+ v:=video{p,d,w,h,o.avc,o.hide}
+ b:=[]byte{byte(len(screens)),byte(i),byte(w>>8),byte(w),byte(h>>8),byte(h),byte(p.fps),0}
+ for _,s:=range screens{b=append(b,byte(s.w>>8),byte(s.w),byte(s.h>>8),byte(s.h))}
+ return v,b
+}
+func coord(x uint16,start,size,origin,total int)uint16{
+ if total<=1 || size<1{return x}
+ pos:=int64(start-origin)*65535+int64(x)*int64(size-1)
+ return uint16(max(int64(0),min(int64(65535),pos/int64(total-1))))
+}

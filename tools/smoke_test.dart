@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk/main.dart';
 import 'package:pigdesk/pig_update.dart';
 void main(){
+ test("custom profile bounds",(){expect(validProfile(3840,2160,60),isTrue);expect(validProfile(2160,3840,1),isTrue);expect(validProfile(8192,200,10),isFalse);expect(validProfile(3840,3840,30),isFalse);expect(validProfile(1280,720,61),isFalse);});
  testWidgets('offline home and directory', (tester)async{
   await tester.pumpWidget(const MaterialApp(home:Home()));
   expect(find.text('使用 Tailscale 登录'),findsOneWidget);

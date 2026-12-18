@@ -264,6 +264,16 @@ enum Msg {
   rightClick("下次点击为右键", "下次點擊為右鍵", "Right-click next"),
   toolbar("会话工具", "工作階段工具", "Session tools"),
   fallbackDecoder("软件解码失败，已切回默认解码", "軟體解碼失敗，已切回預設解碼", "Software decoding failed. Restored the default decoder."),
+  displayChoice("切换显示器", "切換顯示器", "Switch display"),
+  customSize("自定义回传分辨率与帧率", "自訂串流解析度與影格率", "Custom stream size and frame rate"),
+  sizeHelp("按屏幕比例适配，最大 3840 × 2160，1–60 FPS", "依螢幕比例縮放，最高 3840 × 2160，1–60 FPS", "Fits the screen aspect ratio, up to 3840 × 2160, 1–60 FPS"),
+  accel("硬件解码", "硬體解碼", "Hardware"),
+  noHardware("H.264 硬解不可用，已恢复 JPEG", "H.264 硬解無法使用，已恢復 JPEG", "Hardware H.264 unavailable. Restored JPEG."),
+  pointerSpeed("指针速度", "指標速度", "Pointer speed"),
+  hidePointer("隐藏远端光标", "隱藏遠端游標", "Hide remote cursor"),
+  immersive("隐藏工具栏", "隱藏工具列", "Hide toolbar"),
+  pasteText("粘贴本机文本", "貼上本機文字", "Paste local text"),
+  gestureHint("双指轻点右击，双指滑动滚动，捏合缩放。触控板轻点两次并按住可拖动。", "雙指輕點右擊，雙指滑動捲動，捏合縮放。觸控板點兩下並按住可拖曳。", "Two-finger tap to right-click, swipe to scroll or pinch to zoom. Double-tap and hold to drag on the trackpad."),
   bytes('{0} 字节','{0} 位元組','{0} bytes');
 
   final String hans,hant,en;

@@ -2,7 +2,7 @@ part of 'main.dart';
 
 Uint8List _jpegPixels(Uint8List data){
   final img=raster.decodeJpg(data);
-  if(img==null||img.width>1920||img.height>1920)throw FormatException('jpeg');
+  if(img==null||img.width>3840||img.height>3840||img.width*img.height>8294400)throw FormatException('jpeg');
   return img.getBytes(order:raster.ChannelOrder.rgba);
 }
 
@@ -49,6 +49,23 @@ class _SessionMenu extends StatefulWidget{
 }
 class _SessionMenuState extends State<_SessionMenu>{
   late final Timer timer;
+  Future<void> custom()async{
+    final h=widget.host,c=h.config;
+    int w=c.w,v=c.h,f=c.fps;
+    final ok=await showDialog<bool>(context:context,builder:(d)=>StatefulBuilder(builder:(d,update){
+      Widget field(String label,int value,ValueChanged<int> write)=>TextFormField(initialValue:'$value',
+        keyboardType:TextInputType.number,decoration:InputDecoration(labelText:label),
+        onChanged:(s)=>update(()=>write(int.tryParse(s)??0)));
+      return AlertDialog(scrollable:true,title:Text(Msg.customSize.text),content:Column(mainAxisSize:MainAxisSize.min,children:[
+        Text(Msg.sizeHelp.text),field('W · px',w,(x)=>w=x),field('H · px',v,(x)=>v=x),field('FPS',f,(x)=>f=x)]),
+        actions:[TextButton(onPressed:()=>Navigator.pop(d),child:Text(Msg.cancel.text)),
+          FilledButton(onPressed:validProfile(w,v,f)?()=>Navigator.pop(d,true):null,child:Text(Msg.save.text))]);
+    }));
+    if(ok==true&&mounted&&h.mounted){
+      h.updateOptions((){c.w=w;c.h=v;c.fps=f;c.custom=true;h.syncOptions();});
+      setState((){});
+    }
+  }
   @override void initState(){super.initState();timer=Timer.periodic(const Duration(milliseconds:500),(_){
     if(mounted)setState((){});
   });}
@@ -71,12 +88,29 @@ class _SessionMenuState extends State<_SessionMenu>{
           IconButton(icon:const Icon(Icons.close),onPressed:()=>Navigator.pop(context))]),
         choices(Msg.operation,[Msg.directTouch.text,Msg.trackpad.text,Msg.scroll.text,Msg.watchOnly.text],h.modeIndex,(v)=>h.modeIndex=v),
         if(h.modeIndex==1)Text(Msg.trackHelp.text),
+        Text(Msg.gestureHint.text),
+        if(h.modeIndex==1)...[
+          Text('${Msg.pointerSpeed.text} · ${h.config.speed.toStringAsFixed(1)}×'),
+          Slider(min:.4,max:3,divisions:26,value:h.config.speed,onChanged:(v)=>change(()=>h.config.speed=v))],
+        if(h.config.displays.isNotEmpty)choices(Msg.displayChoice,h.config.displays,h.config.screen,(i){
+          h.config.screen=i;h.cursor=const Offset(.5,.5);h.transform.value=Matrix4.identity();h.syncOptions();}),
         choices(Msg.quality,[
           '${Msg.economy.text} · 960 / 15 FPS','${Msg.balanced.text} · 1280 / 18 FPS',
           '${Msg.sharp.text} · 1920 / 24 FPS','${Msg.smooth.text} · 1280 / 30 FPS'
-        ],h.quality,(v){h.quality=v;h.syncOptions();}),
+        ],h.config.custom?-1:h.quality,(v){h.config.custom=false;h.quality=v;h.syncOptions();}),
+        if(h.config.displays.isNotEmpty)ListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.customSize.text),
+          subtitle:h.config.custom?Text('${h.config.w} × ${h.config.h} · ${h.config.fps} FPS'):null,
+          trailing:const Icon(Icons.tune),onTap:custom),
         if(!h.enhanced)Text(Msg.oldHost.text),
-        choices(Msg.decoding,[Msg.engine.text,Msg.software.text],h.software?1:0,(v)=>h.software=v==1),
+        choices(Msg.decoding,[Msg.engine.text,Msg.software.text,if(h.config.displays.isNotEmpty)Msg.accel.text],
+          h.config.hardware?2:h.software?1:0,(v){
+            if(v!=2)h.hw.close();
+            h.config.hardware=v==2;h.software=v==1;h.jpegWait=0;h.syncOptions();
+          }),
+        if(h.config.hardware)Text(h.hw.visible?'H.264 · GPU':Msg.verifying.text),
+        if(h.config.displays.isNotEmpty)SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.hidePointer.text),
+          value:h.config.hide,onChanged:(v)=>change((){h.config.hide=v;h.syncOptions();})),
+        SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.immersive.text),value:h.full,onChanged:(v)=>change(()=>h.full=v)),
         SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(Msg.listen.text),
           subtitle:h.soundStatus==0?null:Text([Msg.listen,Msg.soundReady,Msg.soundDisabled,Msg.soundError][h.soundStatus].text),
           value:h.listen,onChanged:(v)=>change((){

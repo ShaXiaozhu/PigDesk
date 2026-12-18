@@ -30,7 +30,7 @@ func proof(key,nonce []byte)[]byte{
 func(n *Node)share(c,peer net.Conn,id string,pass []byte){
  n.stream(c,peer,id,pass,capture,control)
 }
-func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(profile)[]byte,input func(byte,uint16,uint16)){
+func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte,input func(byte,uint16,uint16)){
  defer c.Close()
  c.SetDeadline(time.Now().Add(20*time.Second))
  // Ownership was established by WhoIs. The nonce echo only confirms readiness.
@@ -56,6 +56,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(profile)[]by
  var negotiated,wantSound bool
  preset:=1
  var stamp uint16
+ var requested options
+ var current,bounds display
+ defer endEncode()
  ack:=make(chan struct{},2)
  done:=make(chan struct{})
  defer close(done)
@@ -76,7 +79,18 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(profile)[]by
     if int(b[1])<len(profiles) && b[2]<=1{
      negotiated=true;preset=int(b[1]);wantSound=b[2]==1;stamp=binary.BigEndian.Uint16(b[3:])
     }
-   }else if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};input(b[0],binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:]))}
+   }else if valid && b[0]==11{
+    requested.width=int(binary.BigEndian.Uint16(b[1:]))
+    requested.height=int(binary.BigEndian.Uint16(b[3:]))
+   }else if valid && b[0]==12{
+    requested.extended=true;requested.index=int(b[1]);requested.fps=int(b[2])
+    requested.avc=b[3]&1!=0;requested.hide=b[3]&2!=0
+   }else if valid{if b[0]==2{held=true}else if b[0]==3||b[0]==9{held=false};x,y:=binary.BigEndian.Uint16(b[1:]),binary.BigEndian.Uint16(b[3:])
+    if b[0]>=1 && b[0]<=4{
+     x=coord(x,current.x,current.w,bounds.x,bounds.w)
+     y=coord(y,current.y,current.h,bounds.y,bounds.h)
+    }
+    input(b[0],x,y)}
    n.mu.Unlock()
    if !valid{return}
   }
@@ -86,7 +100,11 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(profile)[]by
  defer func(){if stop!=nil{stop()}}()
  var failed bool
  var last [4]byte
- var next time.Time
+ var next,refresh time.Time
+ var list []display
+ var area display
+ var prev string
+ var encoding bool
  for frame:=0;;frame++{
   if frame>=2{
    select{case <-ack:case <-stopped:return;case <-time.After(12*time.Second):return}
@@ -94,10 +112,16 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(profile)[]by
   if wait:=time.Until(next);wait>0{select{case <-time.After(wait):case <-stopped:return}}
   n.mu.Lock()
   valid:=n.sessions[peer]==id && n.allowed(id)
+  opts:=requested
   idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
   n.mu.Unlock()
   if !valid{return}
-  p:=profiles[idx]
+  if time.Now().After(refresh){
+   list,area=screens()
+   refresh=time.Now().Add(time.Second)
+  }
+  if len(list)==0{area=display{0,0,1920,1080};list=[]display{area}}
+  p,layout:=opts.resolve(list,profiles[idx])
   next=time.Now().Add(time.Second/time.Duration(p.fps))
   state:=byte(0)
   if !audio||!allowed{
@@ -124,8 +148,21 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(profile)[]by
     if ok&&packet(c,1,pcm)!=nil{return}
    }
   }
+  if encoding&&!p.avc{endEncode()}
+  encoding=p.avc
   img:=grab(p)
-  if len(img)==0||len(img)>4000000{return}
-  if packet(c,0,img)!=nil{return}
+  if len(img)<1||len(img)>0xffffff{return}
+  kind:=byte(0)
+  if p.avc && len(img)>4 && img[0]==0 && img[1]==0{
+   kind=4;layout[7]=1
+  }
+  if opts.extended && string(layout)!=prev{
+   if packet(c,3,layout)!=nil{return}
+   prev=string(layout)
+  }
+  n.mu.Lock()
+  current,bounds=p.display,area
+  n.mu.Unlock()
+  if packet(c,kind,img)!=nil{return}
  }
 }

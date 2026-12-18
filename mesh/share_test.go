@@ -25,7 +25,7 @@ func fullSession(t *testing.T,password bool){
  done:=make(chan struct{})
  go func(){
   defer close(done)
-  n.stream(a,a,"pc",key,func(profile)[]byte{return []byte{99}},func(op byte,x,y uint16){if op==1{input<-x}})
+  n.stream(a,a,"pc",key,func(video)[]byte{return []byte{99}},func(op byte,x,y uint16){if op==1{input<-x}})
  }()
  challenge:=make([]byte,49)
  if _,e:=io.ReadFull(b,challenge);e!=nil{t.Fatal(e)}
@@ -81,7 +81,7 @@ func TestMediaNegotiation(t *testing.T){
  a,b:=net.Pipe();defer b.Close()
  b.SetDeadline(time.Now().Add(4*time.Second))
  n:=&Node{configured:true,host:true,info:Info{State:"Running",Peers:[]Peer{{ID:"pc"}}},sessions:map[net.Conn]string{a:"pc"}}
- go n.stream(a,a,"pc",nil,func(p profile)[]byte{return []byte{byte(p.quality),byte(p.fps)}},func(byte,uint16,uint16){})
+ go n.stream(a,a,"pc",nil,func(p video)[]byte{return []byte{byte(p.quality),byte(p.fps)}},func(byte,uint16,uint16){})
  read:=func(size int)[]byte{
   buf:=make([]byte,size);if _,e:=io.ReadFull(b,buf);e!=nil{t.Fatal(e)};return buf
  }
@@ -103,4 +103,16 @@ func TestMediaNegotiation(t *testing.T){
   read(2);b.Write([]byte{0,0,0,0,0})
  }
  t.Fatal("missing negotiation")
+}
+
+func TestMonitorMappingAndLimits(t *testing.T){
+ list:=[]display{{0,0,1920,1080},{-2560,-100,2560,1440}}
+ o:=options{index:1,width:1600,height:1200,fps:48,avc:true}
+ v,b:=o.resolve(list,profiles[1])
+ if v.width!=1600||v.height!=900||v.fps!=48||b[1]!=1||len(b)!=16||v.x!=-2560{t.Fatal(v,b)}
+ if coord(0,v.x,v.w,-2560,4480)!=0||coord(65535,0,1920,-2560,4480)!=65535{t.Fatal("bad virtual bounds")}
+ if coord(65535,v.x,v.w,-2560,4480)>=coord(0,0,1920,-2560,4480){t.Fatal("overlap")}
+ o.width=65535;o.fps=200
+ v,b=o.resolve(list[:1],profiles[1])
+ if v.width!=1280||v.height!=720||v.fps!=18||b[1]!=0{t.Fatal("unsafe request or missing monitor",v)}
 }

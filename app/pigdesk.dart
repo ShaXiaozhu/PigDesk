@@ -9,7 +9,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show MethodChannel, KeyEvent, KeyUpEvent, LogicalKeyboardKey, HardwareKeyboard;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, MethodChannel, KeyEvent, KeyUpEvent, LogicalKeyboardKey, HardwareKeyboard;
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -24,6 +24,7 @@ import 'package:crypto/crypto.dart';
 import 'pig_update.dart';
 part 'remote.dart';
 part 'session.dart';
+part 'video.dart';
 
 // A QR contains a stable node identifier only. Never pass scanned text to
 // connect(), a URL launcher or a network dialer.
