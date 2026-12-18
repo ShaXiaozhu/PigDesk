@@ -16,6 +16,7 @@ import (
 type bandFrame struct{ pixels []byte; encode time.Duration }
 type relayWriter struct{
  spare *relayWriter
+ flat flatPNG
  lossless screenPNG
  jpeg,packed bytes.Buffer
  compressor *zlib.Writer
@@ -45,15 +46,23 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
  // ownership of the GDI capture surface, even when Write fails.
  if r.spare==nil{r.spare=&relayWriter{}}
  current,next:=r,r.spare
+ // Both lanes start together. Each lane is reusable only after its
+ // previous strip has been written, limiting work to two strips total.
+ ready:=make(chan encodedBand,1)
+ launch:=func(w *relayWriter,y int){
+  go func(){ready<-w.encodeBand(img,p,y,rows)}()
+ }
+ firstEnd:=min(p.height,rows)
+ if p.height-firstEnd<16{firstEnd=p.height}
+ if firstEnd<p.height{launch(next,firstEnd)}
  band:=current.encodeBand(img,p,0,rows)
  total:=0
- ready:=make(chan encodedBand,1)
  for {
   p.bands.encode+=band.elapsed
-  if band.err!=nil{return total,band.err}
   more:=band.end<p.height
-  if more{
-   go func(w *relayWriter,y int){ready<-w.encodeBand(img,p,y,rows)}(next,band.end)
+  if band.err!=nil{
+   if more{<-ready}
+   return total,band.err
   }
   if err:=wire.send(c,band.kind,band.data);err!=nil{
    if more{<-ready}
@@ -63,6 +72,7 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
   if !more{return total,nil}
   band=<-ready
   current,next=next,current
+  if band.end<p.height{launch(next,band.end)}
  }
 }
 
@@ -93,7 +103,7 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   err:=jpeg.Encode(&r.jpeg,strip,&jpeg.Options{Quality:p.quality})
   if err!=nil{
    if candidate!=nil{<-candidate}
-   return encodedBand{err:err}
+   return encodedBand{end:end,err:err}
   }
   kind,data:=r.pack(12,r.jpeg.Bytes())
   var better []byte
@@ -110,6 +120,10 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   }
   if better!=nil&&len(better)*100<=len(data)*94{
    kind,data=12,better
+  }
+  if p.screenPNG&&!r.lossless.indexed&&flatScreen(strip){
+   raw:=r.flat.encode(strip,r.jpeg.Bytes()[:2])
+   if raw!=nil&&len(raw)*100<=len(data)*94{kind,data=12,raw}
   }
   return encodedBand{end:end,kind:kind,data:data,elapsed:time.Since(start)}
 }
