@@ -25,21 +25,28 @@ func flatScreen(img *image.RGBA)bool{
 }
 type screenPNG struct{
  indices []byte
+ indexed bool
  out bytes.Buffer
  pool *png.EncoderBuffer
 }
 func(s *screenPNG)Get()*png.EncoderBuffer{return s.pool}
 func(s *screenPNG)Put(v *png.EncoderBuffer){s.pool=v}
 func(s *screenPNG)smaller(img *image.RGBA,prefix []byte,limit int)[]byte{
+ s.indexed=false
  if limit<256||!flatScreen(img){return nil}
  s.out.Reset()
  s.out.Write(prefix)
  encoder:=png.Encoder{CompressionLevel:png.BestSpeed,BufferPool:s}
  if indexed:=s.exactPalette(img);indexed!=nil{
-  if encoder.Encode(&s.out,indexed)==nil&&s.out.Len()*100<=limit*94{return s.out.Bytes()}
-  s.out.Reset()
-  s.out.Write(prefix)
+  if encoder.Encode(&s.out,indexed)==nil&&s.out.Len()*100<=limit*94{s.indexed=true;return s.out.Bytes()}
  }
+ return s.originalPNG(img,prefix,limit)
+}
+
+func(s *screenPNG)originalPNG(img *image.RGBA,prefix []byte,limit int)[]byte{
+ s.out.Reset()
+ s.out.Write(prefix)
+ encoder:=png.Encoder{CompressionLevel:png.BestSpeed,BufferPool:s}
  if encoder.Encode(&s.out,img)!=nil||s.out.Len()*100>limit*94{return nil}
  return s.out.Bytes()
 }

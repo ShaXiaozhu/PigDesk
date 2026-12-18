@@ -66,5 +66,5 @@ jobs:
           trap 'adb emu kill || true' EXIT
           timeout 180 adb wait-for-device || { tail -20 /tmp/emulog; exit 1; }
           for i in {1..90}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
-          adb push samples /data/local/tmp/pd144
-          adb shell CLASSPATH=/data/local/tmp/pd144/lab.jar app_process /system/bin RelayDecode
+          adb push samples /data/local/tmp/pigdesk-relay-lab
+          adb shell CLASSPATH=/data/local/tmp/pigdesk-relay-lab/lab.jar app_process /system/bin RelayDecode

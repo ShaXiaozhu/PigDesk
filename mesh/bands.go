@@ -99,6 +99,12 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   var better []byte
   if candidate!=nil{
    better=<-candidate
+   // In parallel mode only the JPEG worker knows the final packed size.
+   // Retry the original RGB path if palette overhead would displace a
+   // previously lossless band.
+   if r.lossless.indexed&&len(better)*100>len(data)*94{
+    better=r.lossless.originalPNG(strip,r.jpeg.Bytes()[:2],len(data))
+   }
   }else if p.screenPNG&&runtime.GOMAXPROCS(0)==1{
    better=r.lossless.smaller(strip,r.jpeg.Bytes()[:2],len(data))
   }
