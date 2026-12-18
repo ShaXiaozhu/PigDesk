@@ -6,20 +6,34 @@ class _Accelerator {
   late final _WinDecode win=DynamicLibrary.executable().lookupFunction<Int32 Function(Pointer<Uint8>,Int32,Int32,Int32,Pointer<Uint8>),_WinDecode>('PigDecode');
   int width=0,height=0,empty=0,last=0;
   int? id;
+  int generation=0;
+  VoidCallback? onVisible;
   bool running=false,visible=false;
   void close(){
     if(!running)return;
-    running=false;visible=false;empty=last=0;id=null;
-    if(Platform.isAndroid){channel.invokeMethod('stop');}else{try{win(nullptr,0,0,0,nullptr);}catch(_){}}
+    generation++;running=false;visible=false;empty=last=0;id=null;
+    if(Platform.isAndroid){channel.setMethodCallHandler(null);channel.invokeMethod('stop');}else{try{win(nullptr,0,0,0,nullptr);}catch(_){}}
   }
   Future<ui.Image?> decode(Uint8List data,int w,int h)async{
     if(!validSize(w,h)||w.isOdd||h.isOdd)throw FormatException('size');
     if(w!=width||h!=height){close();width=w;height=h;}
     running=true;
     if(Platform.isAndroid){
-      id??=await channel.invokeMethod<int>('start',{'width':w,'height':h});
-      if(!running||id==null||id!<0)throw StateError('codec');
+      final token=generation;
+      if(id==null){
+        final next=await channel.invokeMethod<int>('start',{'width':w,'height':h});
+        if(!running||token!=generation)return null;
+        if(next==null||next<0)throw StateError('codec');
+        id=next;
+        channel.setMethodCallHandler((call)async{
+          if(call.method=='visible'&&call.arguments==id&&running&&token==generation&&!visible){
+            visible=true;empty=0;onVisible?.call();
+          }
+          return null;
+        });
+      }
       final count=await channel.invokeMethod<int>('frame',data)??-1;
+      if(!running||token!=generation)return null;
       if(count<0)throw StateError('decode');
       if(count!=last){visible=true;empty=0;last=count;}
       else if(++empty>12){throw StateError('timeout');}
@@ -31,11 +45,20 @@ class _Accelerator {
       final result=win(src,data.length,w,h,dst);
       if(result==0 && ++empty<=12)return null;
       if(result!=1)throw StateError('DXVA');
-      final completer=Completer<ui.Image>();
-      final raw=Uint8List.fromList(dst.asTypedList(w*h*4));
-      ui.decodeImageFromPixels(raw,w,h,ui.PixelFormat.rgba8888,completer.complete);
-      empty=0;visible=true;
-      return await completer.future;
+      // Keep native memory alive until Flutter owns its copy.
+      final buffer=await ui.ImmutableBuffer.fromUint8List(dst.asTypedList(w*h*4));
+      try{
+        final desc=ui.ImageDescriptor.raw(buffer,width:w,height:h,pixelFormat:ui.PixelFormat.rgba8888);
+        try{
+          final codec=await desc.instantiateCodec();
+          try{
+            final image=(await codec.getNextFrame()).image;
+            if(!running){image.dispose();return null;}
+            empty=0;visible=true;
+            return image;
+          }finally{codec.dispose();}
+        }finally{desc.dispose();}
+      }finally{buffer.dispose();}
     }finally{malloc.free(src);malloc.free(dst);}
   }
 }

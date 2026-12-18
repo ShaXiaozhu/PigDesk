@@ -66,14 +66,66 @@ String? committedEdit(TextEditingValue v){
   if(v.text==_emptyInput.text)return null;
   return v.text.startsWith(_emptyInput.text)?v.text.substring(1):v.text;
 }
-Future<ui.Image> composeRegion(ui.Image base,ui.Image tile,int x,int y)async{
-  final recorder=ui.PictureRecorder();
-  final canvas=ui.Canvas(recorder);
-  final paint=ui.Paint()..blendMode=ui.BlendMode.src..filterQuality=ui.FilterQuality.none;
-  canvas.drawImage(base,Offset.zero,paint);
-  canvas.drawImage(tile,Offset(x.toDouble(),y.toDouble()),paint);
-  final recorded=recorder.endRecording();
-  try{return await recorded.toImage(base.width,base.height);}finally{recorded.dispose();}
+// The painter reads the newest base and all dependent tiles at paint time.
+// Limit texture residency and draw calls even if a sender never refreshes.
+class DesktopLayers extends ChangeNotifier {
+  ui.Image? base;
+  final _tiles=<(ui.Image,Offset)>[];
+  int _area=0;
+  int get count=>_tiles.length;
+  void replace(ui.Image? next){
+    final old=base;
+    base=next;
+    for(final t in _tiles){t.$1.dispose();}
+    _tiles.clear();_area=0;
+    old?.dispose();
+    notifyListeners();
+  }
+  void append(ui.Image tile,int x,int y){
+    final img=base;
+    if(img==null||x<0||y<0||x+tile.width>img.width||y+tile.height>img.height){
+      tile.dispose();throw const FormatException('tile');
+    }
+    final at=Offset(x.toDouble(),y.toDouble());
+    final region=at & Size(tile.width.toDouble(),tile.height.toDouble());
+    _tiles.removeWhere((t){
+      if(t.$2.dx<x||t.$2.dy<y||t.$2.dx+t.$1.width>region.right||t.$2.dy+t.$1.height>region.bottom)return false;
+      _area-=t.$1.width*t.$1.height;t.$1.dispose();return true;
+    });
+    _tiles.add((tile,at));_area+=tile.width*tile.height;
+    if(count>=12||_area*2>=img.width*img.height){
+      replace(snapshot());
+    }else{notifyListeners();}
+  }
+  void draw(ui.Canvas canvas,Size size,{bool exact=false}){
+    final img=base;
+    if(img==null)return;
+    canvas.save();
+    canvas.scale(size.width/img.width,size.height/img.height);
+    final paint=ui.Paint()..isAntiAlias=false..filterQuality=exact?ui.FilterQuality.none:ui.FilterQuality.low;
+    canvas.drawImage(img,Offset.zero,paint);
+    for(final t in _tiles){canvas.drawImage(t.$1,t.$2,paint);}
+    canvas.restore();
+  }
+  ui.Image snapshot(){
+    final img=base!;
+    if(_tiles.isEmpty)return img.clone();
+    final rec=ui.PictureRecorder();
+    draw(ui.Canvas(rec),Size(img.width.toDouble(),img.height.toDouble()),exact:true);
+    final pic=rec.endRecording();
+    try{return pic.toImageSync(img.width,img.height);}finally{pic.dispose();}
+  }
+  @override void dispose(){
+    base?.dispose();base=null;
+    for(final t in _tiles){t.$1.dispose();}
+    _tiles.clear();super.dispose();
+  }
+}
+class _DesktopPainter extends CustomPainter {
+  final DesktopLayers layers;
+  _DesktopPainter(this.layers):super(repaint:layers);
+  @override void paint(Canvas canvas,Size size)=>layers.draw(canvas,size);
+  @override bool shouldRepaint(_DesktopPainter old)=>old.layers!=layers;
 }
 class _Remote extends StatefulWidget {
   final String local,password,name,ticket;
@@ -148,7 +200,10 @@ class _RemoteState extends State<_Remote>{
     for(final unit in e.character?.codeUnits??const <int>[]){if(unit>=32)send(6,unit);}
   }
   Socket? socket;
-  ui.Image? picture;
+  final layers=DesktopLayers();
+  ui.Image? get picture=>layers.base;
+  set picture(ui.Image? next)=>layers.replace(next);
+  bool layoutChanged=false;
   String status=Msg.verifying.text;
   bool ready=false;
   int modeIndex=0,quality=1,soundStatus=0;
@@ -164,22 +219,28 @@ class _RemoteState extends State<_Remote>{
     final jpg=lastJpeg;
     final name='PigDesk-'+DateTime.now().millisecondsSinceEpoch.toString();
     if(jpg!=null){_saveAs(context,name+'.jpg',jpg);return;}
-    final copy=current.clone();
+    final copy=layers.snapshot();
     try{
       final bytes=await copy.toByteData(format:ui.ImageByteFormat.png);
       if(mounted&&bytes!=null)_saveAs(context,name+'.png',Uint8List.sublistView(bytes));
     }finally{copy.dispose();}
   }
-  Future<ui.Image> mergePatch(Uint8List data)async{
+  Future<void> mergePatch(Uint8List data)async{
     final base=picture;
     if(base==null||base.width!=config.width||base.height!=config.height)throw const FormatException('base');
     final header=ByteData.sublistView(data);
     final x=header.getUint16(0),y=header.getUint16(2);
     final tile=await decodeFrame(Uint8List.sublistView(data,4));
-    try{
-      if(!mounted||base!=picture||x+tile.width>base.width||y+tile.height>base.height)throw const FormatException('tile');
-      return composeRegion(base,tile,x,y);
-    }finally{tile.dispose();}
+    if(!mounted||base!=picture){tile.dispose();return;}
+    layers.append(tile,x,y);
+  }
+  void present(Stopwatch watch,{bool rebuild=false}){
+    final sampled=meter.elapsed.elapsedMilliseconds>=1000;
+    meter.frame(watch.elapsedMicroseconds/1000);
+    send(0);
+    if(rebuild||layoutChanged||unread!=shownUnread||sampled&&(monitor||clip!=null)){
+      setState((){shownUnread=unread;layoutChanged=false;});
+    }
   }
   void saveClip(){
     final c=clip;
@@ -346,6 +407,9 @@ class _RemoteState extends State<_Remote>{
   }
   int? pointer;
   @override void initState(){super.initState();run();
+    hw.onVisible=(){
+      if(mounted&&config.hardware)setState(()=>textureShown=true);
+    };
     ime.addListener(imeEdit);
     modeIndex=_prefs['mode']!;quality=_prefs['quality']!;
     monitor=_prefs['monitor']==1;listen=_prefs['listen']==1;
@@ -355,7 +419,7 @@ class _RemoteState extends State<_Remote>{
       config.custom=true;config.w=_prefs['width']!;config.h=_prefs['height']!;config.fps=_prefs['fps']!;
     }
   }
-  @override void dispose(){if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();picture?.dispose();super.dispose();}
+  @override void dispose(){if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
   Future<void> run()async{
     try{
       final port=int.parse(widget.local.split(':').last);
@@ -410,6 +474,7 @@ class _RemoteState extends State<_Remote>{
           continue;
         }
         if(kind==3){
+          layoutChanged=true;
           channel=data.length>=8&&(data[7]&2)!=0;
           if(!config.readLayout(data))throw FormatException('screen');
           continue;
@@ -432,8 +497,11 @@ class _RemoteState extends State<_Remote>{
         final watch=Stopwatch()..start();
         ui.Image? image;
         if(kind==8){
-          image=await mergePatch(data);
+          await mergePatch(data);
+          if(!mounted)return;
           lastJpeg=null;
+          present(watch);
+          continue;
         }else if(kind==4){
           jpegWait=0;
           if(config.hardware){
@@ -441,29 +509,28 @@ class _RemoteState extends State<_Remote>{
             catch(_){if(mounted&&config.hardware)fallback();}
           }
           if(!mounted){image?.dispose();return;}
-          if(image==null){if(hw.visible&&(!textureShown||monitor&&meter.elapsed.elapsedMilliseconds>=1000||unread!=shownUnread)){
-              setState((){textureShown=true;shownUnread=unread;});
+          if(image==null){if(hw.visible&&(layoutChanged||!textureShown||monitor&&meter.elapsed.elapsedMilliseconds>=1000||unread!=shownUnread)){
+              setState((){textureShown=true;layoutChanged=false;shownUnread=unread;});
             }
-            meter.frame(watch.elapsedMilliseconds);send(0);continue;}
+            meter.frame(watch.elapsedMicroseconds/1000);send(0);continue;}
         }else{
           if(config.hardware && ++jpegWait>=15)fallback();
-          textureShown=false;image=await decodeFrame(data);
+          image=await decodeFrame(data);
           if(mounted){
             lastJpeg=data;
             if(clip!=null&&!clip!.add(data,image.width,image.height))saveClip();
           }
         }
         if(!mounted){image.dispose();return;}
-        meter.frame(watch.elapsedMilliseconds);
-        final old=picture;
-        setState(()=>picture=image);
-        WidgetsBinding.instance.addPostFrameCallback((_){old?.dispose();});
-        send(0);
+        final rebuild=textureShown||picture?.width!=image.width||picture?.height!=image.height;
+        textureShown=false;
+        picture=image;
+        present(watch,rebuild:rebuild);
       }
     }catch(_){status=ready?Msg.disconnected.text:Msg.networkError.text;}
     finally{
       if(mounted){saveClip();if(full)fullscreen(false);}hw.close();ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;
-      if(mounted)setState((){picture?.dispose();picture=null;});
+      if(mounted)setState((){picture=null;});
     }
   }
   Timer? moveTimer;
@@ -545,7 +612,7 @@ class _RemoteState extends State<_Remote>{
     batchOps((){for(final unit in text.codeUnits){send(6,unit);}});
     }finally{typing=false;if(mounted)keys.requestFocus();}
   }
-  Widget desktop(ui.Image? img)=>Center(child:AspectRatio(aspectRatio:hw.id!=null&&hw.visible?hw.width/hw.height:img!.width/img.height,
+  Widget desktop(ui.Image? img)=>Center(child:AspectRatio(aspectRatio:textureShown&&hw.id!=null&&hw.visible?hw.width/hw.height:img!.width/img.height,
     child:LayoutBuilder(builder:(context,size){
       Offset norm(Offset p)=>Offset(p.dx/size.maxWidth,p.dy/size.maxHeight);
       void point(int op,Offset p)=>send(op,(p.dx*65535).clamp(0,65535).round(),(p.dy*65535).clamp(0,65535).round());
@@ -647,7 +714,7 @@ class _RemoteState extends State<_Remote>{
         },
         onPointerCancel:(_)=>cancelGesture(),
         child:Stack(fit:StackFit.expand,children:[
-          hw.id!=null&&hw.visible?Texture(textureId:hw.id!):RawImage(image:img,fit:BoxFit.fill),
+          textureShown&&hw.id!=null&&hw.visible?Texture(textureId:hw.id!):RepaintBoundary(child:CustomPaint(painter:_DesktopPainter(layers),willChange:true)),
           if(mobileIme)IgnorePointer(child:ValueListenableBuilder<Offset?>(valueListenable:pointerPreview,
             builder:(_,pos,child)=>pos==null?const SizedBox.shrink():Stack(children:[
               Positioned(left:pos.dx*size.maxWidth-8,top:pos.dy*size.maxHeight-8,
@@ -679,7 +746,7 @@ class _RemoteState extends State<_Remote>{
         for(int i=1;i<=12;i++)PopupMenuItem(value:111+i,child:Text('F$i')),
         for(final e in {8:Msg.backspace.text,9:'Tab',13:Msg.enter.text,27:'Esc',37:'←',38:'↑',39:'→',40:'↓',46:Msg.remove.text}.entries)
           PopupMenuItem(value:e.key,child:Text(e.value))])
-    ]),body:img==null&&!(hw.visible&&hw.id!=null)?Center(child:Text(status,style:const TextStyle(color:Colors.white))):
+    ]),body:img==null&&!(textureShown&&hw.visible&&hw.id!=null)?Center(child:Text(status,style:const TextStyle(color:Colors.white))):
       KeyboardListener(focusNode:keys,autofocus:true,onKeyEvent:onKey,child:Stack(fit:StackFit.expand,children:[
         InteractiveViewer(key:viewport,transformationController:transform,panEnabled:zoom,scaleEnabled:zoom,maxScale:5,
           child:IgnorePointer(ignoring:locked,child:desktop(img))),
@@ -698,7 +765,7 @@ class _RemoteState extends State<_Remote>{
               if(modeIndex==3)Msg.watchOnly.text,
               if(rightNext)Msg.rightClick.text,
               if(monitor)'${hw.visible?hw.width:img?.width}×${hw.visible?hw.height:img?.height}  ${hw.visible?'H.264 GPU':'JPEG'}   ${meter.fps} FPS   ${meter.rate} Mbps',
-              if(monitor)'${Msg.frameTime.text} ${meter.decode} ms   ${Msg.roundTrip.text} ${meter.rtt<0?"–":meter.rtt} ms',
+              if(monitor)'${textureShown&&hw.id!=null?Msg.submitTime.text:Msg.frameTime.text} ${meter.decode} ms   ${Msg.roundTrip.text} ${meter.rtt<0?"–":meter.rtt} ms',
             ].join('\n'),style:monitor?monitorStyle(panelStyle):monitorStyle(_standard)))))),
         if(Platform.isWindows)sessionBar(),
       ])));

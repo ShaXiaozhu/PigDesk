@@ -19,6 +19,54 @@ internal class PigVideo(private val engine: FlutterEngine) {
     private var surface:Surface?=null
     private var codec:MediaCodec?=null
     private var frames=0
+    private val slots=java.util.ArrayDeque<Int>()
+    private val main=Handler(android.os.Looper.getMainLooper())
+    private var waiting:Pair<ByteArray,MethodChannel.Result>?=null
+    private val timeout=Runnable { if(waiting!=null)release() }
+
+    // All decoder state lives on the video looper. Flutter sends only one
+    // unresolved frame at a time, so input pressure cannot grow a Java queue.
+    private fun feed(){
+        val request=waiting?:return
+        val c=codec
+        if(c==null){release();return}
+        val i=slots.pollFirst()?:return
+        try{
+            val data=request.first
+            c.getInputBuffer(i)!!.apply { clear();put(data) }
+            c.queueInputBuffer(i,0,data.size,System.nanoTime()/1000,0)
+        }catch(e:Exception){release();return}
+        work.removeCallbacks(timeout)
+        waiting=null
+        request.second.success(frames)
+    }
+    private fun callbacks(textureId:Long)=object:MediaCodec.Callback(){
+        override fun onInputBufferAvailable(c:MediaCodec,index:Int){
+            if(c!==codec)return
+            slots.addLast(index)
+            feed()
+        }
+        override fun onOutputFormatChanged(c:MediaCodec,fmt:MediaFormat){
+            if(c!==codec)return
+            try{
+                check(fmt.getInteger(MediaFormat.KEY_WIDTH) in 1..4096 &&
+                      fmt.getInteger(MediaFormat.KEY_HEIGHT) in 1..4096)
+            }catch(e:Exception){release()}
+        }
+        override fun onOutputBufferAvailable(c:MediaCodec,index:Int,info:MediaCodec.BufferInfo){
+            if(c!==codec)return
+            try{
+                val render=info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
+                c.releaseOutputBuffer(index,render)
+                if(render && ++frames==1){
+                    main.post { if(texture?.id()==textureId)channel.invokeMethod("visible",textureId) }
+                }
+            }catch(e:Exception){release()}
+        }
+        override fun onError(c:MediaCodec,e:MediaCodec.CodecException){
+            if(c===codec)release()
+        }
+    }
     init {
         channel.setMethodCallHandler { call,result ->
             if(call.method=="start"){
@@ -46,6 +94,7 @@ internal class PigVideo(private val engine: FlutterEngine) {
                             surface=Surface(entry.surfaceTexture())
                             val c=MediaCodec.createByCodecName(info.name)
                             codec=c
+                            c.setCallback(callbacks(entry.id()),work)
                             c.configure(format,surface,null,0)
                             c.start()
                             result.success(entry.id())
@@ -55,35 +104,26 @@ internal class PigVideo(private val engine: FlutterEngine) {
             }else if(call.method=="frame"){
                 val data=call.arguments as ByteArray
                 work.post {
-                    try{
-                        val c=checkNotNull(codec)
-                        val buf=MediaCodec.BufferInfo()
-                        fun drain(wait:Long):Int{
-                            val index=c.dequeueOutputBuffer(buf,wait)
-                            if(index>=0){
-                                val fmt=c.outputFormat
-                                check(fmt.getInteger("width")<=4096 && fmt.getInteger("height")<=4096)
-                                c.releaseOutputBuffer(index,true)
-                                frames++
-                            }
-                            return index
-                        }
-                        while(drain(0)>=0){}
-                        val i=c.dequeueInputBuffer(12000)
-                        check(i>=0)
-                        c.getInputBuffer(i)!!.apply { clear();put(data) }
-                        c.queueInputBuffer(i,0,data.size,System.nanoTime()/1000,0)
-                        drain(3000)
-                        result.success(frames)
-                    }catch(e:Exception){release();result.success(-1)}
+                    if(waiting!=null || codec==null){result.success(-1)}
+                    else{
+                        waiting=Pair(data,result)
+                        if(slots.isEmpty())work.postDelayed(timeout,120)
+                        feed()
+                    }
                 }
             }else if(call.method=="stop"){stop();result.success(true)}
             else result.notImplemented()
         }
     }
     private fun release(){
-        try{codec?.release()}catch(_:Exception){}
-        codec=null;surface?.release();surface=null;frames=0
+        work.removeCallbacks(timeout)
+        val pending=waiting
+        waiting=null;slots.clear()
+        val old=codec
+        codec=null
+        try{old?.release()}catch(_:Exception){}
+        surface?.release();surface=null;frames=0
+        pending?.second?.success(-1)
     }
     private fun stop(){
         val old=texture;texture=null

@@ -64,3 +64,16 @@ func coord(x uint16,start,size,origin,total int)uint16{
  pos:=int64(start-origin)*65535+int64(x)*int64(size-1)
  return uint16(max(int64(0),min(int64(65535),pos/int64(total-1))))
 }
+
+// Coalesce the header with the first bytes of video. A separate four-byte
+// write can otherwise leave the receiver waiting for a second TCP segment.
+type videoWriter struct{ prefix [8196]byte }
+func(w *videoWriter)send(c net.Conn,kind byte,data []byte)error{
+ binary.BigEndian.PutUint32(w.prefix[:4],uint32(len(data)))
+ w.prefix[0]=kind
+ n:=copy(w.prefix[4:],data)
+ c.SetWriteDeadline(time.Now().Add(10*time.Second))
+ if _,err:=c.Write(w.prefix[:4+n]);err!=nil{return err}
+ if n==len(data){return nil}
+ _,err:=c.Write(data[n:]);return err
+}

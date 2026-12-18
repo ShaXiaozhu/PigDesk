@@ -29,9 +29,10 @@ Future<bool> _play(Uint8List? data)async{
 
 class _Meter{
   final elapsed=Stopwatch()..start();
-  int bytes=0,frames=0,ms=0,rtt=-1;
+  int bytes=0,frames=0,rtt=-1;
+  double ms=0;
   String fps='–',rate='–',decode='–';
-  void frame(int cost){
+  void frame(double cost){
     frames++;ms+=cost;
     sample();
   }
@@ -40,8 +41,8 @@ class _Meter{
     if(t<1000)return;
     fps=(frames*1000/t).toStringAsFixed(1);
     rate=(bytes*8/t/1000).toStringAsFixed(2);
-    decode=(ms/frames).toStringAsFixed(1);
-    bytes=frames=ms=0;elapsed.reset();
+    decode=frames==0?'–':(ms/frames).toStringAsFixed(1);
+    bytes=frames=0;ms=0;elapsed.reset();
   }
 }
 

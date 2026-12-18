@@ -42,6 +42,7 @@ func proof(key,nonce []byte)[]byte{
 // Send a fresh challenge per connection. No input or pixels before verification.
 func(n *Node)share(c,peer net.Conn,id string,pass []byte){
  var frames captureState
+ if r,ok:=any(&frames).(interface{releaseSurface()});ok{defer r.releaseSurface()}
  n.stream(c,peer,id,pass,frames.capture,control)
 }
 func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte,input func(byte,uint16,uint16)){
@@ -146,6 +147,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var feedback pressure
  var period time.Duration
  var window frameWindow
+ var wire videoWriter
  var lastVideo time.Time
  var idle bool
  for frame:=0;;frame++{
@@ -255,7 +257,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   n.mu.Unlock()
   if post!=nil&&packet(c,5,post)!=nil{return}
   started:=time.Now()
-  if packet(c,kind,img)!=nil{return}
+  if wire.send(c,kind,img)!=nil{return}
   lastVideo=time.Now()
   window.push(kind,len(img),p.adaptive&&!p.avc,started)
  }

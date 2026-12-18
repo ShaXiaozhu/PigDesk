@@ -270,6 +270,7 @@ enum Msg {
   textAlpha("文字不透明度","文字不透明度","Text opacity"),
   releasesPage("打开官方发布页","開啟官方發佈頁","Open releases"),
   monitoring("性能监控", "效能監控", "Performance monitor"),
+  submitTime("解码提交", "解碼提交", "Decoder submission"),
   frameTime("解码耗时", "解碼耗時", "Decode time"),
   roundTrip("会话往返", "工作階段往返", "Session round trip"),
   oldHost("等待电脑响应，请确认被控端也已升级", "等待電腦回應，請確認遠端也已更新", "Waiting for the PC. Check that it is updated."),

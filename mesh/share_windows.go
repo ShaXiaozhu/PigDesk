@@ -4,6 +4,9 @@ package mesh
 #cgo LDFLAGS: -lgdi32 -luser32
 #include <windows.h>
 #include <stdint.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 typedef struct {RECT r[16];int n;} Monitors;
 static BOOL CALLBACK collect(HMONITOR m,HDC dc,LPRECT region,LPARAM arg){
  Monitors* s=(Monitors*)arg;
@@ -21,37 +24,66 @@ static int encode(unsigned char* p,int w,int h,int fps,unsigned char* out,int ca
  EncodeFn fn=(EncodeFn)GetProcAddress(GetModuleHandleW(NULL),"PigEncode");
  return fn?fn(p,w,h,fps,out,cap):0;
 }
-static int screen(unsigned char* pixels,int left,int top,int w,int h,int sw,int sh,int hide) {
- if(w<1||h<1||sw<1||sh<1)return 0;
- HDC screen=GetDC(NULL);
- if(!screen)return 0;
- HDC mem=CreateCompatibleDC(screen);
+typedef struct {
+ HDC mem; HBITMAP bmp; HGDIOBJ old; void* data; int width,height;
+} FrameStore;
+static void clearStore(FrameStore* f){
+ if(f->mem && f->old)SelectObject(f->mem,f->old);
+ if(f->bmp)DeleteObject(f->bmp);
+ if(f->mem)DeleteDC(f->mem);
+ *f=(FrameStore){0};
+}
+static int prepareStore(FrameStore* f,HDC dc,int w,int h){
+ if(f->mem && f->width==w && f->height==h)return 1;
+ clearStore(f);
  BITMAPINFO bi={0};
  bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
- bi.bmiHeader.biWidth=sw;bi.bmiHeader.biHeight=-sh;
+ bi.bmiHeader.biWidth=w;bi.bmiHeader.biHeight=-h;
  bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;
- void* data=NULL;
- HBITMAP bmp=CreateDIBSection(screen,&bi,DIB_RGB_COLORS,&data,NULL,0);
+ f->mem=CreateCompatibleDC(dc);
+ f->bmp=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&f->data,NULL,0);
+ if(f->mem && f->bmp && f->data){
+  f->old=SelectObject(f->mem,f->bmp);
+  if(f->old && f->old!=HGDI_ERROR){
+   f->width=w;f->height=h;SetStretchBltMode(f->mem,COLORONCOLOR);return 1;
+  }
+ }
+ clearStore(f);return 0;
+}
+static void rgbaCopy(unsigned char* pixels,const unsigned char* src,int n){
+ int i=0;
+#ifdef __SSE2__
+ const __m128i rb=_mm_set1_epi32(255),green=_mm_set1_epi32(0xff00),alpha=_mm_set1_epi32(0xff000000);
+ for(;i+4<=n;i+=4){
+  __m128i v=_mm_loadu_si128((const __m128i*)(src+i*4));
+  __m128i r=_mm_and_si128(_mm_srli_epi32(v,16),rb);
+  __m128i b=_mm_slli_epi32(_mm_and_si128(v,rb),16);
+  _mm_storeu_si128((__m128i*)(pixels+i*4),_mm_or_si128(_mm_or_si128(r,b),_mm_or_si128(alpha,_mm_and_si128(v,green))));
+ }
+#endif
+ for(;i<n;i++){
+  pixels[i*4]=src[i*4+2];pixels[i*4+1]=src[i*4+1];pixels[i*4+2]=src[i*4];pixels[i*4+3]=255;
+ }
+}
+static int screen(FrameStore* f,unsigned char* pixels,int left,int top,int w,int h,int sw,int sh,int hide) {
+ if(w<1||h<1||sw<1||sh<1)return 0;
+ HDC dc=GetDC(NULL);
+ if(!dc)return 0;
  int ok=0;
- if(mem && bmp && data){
-  HGDIOBJ old=SelectObject(mem,bmp);
-  SetStretchBltMode(mem,COLORONCOLOR);
-  if(StretchBlt(mem,0,0,sw,sh,screen,left,top,w,h,SRCCOPY|CAPTUREBLT)){
+ if(prepareStore(f,dc,sw,sh)){
+  BOOL copied=(sw==w && sh==h)?BitBlt(f->mem,0,0,w,h,dc,left,top,SRCCOPY|CAPTUREBLT):
+       StretchBlt(f->mem,0,0,sw,sh,dc,left,top,w,h,SRCCOPY|CAPTUREBLT);
+  if(copied){
    CURSORINFO ci={0};ci.cbSize=sizeof(ci);
    if(!hide && GetCursorInfo(&ci) && (ci.flags&CURSOR_SHOWING))
-    DrawIconEx(mem,(ci.ptScreenPos.x-left)*sw/w,(ci.ptScreenPos.y-top)*sh/h,ci.hCursor,20,20,0,NULL,DI_NORMAL);
+    DrawIconEx(f->mem,(ci.ptScreenPos.x-left)*sw/w,(ci.ptScreenPos.y-top)*sh/h,ci.hCursor,20,20,0,NULL,DI_NORMAL);
    GdiFlush();
-   for(int i=0;i<sw*sh;i++){
-    unsigned char* src=((unsigned char*)data)+i*4;
-    pixels[i*4]=src[2];pixels[i*4+1]=src[1];pixels[i*4+2]=src[0];pixels[i*4+3]=255;
-   }
+   rgbaCopy(pixels,(const unsigned char*)f->data,sw*sh);
    ok=1;
   }
-  SelectObject(mem,old);
  }
- if(bmp)DeleteObject(bmp);
- if(mem)DeleteDC(mem);
- ReleaseDC(NULL,screen);
+ ReleaseDC(NULL,dc);
+ if(!ok)clearStore(f);
  return ok;
 }
 static void event(int op,int x,int y){
@@ -104,6 +136,7 @@ func screens()([]display,display){
 func endEncode(){C.encode(nil,0,0,0,nil,0)}
 // Buffers belong to one verified session. The writer finishes before the next capture.
 type captureState struct{
+ surface C.FrameStore
  current,previous,encoded []byte
  patches int
  last video
@@ -113,13 +146,14 @@ func resize(b []byte,n int)[]byte{
  if cap(b)<n{return make([]byte,n)}
  return b[:n]
 }
+func(f *captureState)releaseSurface(){C.clearStore(&f.surface)}
 func(f *captureState)capture(p video)[]byte{
  size:=p.width*p.height*4
  f.current=resize(f.current,size)
  raw:=f.current
  var hide C.int
  if p.hide{hide=1}
- if C.screen((*C.uchar)(&raw[0]),C.int(p.x),C.int(p.y),C.int(p.w),C.int(p.h),C.int(p.width),C.int(p.height),hide)==0{return nil}
+ if C.screen(&f.surface,(*C.uchar)(&raw[0]),C.int(p.x),C.int(p.y),C.int(p.w),C.int(p.h),C.int(p.width),C.int(p.height),hide)==0{return nil}
  full:=image.Rect(0,0,p.width,p.height)
  rect:=full
  if p.fast&&!p.avc{

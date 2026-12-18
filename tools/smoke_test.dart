@@ -21,11 +21,23 @@ void main(){
      final img=pic.toImageSync(n,n);pic.dispose();return img;
    }
    final base=solid(8,0xff0000ff),tile=solid(2,0xffff0000);
-   final image=await composeRegion(base,tile,6,6);
+   final layers=DesktopLayers()..replace(base)..append(tile,6,6);
+   layers.append(solid(2,0xffff0000),6,6);
+   expect(layers.count,1);
+   final image=layers.snapshot();
    final raw=(await image.toByteData())!;
    expect(raw.getUint8(2),255);
    expect(raw.getUint8((7*8+7)*4),255);
-   image.dispose();base.dispose();tile.dispose();
+   image.dispose();
+   for(int i=0;i<11;i++){layers.append(solid(1,0xff00ff00),i%8,i~/8);}
+   expect(layers.count,0);
+   final merged=layers.snapshot();
+   final pixels=(await merged.toByteData())!;
+   expect(pixels.getUint8(1),255);
+   expect(pixels.getUint8((7*8+7)*4),255);
+   expect(pixels.getUint8(5*8*4+2),255);
+   expect(()=>layers.append(solid(2,0xff000000),7,7),throwsFormatException);
+   merged.dispose();layers.dispose();
  });
 
  test('GitHub release page backup metadata is versioned and platform specific',(){

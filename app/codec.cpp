@@ -24,14 +24,22 @@ namespace {
 #define OK(x) do{if(FAILED(x))return false;}while(0)
 using B=unsigned char;
 inline B sat(int v){return (B)(v<0?0:v>255?255:v);}
+inline B luma(const B* p){
+ return B(((66*p[0]+129*p[1]+25*p[2]+128)>>8)+16);
+}
+// Consume each 2x2 macropixel once. Chroma is sampled at the same
+// top-left position as before. Dimensions are validated by process().
 void nv12(const B* src,B* out,int w,int h){
  B* uv=out+w*h;
- for(int y=0;y<h;y++)for(int x=0;x<w;x++,src+=4){
-  int r=src[0],g=src[1],b=src[2];
-  *out++=sat(((66*r+129*g+25*b+128)>>8)+16);
-  if(!(x&1)&&!(y&1)){
-   *uv++=sat(((-38*r-74*g+112*b+128)>>8)+128);
-   *uv++=sat(((112*r-94*g-18*b+128)>>8)+128);
+ for(int y=0;y<h;y+=2){
+  const B* p=src+4*y*w;
+  B* row=out+y*w;
+  for(int x=0;x<w;x+=2,p+=8){
+   row[x]=luma(p);row[x+1]=luma(p+4);
+   row[x+w]=luma(p+4*w);row[x+w+1]=luma(p+4*w+4);
+   int r=p[0],g=p[1],b=p[2];
+   *uv++=B(((-38*r-74*g+112*b+128)>>8)+128);
+   *uv++=B(((112*r-94*g-18*b+128)>>8)+128);
   }
  }
 }
@@ -75,7 +83,11 @@ struct Pipeline{
   if(SUCCEEDED(m.As(&api))){
    VARIANT v={};v.vt=VT_BOOL;v.boolVal=VARIANT_TRUE;
    api->SetValue(&CODECAPI_AVLowLatencyMode,&v);
-   if(enc){v.vt=VT_UI4;v.ulVal=rate;api->SetValue(&CODECAPI_AVEncMPVGOPSize,&v);}
+   if(enc){
+    v.vt=VT_UI4;v.ulVal=rate;api->SetValue(&CODECAPI_AVEncMPVGOPSize,&v);
+    v.ulVal=0;api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount,&v);
+    v.ulVal=25;api->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed,&v);
+   }
   }
   if(enc){
    if(!type(true,true)||!type(false,false))return false;
