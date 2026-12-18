@@ -31,6 +31,8 @@ type video struct{
  display
  width,height int
  avc,hide,fast,patch,adaptive,atlas bool
+ deferred *bool
+ scroll bool
  cursor *[5]byte
 }
 type options struct{
@@ -55,7 +57,7 @@ func (o options)resolve(screens []display,p profile)(video,[]byte){
  if w*d.h>h*d.w{w=h*d.w/d.h}else{h=w*d.h/d.w}
  w=max(w,2);h=max(h,2)
  if o.avc{w &= ^1;h &= ^1}
- v:=video{p,d,w,h,o.avc,o.hide,o.fast,o.patch,o.adaptive,false,nil}
+ v:=video{p,d,w,h,o.avc,o.hide,o.fast,o.patch,o.adaptive,false,nil,false,nil}
  b:=[]byte{byte(len(screens)),byte(i),byte(w>>8),byte(w),byte(h>>8),byte(h),byte(p.fps),0}
  for _,s:=range screens{b=append(b,byte(s.w>>8),byte(s.w),byte(s.h>>8),byte(s.h))}
  return v,b
@@ -79,16 +81,3 @@ func(w *videoWriter)send(c net.Conn,kind byte,data []byte)error{
  _,err:=c.Write(data[n:]);return err
 }
 
-// Shrink only adaptive, non-recording JPEG streams. Keep the physical
-// display coordinates unchanged and advertise the exact encoded dimensions.
-func scaleMotion(p *video,layout []byte,level int){
- if !p.patch||!p.adaptive||p.avc||level<1||p.width<640||p.height<360{return}
- factor:=[]int{100,85,70,55}[min(3,level)]
- w:=max(640,p.width*factor/100)
- h:=max(360,p.height*factor/100)
- if w*p.height>h*p.width{h=w*p.height/p.width}else{w=h*p.width/p.height}
- if w>=p.width||h>=p.height{return}
- p.width,p.height=w,h
- binary.BigEndian.PutUint16(layout[2:4],uint16(w))
- binary.BigEndian.PutUint16(layout[4:6],uint16(h))
-}

@@ -74,3 +74,42 @@ func pathInterval(direct bool,attempts int)time.Duration{
  if direct{return 15*time.Second}
  return [...]time.Duration{time.Second,2*time.Second,5*time.Second,12*time.Second,20*time.Second}[min(attempts,4)]
 }
+
+// Only the single authenticated, active inbound session can start this
+// worker. Resolve from the same-owner inventory, never from a wire address.
+func(n *Node)reversePath(peer net.Conn,id string)context.CancelFunc{
+ if n.server==nil||n.ctx==nil{return func(){}}
+ ctx,cancel:=context.WithCancel(n.ctx)
+ go func(){
+  lc,err:=n.server.LocalClient()
+  if err!=nil{return}
+  for attempt:=0;ctx.Err()==nil;attempt++{
+   n.mu.Lock()
+   addr:=n.activeAddress(peer,id)
+   n.mu.Unlock()
+   if !addr.IsValid(){return}
+   probe,stop:=context.WithTimeout(ctx,2500*time.Millisecond)
+   result,e:=lc.Ping(probe,addr,tailcfg.PingDisco)
+   stop()
+   direct:=e==nil&&result!=nil&&result.Err==""&&result.Endpoint!=""
+   delay:=pathInterval(direct,attempt)
+   if direct{attempt=-1}
+   timer:=time.NewTimer(delay)
+   select{case <-ctx.Done():timer.Stop();return;case <-timer.C:}
+  }
+ }()
+ return cancel
+}
+
+// Caller holds n.mu. A revoked session or changed peer mapping ends probing.
+func(n *Node)activeAddress(peer net.Conn,id string)netip.Addr{
+ if id!=""&&n.active&&n.sessions[peer]==id&&n.allowed(id){
+  for _,p:=range n.info.Peers{
+   if p.ID!=id||p.Removed{continue}
+   a,err:=netip.ParseAddr(p.IP)
+   if err!=nil{continue}
+   if _,err=target(a);err==nil{return a}
+  }
+ }
+ return netip.Addr{}
+}

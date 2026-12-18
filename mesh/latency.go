@@ -33,19 +33,6 @@ func damage(a,b []byte,w,h int)image.Rectangle{
  return image.Rect(left,top&^15,right,min(h,(bottom+15)&^15))
 }
 
-// Backpressure is measured at the frame credit gate, not from an ICMP ping.
-type pressure struct{ level,slow,good int }
-func(q *pressure) observe(wait,period time.Duration){
- if wait>period/2{
-  q.good=0;q.slow++
-  if q.slow>=3{q.level=min(4,q.level+1);q.slow=0}
- }else if wait<period/6{
-  q.slow=0;q.good++
-  if q.good>=24{q.level=max(0,q.level-1);q.good=0}
- }else{q.slow=0;q.good=0}
-}
-func(q pressure) quality(base int)int{return min(base,max(32,base-9*q.level))}
-
 // Never skip a region or a compressed reference frame. Bound both bytes and frames.
 type frameWindow struct {
  slots [6]struct{ small,heavy,motion bool; sent time.Time; size int }
@@ -58,8 +45,8 @@ func(w *frameWindow) push(kind byte,size int,adaptive bool,sent time.Time){
  slot:=&w.slots[(w.head+w.count)%len(w.slots)]
  slot.sent=sent
  slot.size=size
- slot.motion=adaptive&&(kind==0||kind==4||kind==8||kind==9)&&size<=128*1024
- slot.small=(kind==8||kind==9) && size<=8192
+ slot.motion=adaptive&&(kind==0||kind==4||kind==8||kind==9||kind==11)&&size<=128*1024
+ slot.small=(kind==8||kind==9||kind==11) && size<=8192
  slot.heavy=adaptive && kind!=4 && size>12000
  w.count++
 }

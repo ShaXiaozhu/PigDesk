@@ -205,7 +205,7 @@ enum Msg {
   altDns("使用加密 DNS 重试","使用加密 DNS 重試","Retry with encrypted DNS"),
   dnsHelp("仅本次更新直连（不使用系统代理），向 Cloudflare 查询 GitHub 域名，不更改系统 DNS。","僅本次更新直連（不使用系統代理），向 Cloudflare 查詢 GitHub 網域，不變更系統 DNS。","For this update only, connect directly without a proxy and ask Cloudflare to resolve GitHub domains. System DNS stays unchanged."),
   adaptive("低延迟自适应","低延遲自適應","Adaptive low latency"),
-  adaptiveHint("按回包速度调整发送帧数。中继或慢连接会降低 JPEG 回传尺寸和画质，稳定后逐级恢复。","依回覆速度調整傳送幀數。中繼或慢速連線會降低 JPEG 尺寸和畫質，穩定後逐步恢復。","Adapt in-flight frames to feedback. Reduce JPEG size and quality on relayed or slow links and restore them gradually."),
+  adaptiveHint("新版被控端按回包速度调整在途帧数，保持所选分辨率和 JPEG 质量。","新版被控端依回覆速度調整傳送中的畫面數，保留所選解析度與 JPEG 品質。","Updated hosts adapt in-flight frames while preserving the selected resolution and JPEG quality."),
   updateTimeout("连接 GitHub 超时，请稍后重试。","連線 GitHub 逾時，請稍後重試。","GitHub timed out. Try again later."),
   updateTls("无法验证 GitHub 的安全连接，请检查设备时间和证书。","無法驗證 GitHub 的安全連線，請檢查裝置時間和憑證。","GitHub TLS verification failed. Check the device clock and certificates."),
   updateData("无法解析版本信息，请稍后重试。","無法解析版本資訊，請稍後重試。","Invalid release information. Try again later."),

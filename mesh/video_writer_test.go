@@ -26,14 +26,3 @@ func TestVideoWireCompatibility(t *testing.T){
   }
  }
 }
-func TestMotionScaling(t *testing.T){
- for _,mode:=range []string{"jpeg","record","avc","manual"}{
-  o:=options{fast:true,patch:mode!="record",avc:mode=="avc",adaptive:mode!="manual"}
-  p,b:=o.resolve([]display{{0,0,1920,1080}},profiles[2])
-  original:=p
-  scaleMotion(&p,b,3)
-  if mode!="jpeg"&&p!=original{t.Fatal("unexpected resize",mode)}
-  if mode=="jpeg"&&(p.width!=1056||p.height!=594||p.display!=original.display){t.Fatal(p)}
-  if int(b[2])*256+int(b[3])!=p.width||int(b[4])*256+int(b[5])!=p.height{t.Fatal("layout mismatch")}
- }
-}

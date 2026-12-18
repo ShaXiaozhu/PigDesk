@@ -159,6 +159,20 @@ func resize(b []byte,n int)[]byte{
 }
 func(f *captureState)releaseSurface(){C.clearStore(&f.surface)}
 func(f *captureState)capture(p video)[]byte{
+ if p.deferred==nil{return f.encodeFrame(p)}
+ // A deferred frame must not advance the reference for later patches.
+ // Only the scratch buffer is written. The prior raw pixels stay intact.
+ prev,last,count:=f.previous,f.last,f.patches
+ deferred:=p.deferred
+ p.deferred=nil
+ data:=f.encodeFrame(p)
+ if len(data)==0||len(data)<=4096&&data[0]=='P'{return data}
+ f.current,f.previous=f.previous,prev
+ f.last,f.patches=last,count
+ *deferred=true
+ return []byte{}
+}
+func(f *captureState)encodeFrame(p video)[]byte{
  size:=p.width*p.height*4
  f.current=resize(f.current,size)
  raw:=f.current
@@ -170,13 +184,19 @@ func(f *captureState)capture(p video)[]byte{
  full:=image.Rect(0,0,p.width,p.height)
  rect:=full
  if p.fast&&!p.avc{
-  if p==f.last{
+  // Negotiating new packet types changes neither the raw pixels nor
+  // the reference size. Compare the actual captures across that change.
+  key:=p
+  key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
+  if key==f.last{
    if p.patch{
     region:=damage(raw,f.previous,p.width,p.height)
     if region.Empty(){return []byte{}}
     if f.patches<120{
      if region.Dx()*region.Dy()*5<p.width*p.height*3{rect=region}
-     if p.atlas&&f.atlas.encode(&f.jpeg,raw,f.previous,p.width,p.height,p.quality,region,rect.Dx()*rect.Dy()){
+     area:=rect.Dx()*rect.Dy()
+     if p.scroll&&f.atlas.scroll(&f.jpeg,raw,f.previous,p.width,p.height,p.quality,region,area)||
+        p.atlas&&f.atlas.encode(&f.jpeg,raw,f.previous,p.width,p.height,p.quality,region,rect.Dx()*rect.Dy()){
       f.previous,f.current=raw,f.previous
       f.patches++
       return f.jpeg.Bytes()
@@ -185,7 +205,7 @@ func(f *captureState)capture(p video)[]byte{
    }else if bytes.Equal(raw,f.previous){return []byte{}}
   }
   f.previous,f.current=raw,f.previous
-  f.last=p
+  f.last=key
  }else{f.last=video{}}
  if p.avc{
   f.encoded=resize(f.encoded,min(0xffffff,size+65536))

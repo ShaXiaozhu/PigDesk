@@ -76,7 +76,15 @@ void main(){
    expect(rgba.getUint8(0),255);
    expect(rgba.getUint8((32*65+32)*4+2),255);
    expect(rgba.getUint8((64*65+64)*4+1),255);
-   snap.dispose();page.dispose();
+   snap.dispose();
+   expect(()=>page.applyAtlas(null,[],dy:-1,runs:[(0,1)]),throwsFormatException);
+   expect(()=>page.applyAtlas(null,[],dy:-32,runs:[(5,2)]),throwsFormatException);
+   page.applyAtlas(null,[],dy:-32,runs:[(3,3),(6,3)]);
+   final moved=page.snapshot();
+   final after=(await moved.toByteData())!;
+   expect(after.getUint8(32*65*4),255);
+   expect(after.getUint8(64*65*4+2),255);
+   moved.dispose();page.dispose();
  });
 
  test('GitHub release page backup metadata is versioned and platform specific',(){

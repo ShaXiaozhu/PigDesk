@@ -20,17 +20,6 @@ func TestDamageBounds(t *testing.T){
  set(0,0)
  if got:=damage(a,b,w,h);got!=image.Rect(0,0,w,h){t.Fatal(got)}
 }
-func TestPressureRecovery(t *testing.T){
- var q pressure
- const period=16*time.Millisecond
- q.observe(time.Second,period)
- if q.quality(68)!=68{t.Fatal("one jitter spike")}
- for i:=0;i<18;i++{q.observe(time.Second,period)}
- if q.quality(46)!=32||q.quality(68)>=68{t.Fatal(q)}
- for i:=0;i<96;i++{q.observe(0,period)}
- if q.quality(68)!=68{t.Fatal("no recovery")}
-}
-
 func TestOrderedPatchCredits(t *testing.T){
  var w frameWindow
  for round:=0;round<100;round++{

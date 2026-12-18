@@ -1,7 +1,6 @@
 package mesh
 
 import (
- "encoding/binary"
  "time"
 )
 
@@ -43,17 +42,6 @@ func(g *linkGuard) observe(sent,ack time.Time,size int){
  }
 }
 
-func(g linkGuard) apply(p *video,layout []byte){
- if !g.enabled||!p.patch||!p.adaptive||p.avc||g.level==0{return}
- edge:=[5]int{0,1280,960,768,640}[g.level]
- p.quality=min(p.quality,[5]int{0,55,46,39,34}[g.level])
- if longest:=max(p.width,p.height);longest>edge{
-  p.width=max(2,p.width*edge/longest)
-  p.height=max(2,p.height*edge/longest)
-  binary.BigEndian.PutUint16(layout[2:4],uint16(p.width))
-  binary.BigEndian.PutUint16(layout[4:6],uint16(p.height))
- }
-}
 func(g linkGuard) drain(w *frameWindow)bool{
  if !g.enabled||g.level==0||w.count==0{return false}
  // Drain a large outstanding image before taking a new capture. Small
@@ -67,4 +55,16 @@ func(g linkGuard) drain(w *frameWindow)bool{
   tiny=tiny&&s.small
  }
  return pending>=budget||(!tiny&&w.count>=2)
+}
+
+// One speculative update behind a large frame, or a bounded extension for
+// small packets on stable paths. Never relax the absolute six-slot cap.
+func(g linkGuard) preview(w *frameWindow)bool{
+ if !g.enabled||g.level==0||w.count==0||w.count>=len(w.slots){return false}
+ if w.count==1{return !w.slots[w.head].small}
+ if !w.pace.expand||w.pace.cooldown!=0||g.drain(w){return false}
+ for i:=0;i<w.count;i++{
+  if !w.slots[(w.head+i)%len(w.slots)].small{return false}
+ }
+ return true
 }
