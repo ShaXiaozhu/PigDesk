@@ -14,8 +14,8 @@ Control the primary screen of your Windows PC from an Android phone or another W
 ## First connection
 
 1. Download the same version on both devices. On Windows, extract the entire ZIP into a dedicated writable folder and run `pigdesk.exe`. On Android, open the APK and confirm installation.
-2. Sign in to the same personal Tailscale account on both devices. On the host PC, open **My devices**, set a unique access password of at least 10 characters and enable **Allow devices on my account to connect**.
-3. Select a computer under **Online PCs**, enter the host password and choose **Save and connect**. On Android, you can also scan the pairing QR code shown on the host.
+2. Sign in to the same personal Tailscale account on both devices. On a fresh Windows installation, your other personal devices on that account can view and control this desktop. Only sign in on devices you trust.
+3. Select the target under **Online PCs** and click **Connect**. On Android you can also scan the QR code in **My devices** on the PC. If the host has an additional password, enter and save it on first connection.
 4. Click, drag or switch to scrolling mode. Use the toolbar to send text and special keys. Reconnect from the address book after a session ends.
 
 ## Language and updates
@@ -24,11 +24,11 @@ Use the globe icon on the home screen to choose System default, 简体中文, �
 
 Select **Check for updates** on the home screen. No GitHub token is required. Windows verifies the Ed25519 signature before replacing files and restarting. Android checks the package name, version and signing certificate before opening the system installer.
 
-**Upgrading from 0.1.118+1** requires a manual download on both platforms. The older updater expects a build suffix and Android also expects the old filename. Install the new APK over the existing app using the same signing identity. On Windows, exit through the tray menu before extracting the new ZIP. If an earlier test build has a different Android signature, back up your data and verify that you can sign in again before uninstalling. Uninstalling clears local data.
+**Upgrading from 0.1.118** requires a manual download on both platforms. The older updater expects a build suffix and Android also expects the old filename. Install the new APK over the existing app using the same signing identity. On Windows, exit through the tray menu before extracting the new ZIP. If an earlier test build has a different Android signature, back up your data and verify that you can sign in again before uninstalling. Uninstalling clears local data.
 
 ## Devices and privacy
 
-- Only personal devices owned by the same account can request access. Tailscale must allow TCP 32118 within the private network. An online PC still needs PigDesk running with incoming connections enabled.
+- Only personal devices owned by the same account can request access. An online PC still needs PigDesk running with incoming connections enabled.
 - Search the address book, edit nicknames, remove devices or restore them. Removal blocks access on this client and clears the saved password here. If a device is lost, revoke it in Tailscale and change the access password.
 - Windows uses DPAPI and Android uses Keystore to protect saved credentials. Save passwords only on trusted devices. Keep the network state directory private.
 - Closing the Windows window leaves PigDesk running in the tray. Choose **Stop now** or disable incoming connections to stop sharing. Right-click the tray icon to exit.
@@ -36,3 +36,16 @@ Select **Check for updates** on the home screen. No GitHub token is required. Wi
 ## Limitations
 
 Only the primary screen is shared. JPEG frames are limited to 1280 pixels on the longer side and 18 FPS, with at most two frames awaiting acknowledgment. Latency depends on the direct or relayed path. Audio, file transfer, lock-screen login, privilege elevation, secure desktops, system services and complex shortcuts are unsupported. PigDesk has not undergone an independent security audit. Keep another way to recover access to your computer.
+
+## Common questions
+
+**Why can't I connect to an online PC?** Check that both devices run the same version and the PC accepts incoming connections. Upgraded PCs without a previous password stay paused until you enable access. Existing passwords still apply.
+
+**How do I restrict access?** Add a password or pause incoming connections in **My devices**. Closing the window keeps the PC available. Use the tray menu to quit.
+
+## References and acknowledgments
+
+- [RustDesk](https://github.com/rustdesk/rustdesk) was the basis for early versions and informed the remote desktop interface. The current client implements its own desktop transport and does not use RustDesk connection services.
+- [Tailscale](https://github.com/tailscale/tailscale) provides [tsnet](https://pkg.go.dev/tailscale.com/tsnet) for embedded networking, peer discovery and identity checks.
+- [Flutter](https://github.com/flutter/flutter) powers the Windows and Android interface. [Go](https://github.com/golang/go) powers networking and desktop streaming.
+- [qr_flutter](https://pub.dev/packages/qr_flutter) generates device QR codes and [mobile_scanner](https://pub.dev/packages/mobile_scanner) scans them on Android.
