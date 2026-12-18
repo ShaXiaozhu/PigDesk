@@ -25,12 +25,29 @@ jobs:
       version: ${{ steps.draft.outputs.version }}
       id: ${{ steps.draft.outputs.id }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate bilingual notes before creating a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.draft == false and (.tag_name | startswith("pigdesk-v")))] | max_by(.published_at) | .body // ""' > previous.md
+          python3 - <<'PY'
+          from pathlib import Path
+          from tools.sign import release_notes
+          notes=release_notes()
+          previous=Path("previous.md").read_text(encoding="utf8").split("<details>",1)[0].strip()
+          if previous==notes:
+              raise SystemExit("Update RELEASE_NOTES.md for this release")
+          Path("draft-notes.md").write_text(notes,encoding="utf8")
+          PY
       - id: draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           v="0.1.$((100 + GITHUB_RUN_NUMBER))"
-          id=$(gh api "repos/$GH_REPO/releases" -f tag_name="pigdesk-v$v" -f target_commitish="$GITHUB_SHA" -f name="PigDesk $v" -F draft=true -F prerelease=true --jq .id)
+          id=$(gh api "repos/$GH_REPO/releases" -f tag_name="pigdesk-v$v" -f target_commitish="$GITHUB_SHA" -f name="PigDesk $v" -F body=@draft-notes.md -F draft=true -F prerelease=true --jq .id)
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "version=$v" >> "$GITHUB_OUTPUT"
   compile:
@@ -140,4 +157,15 @@ jobs:
           done
           gh api "repos/$GH_REPO/releases/$ID" --jq '.assets|length' | grep -x 2
           gh release edit "$tag" --draft=false --prerelease --notes-file release.md
-
+          gh api "repos/$GH_REPO/releases/$ID" > published.json
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from tools.sign import release_notes
+          release=json.loads(Path("published.json").read_text(encoding="utf8"))
+          body=(release.get("body") or "").replace("\r\n","\n").strip()
+          expected=Path("release.md").read_text(encoding="utf8").strip()
+          if (release["draft"] or release["tag_name"]!="pigdesk-v"+os.environ["VERSION"]
+              or body!=expected or not body.startswith(release_notes()+"\n\n<details>")):
+              raise SystemExit("Published release body or tag differs from the verified release")
+          PY

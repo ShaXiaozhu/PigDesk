@@ -20,6 +20,21 @@ def bilingual_notes(raw):
         rendered.append(f"## {language}\n\n{body}")
     return "\n\n".join(rendered)
 
+def release_notes():
+    raw=Path("RELEASE_NOTES.md").read_text(encoding="utf8")
+    headers=[line.strip() for line in raw.splitlines() if line.startswith("## ")]
+    require(headers==["## 简体中文","## English"],"Expected Simplified Chinese followed by English")
+    text=bilingual_notes(raw)
+    require(len(text)<16000,"Invalid release notes length")
+    zh,en=text.split("\n\n## English\n\n")
+    def items(body):
+        return [line[2:].strip() for line in body.splitlines() if line.startswith("- ")]
+    left,right=items(zh),items(en)
+    require(left and len(left)==len(right),"Provide matching bilingual bullets")
+    require(all(any("\u4e00"<=c<="\u9fff" for c in item) for item in left),"Missing Chinese text")
+    require(all(any(c.isascii() and c.isalpha() for c in item) for item in right),"Missing English text")
+    return text
+
 def identity(seed):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
@@ -82,14 +97,7 @@ if __name__=="__main__":
     proof=sign(files,version)
     out=Path("signed")
     out.mkdir()
-    import subprocess
-    changed=subprocess.check_output(["git","diff-tree","--root","--no-commit-id","--name-only","-r","HEAD"],text=True).splitlines()
-    if "RELEASE_NOTES.md" in changed:
-        changes=bilingual_notes(Path("RELEASE_NOTES.md").read_text(encoding="utf8"))
-    else:
-        title=subprocess.check_output(["git","log","-1","--format=%s"],text=True,encoding="utf8").strip()
-        changes="## 本版更新 · Changes\n\n- "+title
-    require(changes and len(changes)<16000,"Invalid release notes")
+    changes=release_notes()
     notes=[changes,"<details>\n<summary>SHA-256 · Signatures</summary>",proof]
     for name,(data,digest) in files.items():
         (out/name).write_bytes(data)
