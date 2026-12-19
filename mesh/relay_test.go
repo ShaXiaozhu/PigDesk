@@ -73,3 +73,16 @@ func TestRelayInputReserve(t *testing.T){
  w.push(0,50000,true,time.Now())
  if g.interactive(&w){t.Fatal("full screen pending")}
 }
+
+func TestRelaySuddenStall(t *testing.T){
+ now:=time.Now()
+ var w frameWindow
+ w.push(0,190870,true,now)
+ w.slots[0].banded=true
+ g:=linkGuard{relay:true,enabled:true}
+ if !g.drain(&w)||!g.preview(&w){t.Fatal("large pending refresh must allow only speculative patch")}
+ if g.advance(&w,deliveryNotice{now.Add(10*time.Second),20,51}){t.Fatal("stalled frame admitted another full frame")}
+ if !g.advance(&w,deliveryNotice{now.Add(120*time.Millisecond),15,51}){t.Fatal("lost healthy overlap")}
+ g.relay=false
+ if g.drain(&w){t.Fatal("direct path changed")}
+}

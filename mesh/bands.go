@@ -13,8 +13,13 @@ import (
 
 // The raw surface stays owned by captureState until the synchronous writer
 // finishes. Every band starts on a JPEG MCU boundary. One ACK per image.
-type bandFrame struct{ dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
+type bandFrame struct{
+ stale func()bool
+ rollback func()
+ aborted bool
+ sparse bool; dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
+ sparse sparseWriter
  packet []byte
  spare *relayWriter
  flat,legacy,predict flatPNG
@@ -67,6 +72,16 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
   }
   more:=band.end<p.height
   err:=band.err
+  // Stop only at a packet boundary and join the other encoder before
+  // restoring the capture reference. The discarded frame earns no credit.
+  if err==nil&&more&&p.bands.stale!=nil&&p.bands.rollback!=nil&&
+      (p.bands.force||band.end*2<=p.height)&&p.bands.stale(){
+   <-ready[1-i]
+   if err:=packet(c,19,[]byte{1});err!=nil{return total,err}
+   p.bands.rollback()
+   p.bands.aborted=true
+   return total,nil
+  }
   if err==nil{err=r.sendBand(c,wire,band.kind,band.data)}
   if err!=nil{
    if more{<-ready[1-i]}
@@ -87,7 +102,7 @@ type encodedBand struct{
  err error
 }
 
-func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
+func(r *relayWriter)standardBand(img *image.RGBA,p video,y,rows int)encodedBand{
   end:=min(p.height,y+rows)
   if p.height-end<16{end=p.height}
   start:=time.Now()

@@ -55,7 +55,11 @@ class _SessionMenuState extends State<_SessionMenu>{
   bool lineRejected=false;
   Widget linesPanel(){
     final s=_bridge?.read()??<String,dynamic>{};
-    final rows=(s['Lines'] as List?)??const [];
+    final rows=List<dynamic>.of((s['Lines'] as List?)??const []);
+    if(s['Comparing']!=true&&rows.any((r)=>r['FrameMS']>0)){
+      int cost(dynamic r)=>r['FrameMS']>0?(r['FrameMS'] as int)+(r['Jitter'] as int)~/2:1000000+(r['MS']>0?r['MS'] as int:99999);
+      rows.sort((a,b)=>cost(a).compareTo(cost(b)));
+    }
     final busy=s['LineBusy']==true;
     final comparing=s['Comparing']==true;
     final done=rows.where((r)=>r['MS']!=0).length;
@@ -88,7 +92,7 @@ class _SessionMenuState extends State<_SessionMenu>{
         ],
         if(comparing)...[
           const LinearProgressIndicator(),
-          Text('${Msg.frameScore.text} · ${rows.where((r)=>r["FrameMS"]>0).length} / ≤${min(3,rows.length)}'),
+          Text('${Msg.frameScore.text} · ${s["LineTried"]} / ${s["LineTotal"]}'),
           Text(Msg.frameCompare.text),
         ],
         if(!busy&&rows.isNotEmpty&&done>0&&!rows.any((r)=>r['MS']>0))Text(Msg.noHttps.text),
@@ -105,7 +109,7 @@ class _SessionMenuState extends State<_SessionMenu>{
               subtitle:Text([
                 if(home==r['Code'])Msg.lineHome.text,
                 "HTTPS ${ms<0?Msg.lineTimeout.text:ms==0?'–':'$ms ms'}",
-                if(r['FrameMS']>0)"${Msg.frameScore.text} ${r['FrameMS']} ms",
+                if(r['FrameMS']>0)"${Msg.frameScore.text} ${r['FrameMS']} ms · Δ ${r['Jitter']} ms",
               ].join(' · ')),
               selected:pref==r['ID'],leading:Icon(pref==r['ID']?Icons.radio_button_checked:Icons.radio_button_off),
               trailing:Text("×${r['Nodes']}"),

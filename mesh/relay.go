@@ -43,7 +43,10 @@ func(g *linkGuard) observe(sent,ack time.Time,size int){
 }
 
 func(g linkGuard) drain(w *frameWindow)bool{
- if !g.enabled||g.level==0||w.count==0{return false}
+ if !g.enabled||w.count==0{return false}
+ // A previously healthy relay can stall abruptly on a carrier handoff.
+ // Require progress before sending a second large desktop image.
+ if g.level==0{return g.relay&&w.slots[w.head].size>=128*1024}
  // Drain a large outstanding image before taking a new capture. Small
  // deltas may still overlap so a high propagation delay needn't stop them.
  budget:=[5]int{0,98304,49152,24576,16384}[g.level]
@@ -60,7 +63,8 @@ func(g linkGuard) drain(w *frameWindow)bool{
 // One speculative update behind a large frame, or a bounded extension for
 // small packets on stable paths. Never relax the absolute six-slot cap.
 func(g linkGuard) preview(w *frameWindow)bool{
- if !g.enabled||g.level==0||w.count==0||w.count>=len(w.slots){return false}
+ if !g.enabled||w.count==0||w.count>=len(w.slots){return false}
+ if g.level==0{return w.count==1&&g.drain(w)}
  if w.count==1{return !w.slots[w.head].small}
  if w.pace.cooldown!=0||g.drain(w){return false}
  pending:=0
@@ -97,8 +101,9 @@ type deliveryNotice struct{
  units byte // 0 = final ACK, otherwise whole 2 KiB units decoded
 }
 func(g linkGuard) advance(w *frameWindow,n deliveryNotice)bool{
- if !g.enabled||!g.relay||g.level<1||g.level>3||w.count!=1||w.congested{return false}
+ if !g.enabled||!g.relay||g.level>3||w.count!=1||w.congested{return false}
  s:=&w.slots[w.head]
+ if g.level==0&&s.size<128*1024{return false}
  if !s.banded||s.advanced||s.size<49152||s.size>384*1024{return false}
  received:=int(n.units)*2048
  elapsed:=n.at.Sub(s.sent)

@@ -177,7 +177,16 @@ func resize(b []byte,n int)[]byte{
 }
 func(f *captureState)releaseSurface(){C.clearStore(&f.surface)}
 func(f *captureState)capture(p video)[]byte{
- if p.deferred==nil{return f.encodeFrame(p)}
+ if p.deferred==nil{
+  if p.bands!=nil&&p.bands.stale!=nil{
+   prev,last,count,dirty:=f.previous,f.last,f.patches,f.dirty
+   p.bands.rollback=func(){
+    f.current,f.previous=f.previous,prev
+    f.last,f.patches,f.dirty=last,count,dirty
+   }
+  }
+  return f.encodeFrame(p)
+ }
  // A deferred frame must not advance the reference for later patches.
  // Only the scratch buffer is written. The prior raw pixels stay intact.
  prev,last,count,dirty:=f.previous,f.last,f.patches,f.dirty

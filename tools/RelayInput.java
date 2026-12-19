@@ -60,7 +60,11 @@ public class RelayInput {
    }
    int[] frame=new int[1920*1080];
    int[][] reference=new int[4][];
-   for(int pass=0;pass<(live?(region.equals("NYC")?5:17):15);pass++){
+   int passes=live?(region.equals("NYC")?7:19):15;
+   for(int pass=0;pass<passes;pass++){
+    int masks=0;
+    if(live&&pass==passes-2)reference[3]=frame.clone();
+    if(live&&pass==passes-1)frame=reference[3].clone();
     if(live&&pass>=9&&pass<=12)frame[0]&=0xff00ffff;
     if(live&&in.read()!=2)throw new EOFException();
     int y=0,total=0;
@@ -97,14 +101,31 @@ public class RelayInput {
       cpu+=System.nanoTime()-last;
       continue;
      }
+     if(kind==18){
+      if(!live||pass!=passes-1||((data[0]&255)*256+(data[1]&255))!=y)throw new AssertionError("unexpected mask");
+      Bitmap mask=BitmapFactory.decodeByteArray(data,2,data.length-2);
+      if(mask==null||mask.getWidth()!=1920)throw new AssertionError("mask geometry");
+      int[] buf=new int[1920*mask.getHeight()];
+      mask.getPixels(buf,0,1920,0,0,1920,mask.getHeight());
+      for(int j=0;j<buf.length;j++){
+       if(j%64==0){
+        if(buf[j]!=0xfffa0183)throw new AssertionError("changed color");
+        frame[y*1920+j]=buf[j];
+       }else if(buf[j]!=0||frame[y*1920+j]!=reference[3][y*1920+j])throw new AssertionError("changed background");
+      }
+      y+=mask.getHeight();mask.recycle();masks++;
+      cpu+=System.nanoTime()-last;
+      continue;
+     }
      if(kind!=12||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("band order");
      Bitmap b=BitmapFactory.decodeByteArray(data,2,data.length-2);
      if(b==null||b.getWidth()!=1920)throw new IOException("invalid strip");
-     if(pass>=4&&(!live||pass>=9&&pass<=12))b.getPixels(frame,y*1920,1920,0,0,1920,b.getHeight());
+     if(pass>=4&&(!live||pass>=9&&pass<=12||pass>=passes-3))b.getPixels(frame,y*1920,1920,0,0,1920,b.getHeight());
      y+=b.getHeight();
      b.recycle();
      cpu+=System.nanoTime()-last;
     }
+    if(live&&pass==passes-1&&masks==0)throw new AssertionError("no sparse strips");
     if(y!=1080)throw new IOException("height");
     if(!live&&pass>=5&&pass<9)reference[pass-5]=frame.clone();
     if(!live&&pass==14){for(int j=288;j<720;j++)for(int i=32;i<64;i++)if(((frame[j*1920+i]>>16)&255)!=214)throw new IOException("crop pixel");}

@@ -83,7 +83,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  initial:=make(chan struct{},1)
  preset:=1
  var stamp uint16
- var allowNarrow,allowPatchBase bool
+ var allowNarrow,allowPatchBase,allowSparse bool
  var refreshToken byte
  var refreshAfter time.Time
  var requested options
@@ -93,6 +93,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  changed:=make(chan struct{},1)
  interaction:=make(chan struct{},1)
  var inputID,sentID uint16
+ var inputSequence uint64
  done:=make(chan struct{})
  defer close(done)
  focusResults:=make(chan [3]byte,1)
@@ -157,6 +158,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // The existing PNG prelude is a no-op for v147 once negotiated.
     // Reserve display 255 (not a valid index) for one tagged full refresh.
     if b[4]==25{
+     if b[1]==254&&b[2]==3&&b[3]==0&&wantReuse{allowSparse=true}
      if b[1]==254&&b[2]==2&&b[3]==0&&wantReuse{allowPatchBase=true}
      if b[1]==254&&b[2]==1&&b[3]==0&&wantReuse{allowNarrow=true}
      if b[1]==255&&b[2]!=0&&b[3]==0&&wantReuse&&wantTiming&&requested.adaptive&&requested.patch&&!requested.avc&&time.Now().After(refreshAfter){
@@ -194,6 +196,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     input(b[0],x,y)
     if tag!=0{inputID=tag}
     if b[0]>=3&&b[0]<=7||b[0]==13{
+     inputSequence++
+     if allowSparse{refreshToken=0}
      select{case interaction<-struct{}{}:default:}
     }
     select{case changed<-struct{}{}:default:}
@@ -214,7 +218,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var list []display
  var area display
  var prev string
- var priorBands,priorPNG bool
+ var priorBands,priorPNG,mustFinish bool
  var encoding bool
  var period time.Duration
  var window frameWindow
@@ -335,6 +339,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   select{case <-changed:default:}
   n.mu.Lock()
   select{case <-interaction:default:}
+  capturedSequence:=inputSequence
   feedback:=inputID
   valid:=n.sessions[peer]==id && n.allowed(id)
   channel:=n.info.Channel
@@ -344,6 +349,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   focusRequest=editQuery{}
   timing,relay,atlas,separate,scroll:=wantTiming,relayed,wantAtlas,wantArrow,wantScroll
   patchBase:=allowPatchBase&&wantReuse
+  sparse:=allowSparse&&patchBase&&relayed
   bands,lossless,reuse,narrow:=wantBands,wantPNG,wantReuse,allowNarrow
   var probe byte
   if !preview&&refreshToken!=0{
@@ -413,9 +419,15 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if preview&&p.scroll{p.deferred=&deferred}
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
   p.screenPNG=compact&&lossless&&(guard.level>0||frame==0)
-  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
+  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
   if probe!=0{
    p.bands=&bandFrame{force:true}
+  }
+  if sparse&&p.bands!=nil&&!mustFinish&&prev!=""&&window.count==0&&p.deferred==nil{
+   p.bands.stale=func()bool{
+    n.mu.Lock();defer n.mu.Unlock()
+    return inputSequence!=capturedSequence
+   }
   }
   img:=grab(p)
   forceDrain=deferred
@@ -455,7 +467,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if channel!=0{layout[7]|=2}
   if opts.extended && string(layout)!=prev{
    priorBands=false
-   if p.bands!=nil{p.bands.reuse=false}
+   if p.bands!=nil{p.bands.reuse=false;p.bands.stale=nil}
    if packet(c,3,layout)!=nil{return}
    prev=string(layout)
   }
@@ -469,6 +481,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   started:=time.Now()
   size:=len(img)
+  oldBands,oldPNG:=priorBands,priorPNG
   carry:=priorBands&&patchBase&&priorPNG==p.screenPNG&&(kind==8||kind==9||kind==11)
   priorBands=p.bands!=nil&&len(p.bands.pixels)>0
   priorPNG=p.screenPNG
@@ -477,6 +490,12 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    if probe!=0&&packet(c,16,[]byte{probe})!=nil{return}
    size,err=transport.bands(c,&wire,p)
    if err!=nil{return}
+   if p.bands.aborted{
+    priorBands,priorPNG=oldBands,oldPNG
+    mustFinish=true
+    next=time.Now()
+    continue
+   }
    maxCapture=max(maxCapture,captureElapsed+p.bands.encode)
   }else{
    packetKind:=kind
@@ -484,6 +503,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    if wire.send(c,packetKind,img)!=nil{return}
    size=len(img)
   }
+  mustFinish=false
   if carry{priorBands=true}
   lastVideo=time.Now()
   window.push(kind,size,p.adaptive&&(p.patch||p.avc),started)

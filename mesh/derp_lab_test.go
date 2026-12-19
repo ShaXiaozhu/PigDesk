@@ -57,8 +57,8 @@ func(s *labStream)Write(data []byte)(int,error){
  return len(data),nil
 }
 func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
- url,count:="https://derp7e.tailscale.com/derp",17
- if region=="NYC"{url,count="https://derp1f.tailscale.com/derp",5}
+ url,count:="https://derp7e.tailscale.com/derp",19
+ if region=="NYC"{url,count="https://derp1f.tailscale.com/derp",7}
  l.SetDeadline(time.Now().Add(10*time.Second))
  conn,err:=l.Accept()
  if err!=nil{t.Fatal(err)}
@@ -103,7 +103,7 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
   if _,e=conn.Write([]byte{2});e!=nil{return}
   var req [1]byte
   if _,err=io.ReadFull(conn,req[:]);err!=nil{return}
-  if i>=5&&i<=12{
+  if i>=5&&i<=12&&i<count-2{
    p.bands.prior=append([]byte(nil),p.bands.pixels...)
    p.bands.reuse,p.bands.narrow=true,true
    if i>=9{
@@ -121,6 +121,17 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
    }
   }
   if i==13{p=editorVideo()}
+  if i==count-2{
+   p.bands.prior=append([]byte(nil),p.bands.pixels...)
+   p.bands.reuse=true
+   for y:=0;y<1080;y++{
+    for x:=0;x<1920;x+=64{
+     off:=(y*1920+x)*4
+     copy(p.bands.pixels[off:],[]byte{250,1,131,255})
+    }
+   }
+  }
+  if i==count-1{p.bands.sparse=true}
   stamp:=time.Now()
   if err=a.send([]byte{byte(i)});err!=nil{t.Log(region,"relay send",err);return}
   incoming,e:=b.read()
@@ -132,6 +143,11 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
   if i==1||i==4||i==5||i==8||i==9||i==12||i==14||i==15{encode=old.baselineBands;label="149"}
   if region=="NYC"{encode=w.bands;label="150"}
   if i==0{label="warmup";encode=warm.bands}
+  if i>=count-2{
+   encode=w.bands
+   label="153"
+   if i==count-1{label="154"}
+  }
   var received bytes.Buffer
   result:=make(chan error,1)
   go func(){
