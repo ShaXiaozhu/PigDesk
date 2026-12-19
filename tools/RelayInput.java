@@ -131,9 +131,10 @@ public class RelayInput {
       }
       int bg=0xff000000|((buf[0]&255)<<16)|((buf[1]&255)<<8)|(buf[2]&255);
       for(int j=0;j<n;j++){
-       int rgb=vertical&&j>=w?frame[y*w+j-w]:bg;
-       if((buf[3+j/8]&(1<<(j%8)))==0){
-        if((buf[3+mask+k/8]&(1<<(k%8)))!=0){
+       int rgb=bg;
+       int index=vertical?(j%w)*h+j/w:j,change=vertical?index:k;
+       if((buf[3+index/8]&(1<<(index%8)))==0){
+        if((buf[3+mask+change/8]&(1<<(change%8)))!=0){
          r=(r+buf[at++])&255;g=(g+buf[at++])&255;blue=(blue+buf[at++])&255;
         }
         k++;

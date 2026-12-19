@@ -37,17 +37,9 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  if n<4096||n>1500000||len(src)!=4*n{return nil}
  bg,ok:=inkBackground(src)
  if !ok{return nil}
- // Select a predictor from a small sample, then verify every copy.
- // Prediction never crosses a strip boundary or depends on an older frame.
- vertical:=false
- if f.vertical&&h>1{
-  same:=0
-  for i:=0;i<128;i++{
-   pos:=(w+i*(n-w)/128)*4
-   if binary.LittleEndian.Uint32(src[pos:])==binary.LittleEndian.Uint32(src[pos-w*4:]){same++}
-  }
-  vertical=same>=116
- }
+ // Keep the first strip cheap. On later strips use column-major
+ // pixel coordinates for both masks, preserving RGB stream order.
+ columns:=f.vertical&&y>0
  mask:=(n+7)/8
  start:=3+2*mask
  if cap(f.raw)<start+3*n{f.raw=make([]byte,start+3*n)}
@@ -55,29 +47,27 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  clear(b)
  binary.LittleEndian.PutUint32(b,bg&0xffffff)
  var r,g,blue byte
- k:=0
+ k,bit:=0,0
  for j:=0;j<n;j++{
   p:=src[j*4:][:4]
   if p[3]!=255{return nil}
-  predicted:=bg
-  if vertical&&j>=w{predicted=binary.LittleEndian.Uint32(src[4*(j-w):])}
-  if binary.LittleEndian.Uint32(p)==predicted{
-   b[3+j/8]|=1<<uint(j%8)
+  index,change:=j,k
+  if columns{
+   index=bit
+   change=index
+   bit+=h
+   if bit>=n{bit-=n-1}
+  }
+  if binary.LittleEndian.Uint32(p)==bg{
+   b[3+index/8]|=1<<uint(index%8)
    continue
   }
   if p[0]!=r||p[1]!=g||p[2]!=blue{
-   b[3+mask+k/8]|=1<<uint(k%8)
+   b[3+mask+change/8]|=1<<uint(change%8)
    b=append(b,p[0]-r,p[1]-g,p[2]-blue)
    r,g,blue=p[0],p[1],p[2]
   }
   k++
- }
- // Dense colour runs benefit more from the original planar stream.
- if vertical&&len(b)-start>=3*16384{
-  f.vertical=false
-  out:=f.encode(src,w,h,y)
-  f.vertical=true
-  return out
  }
  if len(b)>start+2*n{return nil}
  f.out.Reset()
@@ -86,7 +76,7 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  binary.BigEndian.PutUint16(hdr[2:],uint16(w))
  binary.BigEndian.PutUint16(hdr[4:],uint16(h))
  size:=uint32(len(b))
- if vertical{size|=1<<30}
+ if columns{size|=1<<30}
  // Keep the first strip and sparse text unchanged. For long runs of
  // changing colors, separate the three delta streams before DEFLATE.
  count:=(len(b)-start)/3
@@ -124,7 +114,8 @@ func DecodeInk(data,dst []byte)bool{
  at:=3+2*mask
  header:=binary.BigEndian.Uint32(data[6:])
  planar:=header>>31!=0
- vertical:=header&(1<<30)!=0
+ columns:=header&(1<<30)!=0
+ if columns&&binary.BigEndian.Uint16(data)==0{return false}
  size:=int(header&0x3fffffff)
  if size<at||size>at+2*n||(size-at)%3!=0{return false}
  input:=bytes.NewReader(data[10:])
@@ -146,18 +137,21 @@ func DecodeInk(data,dst []byte)bool{
   copy(b[at:],dst[:3*count])
  }
  var r,g,blue byte
- k:=0
+ k,bit:=0,0
  for j:=0;j<n;j++{
   p:=dst[j*4:][:4]
-  if b[3+j/8]&(1<<uint(j%8))!=0{
-   if vertical&&j>=w{
-    copy(p,dst[(j-w)*4:][:4])
-    continue
-   }
+  index,change:=j,k
+  if columns{
+   index=bit
+   change=index
+   bit+=h
+   if bit>=n{bit-=n-1}
+  }
+  if b[3+index/8]&(1<<uint(index%8))!=0{
    p[0],p[1],p[2],p[3]=b[0],b[1],b[2],255
    continue
   }
-  if b[3+mask+k/8]&(1<<uint(k%8))!=0{
+  if b[3+mask+change/8]&(1<<uint(change%8))!=0{
    if at+3>len(b){return false}
    r+=b[at];g+=b[at+1];blue+=b[at+2]
    at+=3
