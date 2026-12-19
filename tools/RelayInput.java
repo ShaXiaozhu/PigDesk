@@ -116,7 +116,7 @@ public class RelayInput {
       if(!live||pass<passes&&(pass<passes-6||pass>=passes-2))throw new AssertionError("unexpected ink");
       DataInputStream d=new DataInputStream(new ByteArrayInputStream(data));
       int row=d.readUnsignedShort(),w=d.readUnsignedShort(),h=d.readUnsignedShort(),raw=d.readInt();
-      boolean planar=raw<0;raw&=0x7fffffff;
+      boolean planar=raw<0,vertical=(raw&0x40000000)!=0;raw&=0x3fffffff;
       if(row!=y||w!=1920||h<2||y+h>1080||raw<0||raw>4000000)throw new AssertionError("ink header");
       byte[] buf=new byte[raw];
       try(DataInputStream z=new DataInputStream(new java.util.zip.InflaterInputStream(d))){z.readFully(buf);if(z.read()!=-1)throw new AssertionError("ink length");}
@@ -131,7 +131,7 @@ public class RelayInput {
       }
       int bg=0xff000000|((buf[0]&255)<<16)|((buf[1]&255)<<8)|(buf[2]&255);
       for(int j=0;j<n;j++){
-       int rgb=bg;
+       int rgb=vertical&&j>=w?frame[y*w+j-w]:bg;
        if((buf[3+j/8]&(1<<(j%8)))==0){
         if((buf[3+mask+k/8]&(1<<(k%8)))!=0){
          r=(r+buf[at++])&255;g=(g+buf[at++])&255;blue=(blue+buf[at++])&255;
