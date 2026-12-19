@@ -18,7 +18,7 @@ func TestRelayPredict(t *testing.T){
   tile:=img.SubImage(image.Rect(0,y,p.width,b.end)).(*image.RGBA)
   start:=time.Now()
   data:=f.encode(tile,nil)
-  t.Logf("prediction row=%d original=%d sub=%d elapsed=%v",y,len(b.data),len(data),time.Since(start))
+  t.Logf("prediction row=%d smooth=%t original=%d sub=%d elapsed=%v",y,smoothSteps(tile),len(b.data),len(data),time.Since(start))
   decoded,err:=png.Decode(bytes.NewReader(data))
   if err!=nil{t.Fatal(err)}
   for j:=0;j<b.end-y;j++{

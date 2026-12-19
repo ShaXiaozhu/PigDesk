@@ -113,15 +113,21 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
     }
    }
   }
+  // Text over gradients often compresses better after horizontal
+  // prediction. Short-circuit only for compact, exact RGB results.
+  // Avoid speculative JPEG, palette and RGB workers in this case.
+  var predicted []byte
+  if p.screenPNG&&flatScreen(strip)&&smoothSteps(strip){
+   r.predict.sub=true
+   predicted=r.predict.encode(strip,[]byte{byte(y>>8),byte(y)})
+   if predicted!=nil&&len(predicted)*8<=p.width*(end-y){
+    return encodedBand{end:end,kind:12,data:predicted,started:start,finished:time.Now()}
+   }
+  }
   // Race read-only encoders, never two frames. Each candidate must
   // finish before the capture buffer can be reused, including on error.
-  var candidate,flat,sub chan []byte
+  var candidate,flat chan []byte
   if p.screenPNG&&runtime.GOMAXPROCS(0)>1&&flatScreen(strip){
-   if runtime.GOMAXPROCS(0)>=4||y==0{
-    sub=make(chan []byte,1)
-    r.predict.sub=true
-    go func(){sub<-r.predict.encode(strip,[]byte{byte(y>>8),byte(y)})}()
-   }
    if y!=0&&runtime.GOMAXPROCS(0)>=4{
     flat=make(chan []byte,1)
     go func(){flat<-r.flat.encode(strip,[]byte{byte(y>>8),byte(y)})}()
@@ -135,7 +141,6 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   if err!=nil{
    if candidate!=nil{<-candidate}
    if flat!=nil{<-flat}
-   if sub!=nil{<-sub}
    return encodedBand{end:end,err:err}
   }
   kind,data:=r.pack(12,r.jpeg.Bytes())
@@ -167,8 +172,6 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
    prev:=r.legacy.encode(strip,r.jpeg.Bytes()[:2])
    if prev!=nil&&len(prev)*100<=len(data)*94{kind,data=12,prev}
   }
-  if sub!=nil{
-   if predicted:=<-sub;predicted!=nil&&len(predicted)<len(data){kind,data=12,predicted}
-  }
+  if predicted!=nil&&len(predicted)<len(data){kind,data=12,predicted}
   return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
 }

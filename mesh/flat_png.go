@@ -62,3 +62,20 @@ func(f *flatPNG)encode(img *image.RGBA,prefix []byte)[]byte{
  f.out.WriteString("\x00\x00\x00\x00IEND\xaeB\x60\x82")
  return f.out.Bytes()
 }
+
+// Estimate the frequency of small nonzero horizontal RGB differences.
+// This only chooses an encoder. Every source pixel is still encoded.
+func smoothSteps(img *image.RGBA)bool{
+ w,h:=img.Rect.Dx(),img.Rect.Dy()
+ steps,total:=0,0
+ for y:=0;y<h;y+=max(1,h/19){
+  row:=img.Pix[y*img.Stride:][:4*w]
+  for x:=1+y%7;x<w;x+=19{
+   i:=x*4
+   a,b,c:=row[i]-row[i-4],row[i+1]-row[i-3],row[i+2]-row[i-2]
+   total++
+   if a|b|c!=0&&a+8<=16&&b+8<=16&&c+8<=16{steps++}
+  }
+ }
+ return total>0&&steps*100>=total*2
+}
