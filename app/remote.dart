@@ -68,6 +68,13 @@ class _BoundedInflate implements Sink<List<int>>{
   return (kind,out.bytes);
 }
 
+// Emit one progress report at the first crossing of 55%. The ordinary
+// completion ACK still follows the final validated and decoded band.
+int bandProgress(int before,int after,int height,int bytes){
+  if(before*100>=height*55||after*100<height*55||after>=height||bytes<20480||bytes>384*1024)return 0;
+  return bytes~/2048;
+}
+
 int nextBandRow(int expected,int y,int width,int height,int w,int h){
   if(expected!=y||w!=width||h<2||y+h>height||y%16!=0||
       y+h<height&&(h<96||h%16!=0))throw const FormatException('band order');
@@ -727,6 +734,10 @@ class _RemoteState extends State<_Remote>{
             }
             lastJpeg=null;textureShown=false;
             layers.append(piece,x,y);
+          }
+          if(reuseSupported&&adaptive&&!measuring&&bandRow!=0){
+            final units=bandProgress(y,bandRow,h,bandBytes);
+            if(units>0)writeOp(12,0xfd00|units,25);
           }
           bandCost+=watch.elapsedMicroseconds;
           if(bandRow==0){

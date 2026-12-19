@@ -88,7 +88,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var requested options
  var current,bounds display
  defer endEncode()
- ack:=make(chan time.Time,6)
+ ack:=make(chan deliveryNotice,12)
  changed:=make(chan struct{},1)
  interaction:=make(chan struct{},1)
  var inputID,sentID uint16
@@ -131,7 +131,14 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     if !ok{return}
     continue
    }
-   if b[0]==0{select{case ack<-time.Now():case <-done:return};continue}
+   // Reserved display 253 with the legacy PNG prelude is ignored by
+   // older band senders. Keep progress and final ACKs strictly ordered.
+   if b[0]==0||b[0]==12&&b[1]==253&&b[2]!=0&&b[3]==0&&b[4]==25{
+    notice:=deliveryNotice{at:time.Now()}
+    if b[0]!=0{notice.units=b[2]}
+    select{case ack<-notice:case <-done:return}
+    continue
+   }
    n.mu.Lock()
    valid:=n.sessions[peer]==id && n.allowed(id)
    if valid && b[0]==10 {
@@ -219,8 +226,13 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   gateStart:=time.Now()
   preview,interactive:=false,false
   for window.count>0{
-   var now time.Time
-   select{case now=<-ack:default:}
+   var notice deliveryNotice
+   select{case notice=<-ack:default:}
+   if notice.units!=0{
+    if guard.advance(&window,notice){forceDrain=false;break}
+    continue
+   }
+   now:=notice.at
    if now.IsZero(){
     if !window.blocked()&&!guard.drain(&window){break}
     if canPreview&&!forceDrain&&guard.preview(&window)&&time.Since(window.slots[window.head].sent)<10*time.Second{
@@ -240,7 +252,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
      defer pulse.Stop()
      for{
       select{
-      case at=<-ack:return true
+      case notice=<-ack:at=notice.at;return true
       case <-urgent:
        if time.Since(window.slots[window.head].sent)<10*time.Second{
         preview,interactive=true,true
@@ -281,6 +293,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     }
     if !waitCredit(){return}
     if preview{break}
+    if notice.units!=0{
+     if guard.advance(&window,notice){forceDrain=false;break}
+     continue
+    }
    }
    forceDrain=false
    slot:=window.slots[window.head]
@@ -463,5 +479,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   lastVideo=time.Now()
   window.push(kind,size,p.adaptive&&(p.patch||p.avc),started)
+  if priorBands&&probe==0&&relay&&p.adaptive{
+   window.slots[(window.head+window.count-1)%len(window.slots)].banded=true
+  }
  }
 }

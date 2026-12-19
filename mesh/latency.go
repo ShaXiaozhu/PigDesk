@@ -35,7 +35,7 @@ func damage(a,b []byte,w,h int)image.Rectangle{
 
 // Never skip a region or a compressed reference frame. Bound both bytes and frames.
 type frameWindow struct {
- slots [6]struct{ small,heavy,motion bool; sent time.Time; size int }
+ slots [6]struct{ small,heavy,motion,banded,advanced bool; sent time.Time; size int }
  motion motionPace
  congested bool
  head,count int
@@ -43,6 +43,7 @@ type frameWindow struct {
 }
 func(w *frameWindow) push(kind byte,size int,adaptive bool,sent time.Time){
  slot:=&w.slots[(w.head+w.count)%len(w.slots)]
+ slot.banded,slot.advanced=false,false
  slot.sent=sent
  slot.size=size
  slot.motion=adaptive&&(kind==0||kind==4||kind==8||kind==9||kind==11)&&size<=128*1024

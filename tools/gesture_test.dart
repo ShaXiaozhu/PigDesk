@@ -4,6 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ test('one bounded progress report before the real ACK',(){
+   expect(bandProgress(576,720,1080,113000),55);
+   expect(bandProgress(720,864,1080,180000),0);
+   expect(bandProgress(432,0,1080,113000),0);
+   expect(bandProgress(576,720,1080,1000),0);
+   expect(bandProgress(576,720,1080,500000),0);
+ });
  testWidgets('full frame test is bounded and cannot run twice', (tester)async{
    final screen=fixture();
    await tester.pumpWidget(MaterialApp(home:screen));

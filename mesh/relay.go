@@ -87,3 +87,22 @@ func(g linkGuard)interactive(w *frameWindow)bool{
  }
  return pending<=8192
 }
+
+// Both notifications travel on the same ordered socket and FIFO. A partial
+// report belongs to the oldest unacknowledged frame, never retires it, and
+// permits at most one capture. Only a final ACK can free a slot.
+type deliveryNotice struct{
+ at time.Time
+ units byte // 0 = final ACK, otherwise whole 2 KiB units decoded
+}
+func(g linkGuard) advance(w *frameWindow,n deliveryNotice)bool{
+ if !g.enabled||!g.relay||g.level<1||g.level>2||w.count!=1||w.congested{return false}
+ s:=&w.slots[w.head]
+ if !s.banded||s.advanced||s.size<49152||s.size>384*1024{return false}
+ received:=int(n.units)*2048
+ elapsed:=n.at.Sub(s.sent)
+ if elapsed<=0||elapsed>650*time.Millisecond||received>=s.size||
+    received*5<s.size*2||s.size-received>160*1024{return false}
+ s.advanced=true
+ return true
+}
