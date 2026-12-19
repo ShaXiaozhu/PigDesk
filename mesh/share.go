@@ -88,6 +88,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var allowNarrow,allowPatchBase,allowSparse,allowInk,allowRevisit,allowTiles bool
  var refreshToken byte
  var refreshAfter time.Time
+ var fastTrials bool
  var requested options
  var current,bounds display
  defer endEncode()
@@ -161,6 +162,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // Reserve display 255 (not a valid index) for one tagged full refresh.
     if b[4]==25{
      if b[1]==251&&valid&&wantReuse{offerPair(pairs,int(binary.BigEndian.Uint16(b[2:]))) }
+     if b[1]==254&&b[2]==7&&b[3]==0&&wantReuse{fastTrials=true}
      if b[1]==254&&b[2]==6&&b[3]==0&&wantReuse{allowTiles=true}
      if b[1]==254&&b[2]==5&&b[3]==0&&wantReuse{allowRevisit=true}
      if b[1]==254&&b[2]==4&&b[3]==0&&wantReuse{allowInk=true}
@@ -169,7 +171,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
      if b[1]==254&&b[2]==1&&b[3]==0&&wantReuse{allowNarrow=true}
      if b[1]==255&&b[2]!=0&&b[3]==0&&wantReuse&&wantTiming&&requested.adaptive&&requested.patch&&!requested.avc&&time.Now().After(refreshAfter){
       refreshToken=b[2]
-      refreshAfter=time.Now().Add(3*time.Second)
+      interval:=3*time.Second
+      if fastTrials{interval=800*time.Millisecond}
+      refreshAfter=time.Now().Add(interval)
       select{case changed<-struct{}{}:default:}
      }
      wantPNG=true;n.mu.Unlock();continue
@@ -232,7 +236,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var wire videoWriter
  var transport relayWriter
  var arrow,lastArrow [5]byte
- var lastVideo time.Time
+ var lastVideo,lastBurst time.Time
  var idle,forceDrain,canPreview bool
  var maxGate,maxCapture time.Duration
  for frame:=0;;frame++{
@@ -318,21 +322,22 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    window.pop(at)
   }
   maxGate=max(maxGate,time.Since(gateStart))
-  // A click behind a full credit window may use the next 60 Hz slot.
+  // Permit one early input slot per burst, respecting custom FPS.
   // Keep the user's custom frame interval and the normal cadence for
   // background changes. Do not let a burst create a catch-up loop.
+  slot:=inputSlot(guard,&window,time.Since(lastBurst))
   if interactive{
    n.mu.Lock()
    automatic:=requested.fps==0
    n.mu.Unlock()
-   if automatic&&period>time.Second/60{next=next.Add(time.Second/60-period)}
+   if automatic&&period>slot{next=next.Add(slot-period)}
   }
   if wait:=time.Until(next);wait>0{
    // An unchanged capture used no video bandwidth. Wake on the first
    // new input. Reserve a 60 Hz slot for a relay click during motion.
    var wake <-chan struct{}
    if idle&&!interactive&&time.Since(lastVideo)>=period{wake=changed}
-   if wake==nil&&!interactive&&guard.relay&&period>time.Second/60{
+   if wake==nil&&!interactive&&guard.relay&&period>slot{
     n.mu.Lock()
     if requested.fps==0{wake=interaction}
     n.mu.Unlock()
@@ -340,9 +345,14 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    select{
    case <-time.After(wait):
    case <-wake:
-    if wake==interaction{interactive=true}
+    if wake==interaction{interactive=true}else{
+     select{case <-interaction:interactive=true;default:}
+     n.mu.Lock()
+     if requested.fps!=0||!interactive{slot=time.Second/60}
+     n.mu.Unlock()
+    }
     // Bound extra idle probes even when a mouse reports at 1000 Hz.
-    if delay:=time.Until(next.Add(-period+time.Second/60));delay>0{
+    if delay:=time.Until(next.Add(-period+slot));delay>0{
      select{case <-time.After(delay):case <-stopped:return}
     }
    case <-stopped:return
@@ -351,6 +361,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   select{case <-changed:default:}
   n.mu.Lock()
   select{case <-interaction:interactive=true;default:}
+  if interactive&&slot<time.Second/60{lastBurst=time.Now()}
   if interactive&&preview&&guard.inputFrame(&window,time.Now()){preview=false}
   capturedSequence:=inputSequence
   feedback:=inputID
@@ -367,6 +378,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   revisit:=ink&&allowRevisit
   sparse:=allowSparse&&patchBase&&relayed
   bands,lossless,reuse,narrow:=wantBands,wantPNG,wantReuse,allowNarrow
+  quickProbe:=fastTrials
   var probe byte
   if !preview&&refreshToken!=0{
    if wantReuse&&wantTiming&&requested.adaptive&&requested.patch&&!requested.avc&&wantAtlas{probe=refreshToken}
@@ -459,6 +471,11 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    lastArrow=arrow
   }
   if len(img)==0{
+   // A desktop application may repaint just after the click. Check once
+   // more within a display interval instead of sleeping a full frame.
+   if interactive&&relay&&opts.fps==0&&p.scroll&&!deferred&&window.count==0&&period>time.Second/60{
+    next=next.Add(time.Second/60-period)
+   }
    if !p.fast||p.avc||frame==0{return}
    if post!=nil&&packet(c,5,post)!=nil{return}
    // Empty frames also consume a credit. Keep one-second heartbeats while
@@ -507,7 +524,11 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   priorPNG=p.screenPNG
   if priorBands{
    var err error
-   if probe!=0&&packet(c,16,[]byte{probe})!=nil{return}
+   if probe!=0{
+    reply:=[]byte{probe}
+    if quickProbe{reply=append(reply,1)}
+    if packet(c,16,reply)!=nil{return}
+   }
    size,err=transport.bands(c,&wire,p)
    if err!=nil{return}
    if p.bands.aborted{

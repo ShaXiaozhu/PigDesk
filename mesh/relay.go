@@ -170,3 +170,12 @@ func(p video)fitsPreview(data []byte)bool{
  if len(data)<2||data[0]!='P'{return false}
  return len(data)<=4096||p.panCredit&&data[1]=='S'&&len(data)<=5120
 }
+
+// Never advance capture past congestion control. A quiet relay may
+// sample one click at 8 ms. Sustained scrolling stays capped at 60 Hz.
+func inputSlot(g linkGuard,w *frameWindow,since time.Duration)time.Duration{
+ if g.enabled&&g.relay&&g.level<=2&&since>=150*time.Millisecond&&w.count==0&&!w.congested&&w.pace.cooldown==0&&w.motion.cool==0{
+  return 8*time.Millisecond
+ }
+ return time.Second/60
+}

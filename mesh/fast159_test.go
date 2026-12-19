@@ -31,3 +31,12 @@ func TestRelayFrame159(t *testing.T){
   t.Logf("frame159 level=%d bytes=%d firstUs=%d fullUs=%d",level,size,first[4],full[4])
  }
 }
+
+func TestRelayBoundedClick159(t *testing.T){
+ var w frameWindow
+ g:=linkGuard{enabled:true,relay:true,level:2}
+ if inputSlot(g,&w,time.Second)!=8*time.Millisecond{t.Fatal("late click")}
+ if inputSlot(g,&w,100*time.Millisecond)!=time.Second/60{t.Fatal("unpaced burst")}
+ w.push(11,1000,true,time.Now())
+ if inputSlot(g,&w,time.Second)!=time.Second/60{t.Fatal("queue bypass")}
+}

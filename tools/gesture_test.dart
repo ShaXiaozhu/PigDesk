@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'dart:typed_data' show Uint8List;
 import 'dart:convert' show base64Decode;
 import 'package:pigdesk/main.dart';
@@ -6,6 +7,30 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ test('adaptive probe intervals back off for large or slow frames',(){
+   expect(relayTrialPause(48,58683),1000);
+   expect(relayTrialPause(450,58683),1800);
+   expect(relayTrialPause(1001,58683),4000);
+   expect(relayTrialPause(30,300000),4000);
+   expect(relayTrialPause(0,0),4000);
+ });
+ testWidgets('cached pixels survive release and expire on slot replacement',(tester)async{
+   final cache=RelayStrips();
+   final packet=Uint8List(130)..[0]=2..[1]=20;
+   cache.read(packet);
+   final recorder=ui.PictureRecorder();
+   ui.Canvas(recorder).drawColor(const Color(0xff123456),ui.BlendMode.src);
+   final picture=recorder.endRecording();
+   final image=picture.toImageSync(40,20);
+   picture.dispose();
+   cache.remember(2,image);
+   image.dispose();
+   final clone=cache.restore(2)!;
+   cache.read(packet);
+   expect(cache.restore(2),isNull);
+   expect(clone.width,40);
+   cache.dispose();clone.dispose();
+ });
  testWidgets('reject malformed lossless tile dimensions before native decode',(tester)async{
    final screen=fixture();
    await tester.pumpWidget(MaterialApp(home:screen));
