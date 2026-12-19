@@ -17,7 +17,7 @@ type bandFrame struct{
  stale func()bool
  rollback func()
  aborted bool
- ink,sparse bool; dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
+ lead,ink,sparse bool; dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
  sparse sparseWriter
  ink inkWriter
@@ -54,12 +54,20 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
  if r.spare==nil{r.spare=&relayWriter{}}
  lanes:=[2]*relayWriter{r,r.spare}
  ready:=[2]chan encodedBand{make(chan encodedBand,1),make(chan encodedBand,1)}
- launch:=func(i,y int){
-  go func(){ready[i]<-lanes[i].encodeBand(img,p,y,rows)}()
+ // A smaller first packet can leave while the second lane encodes
+ // the remainder of the first two strips. Keep later boundaries intact.
+ first:=rows
+ if p.bands.lead&&rows>96&&rows<=240&&(!p.bands.reuse||p.bands.force){
+  first=96
  }
- parallel:=p.screenPNG&&runtime.GOMAXPROCS(0)>=4&&rows+16<=p.height
- if parallel{launch(1,rows)}
- band:=r.encodeBand(img,p,0,rows)
+ launch:=func(i,y int){
+  height:=rows
+  if y==first{height=2*rows-first}
+  go func(){ready[i]<-lanes[i].encodeBand(img,p,y,height)}()
+ }
+ parallel:=p.screenPNG&&runtime.GOMAXPROCS(0)>=4&&first+16<=p.height
+ if parallel{launch(1,first)}
+ band:=r.encodeBand(img,p,0,first)
  if !parallel&&band.end<p.height{launch(1,band.end)}
  total:=0
  var encodedUntil time.Time
@@ -90,7 +98,9 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
   }
   total+=len(band.data)+4
   if !more{return total,nil}
-  if y:=band.end+rows;y+16<=p.height{launch(i,y)}
+  y:=band.end+rows
+  if band.end==first{y=2*rows}
+  if y+16<=p.height{launch(i,y)}
   band=<-ready[1-i]
  }
 }

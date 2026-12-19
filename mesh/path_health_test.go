@@ -173,6 +173,7 @@ func TestRelayOfficialMap(t *testing.T){
  scanLines(ctx,rows,measureEndpoint,func(){
   if first==0{for _,l:=range rows{if l.MS>0{first=time.Since(start);break}}}
  })
+ for _,l:=range rows{t.Logf("regional %s %s nodes=%d ms=%d",l.Code,l.Name,l.Nodes,l.MS)}
  good,total:=0,0
  for _,l:=range rows{if l.MS>0{good++};total+=l.Nodes}
  t.Logf("official map regions=%d endpoints=%d reached=%d first=%v scan=%v",len(rows),total,good,first,time.Since(start))

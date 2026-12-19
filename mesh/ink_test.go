@@ -46,3 +46,27 @@ func TestRelayInkPaced(t *testing.T){
   t.Logf("independent full 4Mbps ink=%t bytes=%d elapsed=%v",enabled,size,time.Since(start))
  }
 }
+
+type leadSink struct{
+ wireSink
+ start time.Time
+ first time.Duration
+}
+func(s *leadSink)Write(p []byte)(int,error){
+ if s.first==0{s.first=time.Since(s.start)}
+ return s.wireSink.Write(p)
+}
+func TestRelayLead(t *testing.T){
+ p:=editorVideo()
+ p.bands.force,p.bands.ink=true,true
+ for _,lead:=range []bool{false,true}{
+  var r relayWriter
+  p.bands.lead=lead
+  for pass:=0;pass<3;pass++{
+   s:=&leadSink{start:time.Now()}
+   size,e:=r.bands(editorPacer{s},&videoWriter{},p)
+   if e!=nil{t.Fatal(e)}
+   t.Logf("first slice lead=%t bytes=%d first=%v full=%v",lead,size,s.first,time.Since(s.start))
+  }
+ }
+}

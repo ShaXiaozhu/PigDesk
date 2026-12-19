@@ -127,10 +127,10 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
    if i==count-6||i==count-4{
     for k:=0;k<len(p.bands.pixels);k+=4{for j:=0;j<3;j++{p.bands.pixels[k+j]^=255}}
    }
-   p.bands.force=true;p.bands.ink=i==count-5||i==count-3
+   p.bands.force=true;p.bands.ink=true;p.bands.lead=i==count-5||i==count-3
   }
   if i==count-2{
-   p.bands.ink=false;p.bands.force=false
+   p.bands.lead=false;p.bands.ink=false;p.bands.force=false
    p.bands.prior=append([]byte(nil),p.bands.pixels...)
    p.bands.reuse=true
    for y:=0;y<1080;y++{
@@ -153,8 +153,8 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
   if region=="NYC"{encode=w.bands;label="150"}
   if i==0{label="warmup";encode=warm.bands}
   if i>=count-6&&i<count-2{
-   encode=w.bands;label="154-full"
-   if p.bands.ink{label="155-full"}
+   encode=w.bands;label="155-full"
+   if p.bands.lead{label="156-full"}
   }
   if i>=count-2{
    encode=w.bands
