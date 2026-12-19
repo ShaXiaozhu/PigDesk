@@ -57,7 +57,7 @@ class _SessionMenuState extends State<_SessionMenu>{
     final s=_bridge?.read()??<String,dynamic>{};
     final rows=List<dynamic>.of((s['Lines'] as List?)??const []);
     if(s['Comparing']!=true&&rows.any((r)=>r['FrameMS']>0)){
-      int cost(dynamic r)=>r['FrameMS']>0?(r['FrameMS'] as int)+(r['Jitter'] as int)~/2:1000000+(r['MS']>0?r['MS'] as int:99999);
+      int cost(dynamic r)=>r['FrameMS']>0?(r['Cost'] as int):1000000+(r['MS']>0?r['MS'] as int:99999);
       rows.sort((a,b)=>cost(a).compareTo(cost(b)));
     }
     final busy=s['LineBusy']==true;
@@ -109,6 +109,7 @@ class _SessionMenuState extends State<_SessionMenu>{
               subtitle:Text([
                 if(home==r['Code'])Msg.lineHome.text,
                 "HTTPS ${ms<0?Msg.lineTimeout.text:ms==0?'–':'$ms ms'}",
+                if(r['FirstMS']>0)"${Msg.firstBand.text} ${r['FirstMS']} ms",
                 if(r['FrameMS']>0)"${Msg.frameScore.text} ${r['FrameMS']} ms · Δ ${r['Jitter']} ms",
               ].join(' · ')),
               selected:pref==r['ID'],leading:Icon(pref==r['ID']?Icons.radio_button_checked:Icons.radio_button_off),

@@ -115,7 +115,7 @@ func TestRelayLineChoice(t *testing.T){
 func TestRelayTrial(t *testing.T){
  if routeCost(50,190)<=routeCost(195,200){t.Fatal("unstable result won")}
  if !frameWins(500,340)||frameWins(500,480)||frameWins(1000,940)||frameWins(500,0){t.Fatal("margin")}
- a:=frameReply{300,100000,1920,1080,2}
+ a:=frameReply{300,100000,1920,1080,2,160}
  b:=a;b.size=70000
  if comparableFrame(a,b){t.Fatal("smaller payload")}
  b=a;b.q++
@@ -188,4 +188,19 @@ func TestRelayHistoryRotation(t *testing.T){
  for i,want:=range []string{"c","e","b","f","a","d","home"}{if rows[i].Code!=want||rows[i].FrameMS!=0{t.Fatal(rows)}}
  h.order(rows,"home",now.Add(16*time.Minute))
  if len(h)!=0{t.Fatal("old route retained")}
+}
+
+func TestRelayRegional(t *testing.T){
+ dm:=&tailcfg.DERPMap{Regions:map[int]*tailcfg.DERPRegion{}}
+ for i,code:=range []string{"hkg","tpe","cn-szx","other","tpe-test"}{
+  id:=900+i
+  dm.Regions[id]=&tailcfg.DERPRegion{RegionID:id,RegionCode:code,Nodes:[]*tailcfg.DERPNode{{RegionID:id,HostName:"managed.example.invalid",STUNOnly:i==4}}}
+ }
+ rows:=relayLines(dm)
+ if len(rows)!=3{t.Fatal(rows)}
+ scanLines(context.Background(),rows,func(context.Context,relayEndpoint)int{t.Fatal("unexpected probe");return 0},func(){})
+ rows=append([]RelayLine{{Code:"tok",MS:5},{Code:"sin",MS:20},{Code:"lon",MS:40}},rows...)
+ prioritizeRegional(rows,"tok")
+ if rows[1].Code!="sin"||rows[2].Code!="hkg"||rows[3].Code!="tpe"||rows[4].Code!="cn-szx"{t.Fatal(rows)}
+ if measuredCost(400,400,100,360)<=measuredCost(405,405,150,150){t.Fatal("unstable first reply won")}
 }

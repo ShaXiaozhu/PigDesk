@@ -22,12 +22,39 @@ type relayEndpoint struct{ host string; addrs []string }
 type RelayLine struct{
  ID,MS int
  Code,Name string
- Nodes,FrameMS,Jitter int
+ Nodes,FrameMS,Jitter,FirstMS,Cost int
  tried bool
  endpoints []relayEndpoint
 }
 var publicDERP=regexp.MustCompile(`^derp[a-z0-9-]+\.tailscale\.com$`)
 
+// Regional hints never create endpoints. Only use the current network map.
+// Managed regions are selected by ID through tsnet. The HTTPS probe never
+// dials a custom hostname or IP.
+func nearby(code string)bool{
+ switch strings.ToLower(strings.SplitN(code,"-",2)[0]){
+ case "hk","hkg","tw","tpe","khh","rmq","cn","pek","pkx","sha","pvg","szx","can","hgh","ctu","wuh","xmn","foc","nkg","hkg1","tpe1":return true
+ }
+ return false
+}
+func asia(code string)bool{
+ switch code{case "tok","sin","osa","sel","bkk","tyo","syd","bom":return true}
+ return nearby(code)
+}
+func prioritizeRegional(rows []RelayLine,home string){
+ if !asia(home){return}
+ // Preserve the best local candidate, then give untested nearby regions
+ // an opportunity even when they have no public HTTPS probe.
+ at:=0
+ for i,l:=range rows{if l.Code!=home&&l.MS>0{at=i+1;break}}
+ placed:=0
+ for j:=at;j<len(rows)&&placed<3;j++{
+  l:=rows[j]
+  if l.Code==home||!nearby(l.Code){continue}
+  copy(rows[at+1:j+1],rows[at:j])
+  rows[at]=l;at++;placed++
+ }
+}
 func relayLines(dm *tailcfg.DERPMap)[]RelayLine{
  var out []RelayLine
  if dm==nil{return nil}
@@ -35,7 +62,11 @@ func relayLines(dm *tailcfg.DERPMap)[]RelayLine{
   if r==nil||id<=0||r.RegionID!=id||r.Avoid||r.NoMeasureNoHome{continue}
   l:=RelayLine{ID:id,Code:r.RegionCode,Name:r.RegionName}
   for _,d:=range r.Nodes{
-   if d==nil||d.STUNOnly||d.DERPPort!=0&&d.DERPPort!=443||!publicDERP.MatchString(d.HostName){continue}
+   if d==nil||d.STUNOnly||d.InsecureForTests||d.HostName==""{continue}
+   if d.DERPPort!=0&&d.DERPPort!=443||!publicDERP.MatchString(d.HostName){
+    if id>=900&&id<=999&&nearby(l.Code)&&d.RegionID==id&&d.DERPPort>=0&&d.DERPPort<=65535{l.Nodes++}
+    continue
+   }
    ep:=relayEndpoint{host:d.HostName}
    for _,raw:=range []string{d.IPv4,d.IPv6}{
     ip,err:=netip.ParseAddr(raw)
@@ -45,7 +76,7 @@ func relayLines(dm *tailcfg.DERPMap)[]RelayLine{
    }
    l.endpoints=append(l.endpoints,ep)
   }
-  l.Nodes=len(l.endpoints)
+  l.Nodes+=len(l.endpoints)
   if l.Nodes>0{out=append(out,l)}
  }
  sort.Slice(out,func(i,j int)bool{return out[i].ID<out[j].ID})
@@ -177,11 +208,13 @@ func(n *Node)Line(cmd int)bool{
  }
 }
 
-type frameReply struct{ms,size,w,h,q int}
-func(n *Node)ReportFrame(ticket,ms,size,w,h,q int){
+type frameReply struct{ms,size,w,h,q,first int}
+func(n *Node)ReportFrame(ticket,ms,size,w,h,q int){n.ReportTimedFrame(ticket,ms,size,w,h,q,0)}
+func(n *Node)ReportTimedFrame(ticket,ms,size,w,h,q,first int){
+ if first<0||first>ms{ms=0}
  n.mu.Lock();defer n.mu.Unlock()
  if ticket==0||ticket!=n.info.FrameTicket||n.frameResult==nil{return}
- select{case n.frameResult<-frameReply{ms,size,w,h,q}:default:}
+ select{case n.frameResult<-frameReply{ms,size,w,h,q,first}:default:}
  n.info.FrameTicket=0
 }
 func(n *Node)frameSample(ctx context.Context,ch chan int,home string)(frameReply,bool){
@@ -234,10 +267,14 @@ func(n *Node)compareFrames(ctx context.Context,ch chan int,rows []RelayLine,home
 // Compare actual decode-ready times. Penalize jitter as well as slow tails.
 // A region that misses either complete frame cannot displace a measured winner.
 func routeCost(a,b int)int{return max(a,b)+(max(a,b)-min(a,b))/2}
+func measuredCost(a,b,x,y int)int{
+ // Completion remains dominant. Penalize late and erratic first strips.
+ return routeCost(a,b)+routeCost(x,y)/3
+}
 func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home string,previous int,apply func(int)bool,limit int)string{
  var ref frameReply
  score:=func(code string,ceiling int)(int,int){
-  var times [2]int
+  var times,first [2]int
   for i:=range times{
    v,ok:=n.frameSample(ctx,ch,code)
    if !ok{return 0,0}
@@ -245,17 +282,19 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
    if !comparableFrame(ref,v){return 0,0}
    // A second frame cannot rescue a candidate whose first sample
    // alone already exceeds the winning cost. No one-sample winners.
-   if i==0&&ceiling>0&&v.ms>=ceiling{return 0,0}
-   times[i]=v.ms
+   if i==0&&ceiling>0&&v.ms+v.first/3>=ceiling{return 0,0}
+   times[i],first[i]=v.ms,v.first
   }
+  cost:=measuredCost(times[0],times[1],first[0],first[1])
   worst:=max(times[0],times[1])
   for i:=range rows{if rows[i].Code==code{
+   rows[i].Cost=cost;rows[i].FirstMS=max(first[0],first[1])
    rows[i].FrameMS=worst;rows[i].Jitter=worst-min(times[0],times[1])
   }}
   n.mu.Lock()
   if n.lineCmd==ch{n.info.Lines=append([]RelayLine(nil),rows...)}
   n.mu.Unlock()
-  return worst,routeCost(times[0],times[1])
+  return worst,cost
  }
  if home==""||len(rows)<2{return "unsupported"}
  baseline,best:=score(home,0)
@@ -346,10 +385,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
      // Probe the home and nearby public regions first, still include other regions.
      priority:=func(l RelayLine)int{
       if l.Code==home{return 0}
-      switch home{
-      case "hkg","tok","sin","osa","tpe","sel","bkk":
-       switch l.Code{case "hkg","tok","sin","osa","tpe","sel","bkk":return 1}
-      }
+      if asia(home)&&asia(l.Code){return 1}
       return 2
      }
      sort.SliceStable(rows,func(i,j int)bool{return priority(rows[i])<priority(rows[j])})
@@ -372,6 +408,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       n.info.LineNotice=notice
       home=n.info.HomeDERP
       n.mu.Unlock()
+      prioritizeRegional(rows,home)
       history.order(rows,home,time.Now())
       notice=n.compareRoutes(cmp,ch,rows,home,pinned,apply,count)
       history.record(rows,time.Now())
@@ -424,6 +461,6 @@ func(h routeHistory)order(rows []RelayLine,home string,now time.Time){
 }
 func(h routeHistory)record(rows []RelayLine,now time.Time){
  for _,l:=range rows{
-  if l.FrameMS>0{h[l.Code]=routeRecord{l.FrameMS+l.Jitter/2,now}}else if l.tried{h[l.Code]=routeRecord{0,now}}
+  if l.FrameMS>0{h[l.Code]=routeRecord{max(l.Cost,l.FrameMS+l.Jitter/2),now}}else if l.tried{h[l.Code]=routeRecord{0,now}}
  }
 }

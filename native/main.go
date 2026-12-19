@@ -122,10 +122,10 @@ func PigLine(action C.int) C.int{
  return 0
 }
 
-//export PigFrame
-func PigFrame(ticket,ms,size,w,h,q C.int){
+//export PigTimedFrame
+func PigTimedFrame(ticket,ms,size,w,h,q,first C.int){
  lock.Lock();defer lock.Unlock()
- if node!=nil{node.ReportFrame(int(ticket),int(ms),int(size),int(w),int(h),int(q))}
+ if node!=nil{node.ReportTimedFrame(int(ticket),int(ms),int(size),int(w),int(h),int(q),int(first))}
 }
 
 //export PigInk
