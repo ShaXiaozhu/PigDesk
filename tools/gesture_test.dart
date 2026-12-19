@@ -1,9 +1,34 @@
 import 'dart:convert' show base64Decode;
 import 'package:pigdesk/main.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ testWidgets('Windows composition, commit and hardware shortcuts', (tester)async{
+   windowsInputTest=true;
+   addTearDown((){windowsInputTest=false;sentOps.clear();writeSizes.clear();});
+   final screen=fixture();
+   await tester.pumpWidget(MaterialApp(home:screen));
+   await tester.pumpAndSettle();
+   final dynamic state=tester.state(find.byWidget(screen));
+   expect(state.imeFocus.hasFocus,isTrue);
+   sentOps.clear();inputUnits.clear();
+   await tester.sendKeyEvent(LogicalKeyboardKey.keyN,character:'n');
+   tester.testTextInput.updateEditingValue(const TextEditingValue(text:'\u200bni',
+     selection:TextSelection.collapsed(offset:3),composing:TextRange(start:1,end:3)));
+   await tester.pump();expect(sentOps,isEmpty);
+   const phrase='你好A🙂';
+   tester.testTextInput.updateEditingValue(const TextEditingValue(text:'\u200b$phrase',selection:TextSelection.collapsed(offset:6)));
+   await tester.pump();
+   expect(inputUnits,phrase.codeUnits);
+   await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+   await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+   await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+   await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+   expect(sentOps,[6,6,6,6,6,7,13]);
+   await tester.pumpWidget(const SizedBox());
+ });
  test('one bounded progress report before the real ACK',(){
    expect(timedBandProgress(288,432,1080,86016,119999),(42<<8)|30);
    expect(timedBandProgress(432,576,1080,86016,120000),0);

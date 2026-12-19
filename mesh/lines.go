@@ -126,6 +126,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
   manual,home:=n.info.ManualLine,n.info.HomeDERP
   n.mu.Unlock()
   var rows []RelayLine
+  var trial lineTrial
   ok:=func()bool{
    var err error
    lc,err=n.server.LocalClient()
@@ -140,13 +141,13 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
     return true
    }
    if cmd==0||cmd== -4{
-    last=time.Time{}
+    if cmd==0{last=time.Now()}
     if !apply(0){return false}
     manual=0
     return true
    }
    if cmd== -3{
-    if pinned!=0{return apply(0)}
+    if pinned!=0&&time.Since(last)>=time.Minute{return apply(0)}
     if time.Since(last)<3*time.Minute{return true}
     last=time.Now()
    }
@@ -163,27 +164,71 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
     }}
     return false
    }
+   // Limit automatic traffic on mobile networks. Manual tests include the entire list.
+   if cmd== -3{
+    switch home{
+    case "hkg","tok","sin","osa","tpe","sel","syd","blr","bkk":
+     shortlist:=make([]RelayLine,0,8)
+     for _,v:=range list{
+      if v.Code==home||v.Code=="hkg"||v.Code=="tok"||v.Code=="sin"||v.Code=="osa"||v.Code=="tpe"||v.Code=="sel"{shortlist=append(shortlist,v)}
+     }
+     if len(shortlist)>=2{list=shortlist}
+    }
+   }
    rows=list
    if cmd== -1{return true}
    limit,stop:=context.WithTimeout(ctx,24*time.Second)
    defer stop()
    testLines(limit,rows)
    n.mu.Lock()
+   baseline:=n.info.PathMS
    eligible:=n.info.Route=="Relay"&&n.info.HomeDERP==home&&n.info.PathMS>=180
    n.mu.Unlock()
    if eligible&&manual==0&&ctx.Err()==nil{
-    if id:=betterLine(rows,home);id!=0{return apply(id)}
+    if id:=betterLine(rows,home);id!=0{
+     if !apply(id){return false}
+     last=time.Now()
+     trial=lineTrial{start:last,baseline:baseline,code:rows[0].Code}
+     return true
+    }
    }
    return rows[0].MS>0
   }()
   n.mu.Lock()
   if n.lineCmd==ch{
    if rows!=nil{n.info.Lines=rows}
+   if manual!=0||pinned==0||!trial.start.IsZero(){n.trial=trial}
    n.info.ManualLine=manual
    n.info.PreferredLine=pinned
    n.info.LineBusy=false
    n.info.LineError=!ok
   }
   n.mu.Unlock()
+ }
+}
+
+// A good local HTTPS score can still hide a poor cross-carrier path.
+// Check three subsequent peer probes, allowing time for the new home
+// to be announced. Never undo an explicit manual preference.
+type lineTrial struct{
+ start time.Time
+ baseline, count, wins int
+ code string
+}
+func(t *lineTrial)done(now time.Time,home string,ms int)(bool,bool){
+ if t.start.IsZero()||now.Sub(t.start)<5*time.Second{return false,false}
+ if now.Sub(t.start)>=50*time.Second{return true,false}
+ if home!=t.code{return false,false}
+ t.count++
+ if ms>0&&ms+20<=t.baseline&&ms*10<=9*t.baseline{t.wins++}
+ return t.count>=3,t.wins>=2
+}
+func(n *Node)checkTrialLocked(){
+ if n.info.LineBusy||n.lineCmd==nil||n.info.ManualLine!=0{return}
+ if done,keep:=n.trial.done(time.Now(),n.info.HomeDERP,n.info.PathMS);done{
+  if !keep{
+   select{case n.lineCmd<- -4:n.info.LineBusy=true;default:return}
+  }
+  n.trial=lineTrial{}
  }
 }

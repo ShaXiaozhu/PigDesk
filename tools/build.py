@@ -64,6 +64,8 @@ original=(root/'lib/main.dart').read_text(encoding='utf8')
 remote=(root/'lib/remote.dart').read_text(encoding='utf8')
 try:
     save(root/'lib/main.dart',original+"""
+bool windowsInputTest=false;
+final inputUnits=<int>[];
 final sentOps=<int>[],wheelOps=<int>[],writeSizes=<int>[];
 void captureOps(Uint8List data){
   writeSizes.add(data.length);
@@ -71,6 +73,7 @@ void captureOps(Uint8List data){
   for(int i=0;i<data.length;i+=5){
     final op=b.getUint8(i);
     sentOps.add(op);
+    if(op==6)inputUnits.add(b.getUint16(i+1));
     if(op==5)wheelOps.add(b.getInt16(i+1));
   }
 }
@@ -79,7 +82,7 @@ Uint8List decodeFixture(Uint8List data)=>_jpegPixels(data);
 Widget prefsFixture()=>const _Preferences(true);
 Widget fixture()=>const _Remote('test','','PC','');
 """)
-    save(root/'lib/remote.dart',remote.replace("get mobileIme=>Platform.isAndroid","get mobileIme=>true").replace("super.initState();run();","""super.initState();
+    save(root/'lib/remote.dart',remote.replace("get desktopIme=>Platform.isWindows","get desktopIme=>windowsInputTest").replace("get mobileIme=>Platform.isAndroid","get mobileIme=>!windowsInputTest").replace("super.initState();run();","""super.initState();
       final rec=ui.PictureRecorder();
       ui.Canvas(rec).drawColor(const Color(0xff112233),ui.BlendMode.src);
       picture=rec.endRecording().toImageSync(640,360);

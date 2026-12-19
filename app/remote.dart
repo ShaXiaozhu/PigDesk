@@ -274,7 +274,13 @@ class _Remote extends StatefulWidget {
 }
 class _RemoteState extends State<_Remote>{
   bool get mobileIme=>Platform.isAndroid;
+  bool get desktopIme=>Platform.isWindows;
   final keys=FocusNode();
+  void focusRemote(){
+    if(desktopIme&&modeIndex!=3&&!zoom){
+      if(!imeFocus.hasFocus){ime.value=_emptyInput;imeFocus.requestFocus();}
+    }else{keys.requestFocus();}
+  }
   final pointerPreview=ValueNotifier<Offset?>(null);
   Timer? clearPreview;
   void preview(Offset pos){
@@ -291,14 +297,14 @@ class _RemoteState extends State<_Remote>{
     }
   });
   void imeEdit(){
-    if(!imeFocus.hasFocus||!mounted||!ready||ModalRoute.of(context)?.isCurrent!=true)return;
+    if(!imeFocus.hasFocus||!mounted||!ready||typing||modeIndex==3||zoom||ModalRoute.of(context)?.isCurrent!=true)return;
     final result=committedEdit(ime.value);
     if(result==null)return;
     ime.value=_emptyInput;
     if(result.isEmpty){send(7,8);}else{commitInput(result);}
   }
   Widget inputSurface()=>Positioned(left:0,bottom:0,width:1,height:1,child:IgnorePointer(child:ExcludeSemantics(
-    child:Opacity(opacity:0,child:TextField(controller:ime,focusNode:imeFocus,onTapOutside:(_){},
+    child:Opacity(opacity:0,child:TextField(autofocus:desktopIme,controller:ime,focusNode:imeFocus,onTapOutside:(_){},
       decoration:null,showCursor:false,enableInteractiveSelection:false,enableSuggestions:false,
       autocorrect:false,enableIMEPersonalizedLearning:false,keyboardType:TextInputType.multiline,
       textInputAction:TextInputAction.newline,maxLines:null,style:const TextStyle(fontSize:1),
@@ -315,29 +321,36 @@ class _RemoteState extends State<_Remote>{
         tool(Icons.cancel_outlined,Msg.disconnect.text,(){cancelGesture();Navigator.pop(context);},color:const Color(0xffff908b)),
       ]))));
   }
-  void onKey(KeyEvent e){
-    if(e is KeyUpEvent||imeFocus.hasFocus)return;
+  KeyEventResult onKey(FocusNode node,KeyEvent e){
+    if(e is KeyUpEvent||typing||ModalRoute.of(context)?.isCurrent!=true)return KeyEventResult.ignored;
+    final editing=imeFocus.hasFocus;
+    if(editing&&!desktopIme)return KeyEventResult.ignored;
+    final composing=ime.value.composing;
+    if(editing&&composing.isValid&&!composing.isCollapsed)return KeyEventResult.skipRemainingHandlers;
     if(Platform.isWindows&&e.logicalKey==LogicalKeyboardKey.f11&&HardwareKeyboard.instance.isControlPressed){
-      setState(()=>fullscreen(!full));return;
+      setState(()=>fullscreen(!full));return KeyEventResult.handled;
     }
-    if(full&&e.logicalKey==LogicalKeyboardKey.escape){setState(()=>fullscreen(false));return;}
-    if(!ready || modeIndex==3 || zoom)return;
+    if(full&&e.logicalKey==LogicalKeyboardKey.escape){setState(()=>fullscreen(false));return KeyEventResult.handled;}
+    if(!ready || modeIndex==3 || zoom)return KeyEventResult.handled;
     final fn=RegExp(r'^F([1-9]|1[0-2])$').firstMatch(e.logicalKey.keyLabel);
-    if(fn!=null){send(7,111+int.parse(fn[1]!));return;}
-    if(e.logicalKey==LogicalKeyboardKey.tab&&HardwareKeyboard.instance.isAltPressed){send(13,9);return;}
-    final action={LogicalKeyboardKey.pageUp:33,LogicalKeyboardKey.pageDown:34,LogicalKeyboardKey.end:35,LogicalKeyboardKey.home:36,LogicalKeyboardKey.enter:13,LogicalKeyboardKey.tab:9,
+    if(fn!=null){send(7,111+int.parse(fn[1]!));return KeyEventResult.handled;}
+    if(e.logicalKey==LogicalKeyboardKey.tab&&HardwareKeyboard.instance.isAltPressed){send(13,9);return KeyEventResult.handled;}
+    final action={LogicalKeyboardKey.pageUp:33,LogicalKeyboardKey.pageDown:34,LogicalKeyboardKey.end:35,LogicalKeyboardKey.home:36,LogicalKeyboardKey.numpadEnter:13,LogicalKeyboardKey.enter:13,LogicalKeyboardKey.tab:9,
       LogicalKeyboardKey.escape:27,LogicalKeyboardKey.backspace:8,
       LogicalKeyboardKey.delete:46,LogicalKeyboardKey.arrowLeft:37,
       LogicalKeyboardKey.arrowRight:39,LogicalKeyboardKey.arrowUp:38,
       LogicalKeyboardKey.arrowDown:40}[e.logicalKey];
-    if(action!=null){send(7,action);return;}
+    if(action!=null){send(7,action);return KeyEventResult.handled;}
     if(HardwareKeyboard.instance.isControlPressed){
       final key=e.logicalKey.keyLabel.toUpperCase();
       if(key.length==1 && 'ACVXZYS'.contains(key))send(13,key.codeUnitAt(0));
-      return;
+      return KeyEventResult.handled;
     }
-    if(HardwareKeyboard.instance.isAltPressed)return;
+    if(HardwareKeyboard.instance.isAltPressed)return KeyEventResult.handled;
+    // Let Windows commit printable text through TextInput, once per edit.
+    if(editing)return KeyEventResult.skipRemainingHandlers;
     for(final unit in e.character?.codeUnits??const <int>[]){if(unit>=32)send(6,unit);}
+    return KeyEventResult.ignored;
   }
   Socket? socket;
   final layers=DesktopLayers();
@@ -578,6 +591,10 @@ class _RemoteState extends State<_Remote>{
   bool inputTags=false;
   int nextTag=0,frameTag=0,routeEpoch=0;
   String samplePath='';
+  String pathKey(Map<String,dynamic>? s){
+    final path=s?['Route']??'Unknown';
+    return path=='Relay'?'Relay ${s?['HomeDERP']??''}'.trim():path.toString();
+  }
   final inputTimes=<int,int>{};
   final feedbackMs=<int>[];
   String feedbackLabel(){
@@ -615,7 +632,7 @@ class _RemoteState extends State<_Remote>{
     if(proof!=null)burst!.add(proof);
     final status=_bridge?.read();
     final path=status?['Route'];
-    final key=monitor&&!config.hardware?'${path ?? "Unknown"}':'';
+    final key=monitor&&!config.hardware?pathKey(status):'';
     if(key!=samplePath){
       if(probeStart>=0)endProbe(Msg.probeFail.text);
       routeEpoch++;samplePath=key;lastFullFrame='';
@@ -659,7 +676,7 @@ class _RemoteState extends State<_Remote>{
     cancelGesture();
     await showModalBottomSheet<void>(context:context,isScrollControlled:true,useSafeArea:true,
       builder:(_)=>_SessionMenu(this));
-    if(mounted)keys.requestFocus();
+    if(mounted)focusRemote();
   }
   Future<ui.Image> decodeFrame(Uint8List data)async{
     final descriptor=await ui.ImmutableBuffer.fromUint8List(data);
@@ -783,7 +800,7 @@ class _RemoteState extends State<_Remote>{
             if(measuring){
               final done=(clock.elapsedMicroseconds-probeStart)~/1000;
               final received=(receivedUs-probeStart)~/1000;
-              final now=_bridge?.read()['Route']??'Unknown';
+              final now=pathKey(_bridge?.read());
               endProbe(now==samplePath
                 ? '$probeRoute · ${w}×$h · ${(bandBytes/1024).toStringAsFixed(1)} KiB\n${Msg.probeStages.text}\n$probeFirst / $received / $done ms'
                 : Msg.probeFail.text);
@@ -1007,7 +1024,7 @@ class _RemoteState extends State<_Remote>{
         FilledButton(onPressed:()=>Navigator.pop(c,value),child:Text(Msg.send.text))]));
     if(!mounted||text==null)return;
     batchOps((){for(final unit in text.codeUnits){send(6,unit);}});
-    }finally{typing=false;if(mounted)keys.requestFocus();}
+    }finally{typing=false;if(mounted)focusRemote();}
   }
   Widget desktop(ui.Image? img)=>Center(child:AspectRatio(aspectRatio:textureShown&&hw.id!=null&&hw.visible?hw.width/hw.height:img!.width/img.height,
     child:LayoutBuilder(builder:(context,size){
@@ -1031,7 +1048,7 @@ class _RemoteState extends State<_Remote>{
         onPointerHover:(e){if(modeIndex==0){panEdge(e.position);point(1,norm(e.localPosition));}},
         onPointerDown:(e){
           if(modeIndex==3)return;
-          invalidateFocus();if(!imeFocus.hasFocus)keys.requestFocus();
+          invalidateFocus();if(!imeFocus.hasFocus)focusRemote();
           touches.add(e.pointer);fingers[e.pointer]=e.position;
           if(pointer!=null||multi){
             if(dragging){send(9);dragging=false;}
@@ -1149,13 +1166,13 @@ class _RemoteState extends State<_Remote>{
         for(final e in {8:Msg.backspace.text,9:'Tab',13:Msg.enter.text,27:'Esc',37:'←',38:'↑',39:'→',40:'↓',46:Msg.remove.text}.entries)
           PopupMenuItem(value:e.key,child:Text(e.value))])
     ]),body:img==null&&!(textureShown&&hw.visible&&hw.id!=null)?Center(child:Text(status,style:const TextStyle(color:Colors.white))):
-      KeyboardListener(focusNode:keys,autofocus:true,onKeyEvent:onKey,child:Stack(fit:StackFit.expand,children:[
+      Focus(focusNode:keys,autofocus:!desktopIme,onKeyEvent:onKey,child:Stack(fit:StackFit.expand,children:[
         InteractiveViewer(key:viewport,transformationController:transform,panEnabled:zoom,scaleEnabled:zoom,maxScale:5,
           child:IgnorePointer(ignoring:locked,child:desktop(img))),
         if(clip!=null)Positioned(bottom:12,right:12,child:SafeArea(child:FilledButton.icon(
           style:FilledButton.styleFrom(backgroundColor:Colors.red.shade800),onPressed:saveClip,
           icon:const Icon(Icons.stop),label:Text('REC ${clip!.watch.elapsed.inSeconds}s')))),
-        if(mobileIme&&!locked)inputSurface(),
+        if((mobileIme||desktopIme)&&!locked)inputSurface(),
         if(full&&!Platform.isWindows)Positioned(right:8,top:8,child:SafeArea(child:Row(mainAxisSize:MainAxisSize.min,children:[
           if(!locked&&Platform.isAndroid)IconButton.filledTonal(onPressed:typeText,icon:const Icon(Icons.keyboard)),
           IconButton.filledTonal(onPressed:options,icon:const Icon(Icons.tune)),

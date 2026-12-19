@@ -43,6 +43,7 @@ type Node struct{
  ctx context.Context
  stop context.CancelFunc
  pathStop context.CancelFunc
+ trial lineTrial
  lineLock sync.Mutex
  lineCmd chan int
  pathSeq uint64

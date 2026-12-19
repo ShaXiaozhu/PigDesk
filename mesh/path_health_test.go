@@ -114,3 +114,19 @@ func TestRelayLineChoice(t *testing.T){
   for _,r:=range rows{t.Logf("public line %s warm ms=%d",r.Code,r.MS)}
  }
 }
+
+func TestRelayTrial(t *testing.T){
+ now:=time.Now()
+ for _,tc:=range []struct{samples []int;keep bool}{
+  {[]int{120,450,190},true},{[]int{399,398,360},false},{[]int{0,0,1},false},
+ }{
+  trial:=lineTrial{start:now,baseline:400,code:"tok"}
+  if done,_:=trial.done(now,"tok",50);done||trial.count!=0{t.Fatal("early")}
+  for i,ms:=range tc.samples{
+   done,keep:=trial.done(now.Add(time.Duration(7+i)*time.Second),"tok",ms)
+   if done!=(i==2)||done&&keep!=tc.keep{t.Fatal(tc)}
+  }
+ }
+ trial:=lineTrial{start:now,baseline:400,code:"tok"}
+ if done,keep:=trial.done(now.Add(time.Minute),"sin",60);!done||keep{t.Fatal("no switch")}
+}
