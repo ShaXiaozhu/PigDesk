@@ -177,3 +177,14 @@ func TestRelayOfficialMap(t *testing.T){
  for _,l:=range rows{if l.MS>0{good++};total+=l.Nodes}
  t.Logf("official map regions=%d endpoints=%d reached=%d first=%v scan=%v",len(rows),total,good,first,time.Since(start))
 }
+
+func TestRelayHistoryRotation(t *testing.T){
+ now:=time.Now()
+ h:=routeHistory{}
+ h.record([]RelayLine{{Code:"a",FrameMS:400},{Code:"b",FrameMS:250,Jitter:90},{Code:"c",FrameMS:275,Jitter:10},{Code:"d",tried:true}},now)
+ rows:=[]RelayLine{{Code:"a"},{Code:"d"},{Code:"b"},{Code:"c"},{Code:"e"},{Code:"f"},{Code:"home"}}
+ h.order(rows,"home",now)
+ for i,want:=range []string{"c","e","b","f","a","d","home"}{if rows[i].Code!=want||rows[i].FrameMS!=0{t.Fatal(rows)}}
+ h.order(rows,"home",now.Add(16*time.Minute))
+ if len(h)!=0{t.Fatal("old route retained")}
+}

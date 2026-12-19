@@ -23,6 +23,7 @@ type RelayLine struct{
  ID,MS int
  Code,Name string
  Nodes,FrameMS,Jitter int
+ tried bool
  endpoints []relayEndpoint
 }
 var publicDERP=regexp.MustCompile(`^derp[a-z0-9-]+\.tailscale\.com$`)
@@ -235,13 +236,16 @@ func(n *Node)compareFrames(ctx context.Context,ch chan int,rows []RelayLine,home
 func routeCost(a,b int)int{return max(a,b)+(max(a,b)-min(a,b))/2}
 func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home string,previous int,apply func(int)bool,limit int)string{
  var ref frameReply
- score:=func(code string)(int,int){
+ score:=func(code string,ceiling int)(int,int){
   var times [2]int
   for i:=range times{
    v,ok:=n.frameSample(ctx,ch,code)
    if !ok{return 0,0}
    if ref.size==0{ref=v}
    if !comparableFrame(ref,v){return 0,0}
+   // A second frame cannot rescue a candidate whose first sample
+   // alone already exceeds the winning cost. No one-sample winners.
+   if i==0&&ceiling>0&&v.ms>=ceiling{return 0,0}
    times[i]=v.ms
   }
   worst:=max(times[0],times[1])
@@ -254,10 +258,10 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
   return worst,routeCost(times[0],times[1])
  }
  if home==""||len(rows)<2{return "unsupported"}
- baseline,best:=score(home)
+ baseline,best:=score(home,0)
  if baseline==0{return "unsupported"}
  winner,current,tried,valid:=previous,previous,0,0
- for _,l:=range rows{
+ for index,l:=range rows{
   if ctx.Err()!=nil||tried>=limit{break}
   if l.Code==home||l.ID==previous{continue}
   n.mu.Lock()
@@ -267,8 +271,14 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
   if !relay{break}
   tried++
   current=l.ID
-  if !apply(current)||!n.stableHome(ctx,l.Code){continue}
-  ms,cost:=score(l.Code)
+  if !apply(current)||!n.stableHome(ctx,l.Code){
+   if ctx.Err()==nil{rows[index].tried=true}
+   continue
+  }
+  ceiling:=0
+  if limit<len(rows)-1{ceiling=best}
+  ms,cost:=score(l.Code,ceiling)
+  if ctx.Err()==nil{rows[index].tried=true}
   if ms>0{valid++}
   if frameWins(baseline,ms)&&cost<best{best=cost;winner=current}
  }
@@ -282,6 +292,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
  n.lineLock.Lock()
  defer n.lineLock.Unlock()
  lc,err:=n.server.LocalClient()
+ history:=routeHistory{}
  pinned:=0
  defer func(){
   if lc!=nil&&pinned!=0{preferLine(context.Background(),lc,0)}
@@ -309,6 +320,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
   notice:=""
   if err!=nil{lc,err=n.server.LocalClient()}
   if err!=nil{notice="map"}else if cmd==0||cmd== -4{
+   history=routeHistory{}
    if !apply(0){notice="switch"}
    manual=0
   }else{
@@ -360,7 +372,9 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       n.info.LineNotice=notice
       home=n.info.HomeDERP
       n.mu.Unlock()
+      history.order(rows,home,time.Now())
       notice=n.compareRoutes(cmp,ch,rows,home,pinned,apply,count)
+      history.record(rows,time.Now())
       stop()
       n.mu.Lock()
       n.cancelCompare=nil
@@ -377,5 +391,39 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
    if cmd== -4{n.nextCompare=time.Time{};n.info.Lines=nil}
   }
   n.mu.Unlock()
+ }
+}
+// Per connection only. Keep the strongest measured alternatives near the
+// front and rotate unseen regions into the remaining slots. Never use old
+// measurements to switch paths without another pair of comparable frames.
+type routeRecord struct{cost int;at time.Time}
+type routeHistory map[string]routeRecord
+func(h routeHistory)order(rows []RelayLine,home string,now time.Time){
+ for code,v:=range h{if now.Sub(v.at)>15*time.Minute{delete(h,code)}}
+ if len(h)==0{return}
+ var known,unseen,failed,active []RelayLine
+ for _,l:=range rows{
+  if l.Code==home{active=append(active,l);continue}
+  old,ok:=h[l.Code]
+  switch{
+  case !ok:unseen=append(unseen,l)
+  case old.cost==0:failed=append(failed,l)
+  default:known=append(known,l)
+  }
+ }
+ sort.SliceStable(known,func(i,j int)bool{return h[known[i].Code].cost<h[known[j].Code].cost})
+ // Interleave rather than repeatedly spending the full budget on the
+ // same regions with good HTTPS but poor cross-carrier delivery.
+ out:=rows[:0]
+ for len(known)>0||len(unseen)>0{
+  if len(known)>0{out=append(out,known[0]);known=known[1:]}
+  if len(unseen)>0{out=append(out,unseen[0]);unseen=unseen[1:]}
+ }
+ out=append(out,failed...)
+ copy(rows[len(out):],active)
+}
+func(h routeHistory)record(rows []RelayLine,now time.Time){
+ for _,l:=range rows{
+  if l.FrameMS>0{h[l.Code]=routeRecord{l.FrameMS+l.Jitter/2,now}}else if l.tried{h[l.Code]=routeRecord{0,now}}
  }
 }

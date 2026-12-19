@@ -127,3 +127,10 @@ func PigFrame(ticket,ms,size,w,h,q C.int){
  lock.Lock();defer lock.Unlock()
  if node!=nil{node.ReportFrame(int(ticket),int(ms),int(size),int(w),int(h),int(q))}
 }
+
+//export PigInk
+func PigInk(src *C.uchar,size C.int,dst *C.uchar,length C.int) C.int{
+ if src==nil||dst==nil||size<11||size>2097152||length<=0||length>6000000{return 0}
+ if mesh.DecodeInk(unsafe.Slice((*byte)(unsafe.Pointer(src)),int(size)),unsafe.Slice((*byte)(unsafe.Pointer(dst)),int(length))){return 1}
+ return 0
+}

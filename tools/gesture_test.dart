@@ -78,6 +78,27 @@ void main(){
    sentOps.clear();writeSizes.clear();
  });
 
+ testWidgets('slow first reply schedules an idle comparison with monitor off', (tester)async{
+   final screen=fixture();
+   await tester.pumpWidget(MaterialApp(home:screen));
+   final dynamic state=tester.state(find.byWidget(screen));
+   state.monitor=false;
+   state.ready=true;
+   state.reuseSupported=true;
+   state.adaptive=true;
+   state.config.hardware=false;
+   state.samplePath='Relay tok';
+   final int now=state.clock.elapsedMilliseconds;
+   state.inputTimes[20]=now-2400;
+   state.frameTag=20;
+   state.frameSubmitted(firstMs:now-12,receivedMs:now,series:'Relay');
+   expect(state.pendingRouteUntil,greaterThan(now));
+   expect(state.feedbackMs,isEmpty);
+   state.lineTick(<String,dynamic>{'Route':'Direct'});
+   expect(state.pendingRouteUntil,0);
+   await tester.pumpWidget(const SizedBox());
+ });
+
  testWidgets('feedback requires a matching frame and stable path', (tester)async{
    final screen=fixture();
    await tester.pumpWidget(MaterialApp(home:screen));

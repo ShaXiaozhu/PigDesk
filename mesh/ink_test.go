@@ -33,3 +33,16 @@ func TestRelayInk(t *testing.T){
   }
  }
 }
+
+func TestRelayInkPaced(t *testing.T){
+ p:=editorVideo()
+ p.bands.force=true
+ var r relayWriter
+ for _,enabled:=range []bool{false,true}{
+  p.bands.ink=enabled
+  start:=time.Now()
+  size,err:=r.bands(editorPacer{&wireSink{}},&videoWriter{},p)
+  if err!=nil{t.Fatal(err)}
+  t.Logf("independent full 4Mbps ink=%t bytes=%d elapsed=%v",enabled,size,time.Since(start))
+ }
+}

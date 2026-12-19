@@ -108,9 +108,34 @@ func DecodeInk(data,dst []byte)bool{
 }
 
 func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
+ f:=p.bands
+ if !f.ink{return r.legacyBand(img,p,y,rows)}
+ start:=time.Now()
+ end:=min(p.height,y+rows)
+ if p.height-end<16{end=p.height}
+ lo,hi:=y*img.Stride,end*img.Stride
+ src:=img.Pix[lo:hi]
+ dense:=!f.reuse||f.force||len(f.prior)!=len(img.Pix)||f.dirty&(1<<uint(y/rows))!=0
+ if !dense{
+  // Sampling only chooses a codec. Never use it to infer equality.
+  changed:=0
+  for i:=0;i<64;i++{
+   j:=(len(src)/4*i/64)*4
+   if binary.LittleEndian.Uint32(src[j:])!=binary.LittleEndian.Uint32(f.prior[lo+j:]){changed++}
+  }
+  dense=changed>=40
+ }
+ var data []byte
+ if dense{
+  data=r.ink.encode(src,p.width,end-y,y)
+  if len(data)>=1200&&len(data)*16<=p.width*(end-y){
+   return encodedBand{end:end,kind:20,data:data,started:start,finished:time.Now()}
+  }
+ }
  b:=r.legacyBand(img,p,y,rows)
- if !p.bands.ink||b.err!=nil||b.kind!=12&&b.kind!=13||len(b.data)<4096{return b}
- data:=r.ink.encode(img.Pix[y*img.Stride:b.end*img.Stride],p.width,b.end-y,y)
+ b.started=start
+ if b.err!=nil||b.kind!=12&&b.kind!=13||len(b.data)<4096{return b}
+ if !dense{data=r.ink.encode(src,p.width,end-y,y)}
  if data!=nil&&len(data)*10<=len(b.data)*9{b.kind=20;b.data=data}
  b.finished=time.Now()
  return b
