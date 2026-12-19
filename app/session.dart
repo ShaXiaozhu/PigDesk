@@ -57,6 +57,9 @@ class _SessionMenuState extends State<_SessionMenu>{
     final s=_bridge?.read()??<String,dynamic>{};
     final rows=(s['Lines'] as List?)??const [];
     final busy=s['LineBusy']==true;
+    final comparing=s['Comparing']==true;
+    final done=rows.where((r)=>r['MS']!=0).length;
+    final notice=s['LineNotice'];
     final manual=s['ManualLine']??0;
     final pref=s['PreferredLine']??0;
     final home=s['HomeDERP']??'';
@@ -79,17 +82,29 @@ class _SessionMenuState extends State<_SessionMenu>{
           ActionChip(avatar:manual==0?const Icon(Icons.check,size:16):null,label:Text(Msg.linesAuto.text),
             onPressed:busy?null:()=>run(0)),
         ]),
-        if(busy)const LinearProgressIndicator(),
-        if(lineRejected||s['LineError']==true)Text(Msg.linesFailed.text,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+        if(busy)...[
+          LinearProgressIndicator(value:rows.isEmpty?null:done/rows.length),
+          Text('${Msg.linesTest.text} · $done / ${rows.length}'),
+        ],
+        if(comparing)...[const LinearProgressIndicator(),Text(Msg.frameCompare.text)],
+        if(!busy&&rows.isNotEmpty&&done>0&&!rows.any((r)=>r['MS']>0))Text(Msg.noHttps.text),
+        if(!busy&&!comparing&&notice=='unsupported')Text(Msg.noFrame.text),
+        if(!busy&&!comparing&&notice=='unchanged')Text(Msg.noSwitch.text),
+        if(!busy&&!comparing&&notice=='compared')Text(Msg.frameCompared.text),
+        if(lineRejected||s['LineError']==true)Text(notice=='map'?Msg.lineMapError.text:notice=='switch'?Msg.lineSwitchError.text:Msg.linesFailed.text,style:TextStyle(color:Theme.of(context).colorScheme.error)),
         if(rows.isNotEmpty)SizedBox(height:min(280.0,rows.length*66.0),child:ListView.builder(
           primary:false,itemCount:rows.length,itemBuilder:(_,i){
             final r=rows[i];
             final int ms=r['MS'];
             return ListTile(contentPadding:EdgeInsets.zero,dense:true,
               title:Text("${r['Name']} · ${r['Code']} #${r['ID']}"),
-              subtitle:home==r['Code']?Text(Msg.lineHome.text):null,
+              subtitle:Text([
+                if(home==r['Code'])Msg.lineHome.text,
+                "HTTPS ${ms<0?Msg.lineTimeout.text:ms==0?'–':'$ms ms'}",
+                if(r['FrameMS']>0)"${Msg.frameScore.text} ${r['FrameMS']} ms",
+              ].join(' · ')),
               selected:pref==r['ID'],leading:Icon(pref==r['ID']?Icons.radio_button_checked:Icons.radio_button_off),
-              trailing:Text(ms<0?Msg.lineTimeout.text:ms==0?'–':'$ms ms'),
+              trailing:Text("×${r['Nodes']}"),
               onTap:busy?null:()=>run(r['ID'] as int));
           })),
       ]);

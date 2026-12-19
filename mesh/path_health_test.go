@@ -2,6 +2,8 @@ package mesh
 
 import (
  "context"
+ "encoding/json"
+ "io"
  "net/netip"
  "net/http/httptest"
  "net/http"
@@ -151,4 +153,26 @@ func TestRelayPartialScan(t *testing.T){
   <-ctx.Done();return -1
  },func(){progress++})
  if rows[0].MS!=20||progress<2{t.Fatal(rows,progress)}
+}
+
+func TestRelayOfficialMap(t *testing.T){
+ if os.Getenv("PIGDESK_LAB")!="1"{t.Skip()}
+ c:=http.Client{Timeout:6*time.Second}
+ res,err:=c.Get("https://login.tailscale.com/derpmap/default")
+ if err!=nil{t.Skip("official map unavailable")}
+ defer res.Body.Close()
+ if res.StatusCode!=200{t.Skip("map unavailable")}
+ var dm tailcfg.DERPMap
+ if err:=json.NewDecoder(io.LimitReader(res.Body,2<<20)).Decode(&dm);err!=nil{t.Fatal(err)}
+ rows:=relayLines(&dm)
+ if len(rows)==0{t.Fatal("no public regions")}
+ ctx,stop:=context.WithTimeout(context.Background(),6500*time.Millisecond);defer stop()
+ start:=time.Now()
+ first:=time.Duration(0)
+ scanLines(ctx,rows,measureEndpoint,func(){
+  if first==0{for _,l:=range rows{if l.MS>0{first=time.Since(start);break}}}
+ })
+ good,total:=0,0
+ for _,l:=range rows{if l.MS>0{good++};total+=l.Nodes}
+ t.Logf("official map regions=%d endpoints=%d reached=%d first=%v scan=%v",len(rows),total,good,first,time.Since(start))
 }

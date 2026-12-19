@@ -39,6 +39,23 @@ void main(){
    expect(bandProgress(576,720,1080,1000),0);
    expect(bandProgress(576,720,1080,500000),0);
  });
+ testWidgets('route frame request works without overlay and rejects stale tickets',(tester)async{
+   final screen=fixture();
+   await tester.pumpWidget(MaterialApp(home:screen));
+   final dynamic state=tester.state(find.byWidget(screen));
+   state.monitor=false;state.reuseSupported=true;state.adaptive=true;state.config.hardware=false;
+   state.lineTick(<String,dynamic>{'FrameTicket':3,'Route':'Relay'});
+   expect(state.lineTicket,3);
+   expect(state.probeStart,greaterThanOrEqualTo(0));
+   final id=state.probeId;
+   state.lineTick(<String,dynamic>{'FrameTicket':3,'Route':'Relay'});
+   expect(state.probeId,id);
+   state.lineTick(<String,dynamic>{'FrameTicket':0,'Route':'Direct'});
+   expect(state.lineTicket,0);
+   expect(state.probeStart,-1);
+   await tester.pumpWidget(const SizedBox());
+   sentOps.clear();writeSizes.clear();
+ });
  testWidgets('full frame test is bounded and cannot run twice', (tester)async{
    final screen=fixture();
    await tester.pumpWidget(MaterialApp(home:screen));

@@ -25,7 +25,7 @@ type RelayLine struct{
  Nodes,FrameMS int
  endpoints []relayEndpoint
 }
-var publicDERP=regexp.MustCompile(`^derp[0-9]+[a-z]*\.tailscale\.com$`)
+var publicDERP=regexp.MustCompile(`^derp[a-z0-9-]+\.tailscale\.com$`)
 
 func relayLines(dm *tailcfg.DERPMap)[]RelayLine{
  var out []RelayLine
@@ -106,8 +106,10 @@ func scanLines(ctx context.Context,rows []RelayLine,measure func(context.Context
  type task struct{i int;ep relayEndpoint}
  type result struct{i,ms int}
  var todo []task
- for j:=0;j<2;j++{
+ for j:=0;;j++{
+  before:=len(todo)
   for i,l:=range rows{if j<len(l.endpoints){todo=append(todo,task{i,l.endpoints[j]})}}
+  if len(todo)==before{break}
  }
  jobs:=make(chan task,len(todo))
  results:=make(chan result,len(todo))
@@ -155,6 +157,7 @@ func(n *Node)Line(cmd int)bool{
  n.mu.Lock()
  defer n.mu.Unlock()
  if n.lineCmd==nil||cmd< -4{return false}
+ if n.info.LineBusy&&cmd== -2&&n.info.LineNotice=="scan"{return true}
  if cmd< -2&&n.info.ManualLine!=0{return false}
  if cmd== -3&&(n.info.Route!="Relay"||n.info.LineBusy||n.info.Comparing||time.Now().Before(n.nextCompare)){return false}
  if n.info.LineBusy&&cmd!= -4{return false}
@@ -162,6 +165,7 @@ func(n *Node)Line(cmd int)bool{
  case n.lineCmd<-cmd:
   if n.cancelCompare!=nil{n.cancelCompare()}
   n.info.LineBusy=true;n.info.LineError=false;n.info.LineNotice=""
+  if cmd== -2||cmd== -3{n.info.LineNotice="scan"}
   return true
  default:return false
  }
@@ -240,6 +244,7 @@ func(n *Node)compareFrames(ctx context.Context,ch chan int,rows []RelayLine,home
  if home==""||len(rows)<2{return "unsupported"}
  best:=score(home)
  if best==0{return "unsupported"}
+ baseline:=best
  winner,current,tried,valid:=previous,previous,0,0
  for _,l:=range rows{
   if ctx.Err()!=nil||tried>=2{break}
@@ -251,7 +256,7 @@ func(n *Node)compareFrames(ctx context.Context,ch chan int,rows []RelayLine,home
   if !apply(current)||!n.stableHome(ctx,l.Code){continue}
   ms:=score(l.Code)
   if ms>0{valid++}
-  if frameWins(best,ms){best=ms;winner=current}
+  if frameWins(baseline,ms)&&ms<best{best=ms;winner=current}
  }
  if ctx.Err()!=nil{winner=previous}
  if current!=winner&&!apply(winner){return "switch"}
@@ -284,6 +289,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
   select{case <-ctx.Done():return;case cmd=<-ch:}
   if ctx.Err()!=nil{return}
   n.mu.Lock()
+  if cmd== -3{n.nextCompare=time.Now().Add(4*time.Minute)}
   manual:=n.info.ManualLine
   n.mu.Unlock()
   notice:=""
