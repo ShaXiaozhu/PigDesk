@@ -10,10 +10,12 @@ import(
 func TestRelayFrame159(t *testing.T){
  p:=editorVideo()
  p.bands.force,p.bands.ink,p.bands.lead=true,true,true
- for _,level:=range []int{3,4,5,6}{
+ for _,level:=range []int{3,6,0}{
   r:=relayWriter{spare:&relayWriter{}}
   for _,lane:=range []*relayWriter{&r,r.spare}{
+   if level==0{continue}
    lane.ink.z,_=zlib.NewWriterLevel(&lane.ink.out,level)
+   lane.ink.tail=lane.ink.z
   }
   var full,first []int
   size:=0

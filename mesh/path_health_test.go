@@ -298,6 +298,6 @@ func TestRelayConfirmFastCrossing(t *testing.T){
   }
   n.compareRoutes(ctx,ch,rows,"hkg",0,apply,1)
   cancel()
-  if (current==2)!=(last<=50)||rows[0].FrameMS!=last{t.Fatal(last,current,rows)}
+  if (current==2)!=(last<=50)||rows[0].Samples!=4||rows[0].FrameMS!=last||rows[0].Jitter!=last-44{t.Fatal(last,current,rows)}
  }
 }

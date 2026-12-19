@@ -22,7 +22,7 @@ type relayEndpoint struct{ host string; addrs []string }
 type RelayLine struct{
  ID,MS int
  Code,Name string
- Nodes,FrameMS,Jitter,FirstMS,Cost int
+ Nodes,FrameMS,Jitter,FirstMS,Cost,Samples int
  tried bool
  endpoints []relayEndpoint
 }
@@ -303,22 +303,28 @@ func measuredCost(a,b,x,y int)int{
 func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home string,previous int,apply func(int)bool,limit int)string{
  var ref frameReply
  score:=func(code string,ceiling int)(int,int){
-  var times,first [2]int
-  for i:=range times{
+  // Only label a fast route after four independent full refreshes.
+  // Keep the slowest sample and full jitter range, never the best pair.
+  count:=2
+  var low,high,firstLow,firstHigh int
+  for i:=0;i<count;i++{
    v,ok:=n.frameSample(ctx,ch,code)
    if !ok{return 0,0}
    if ref.size==0{ref=v}
    if !comparableFrame(ref,v){return 0,0}
-   // A second frame cannot rescue a candidate whose first sample
-   // alone already exceeds the winning cost. No one-sample winners.
-   if i==0&&ceiling>0&&v.ms+v.first/3>=ceiling{return 0,0}
-   times[i],first[i]=v.ms,v.first
+   if i==0{
+    if ceiling>0&&v.ms+v.first/3>=ceiling{return 0,0}
+    low,firstLow=v.ms,v.first
+   }
+   low,high=min(low,v.ms),max(high,v.ms)
+   firstLow,firstHigh=min(firstLow,v.first),max(firstHigh,v.first)
+   if i==1&&high<=50{count=4}
   }
-  cost:=measuredCost(times[0],times[1],first[0],first[1])
-  worst:=max(times[0],times[1])
+  cost:=measuredCost(low,high,firstLow,firstHigh)
+  worst:=high
   for i:=range rows{if rows[i].Code==code{
-   rows[i].Cost=cost;rows[i].FirstMS=max(first[0],first[1])
-   rows[i].FrameMS=worst;rows[i].Jitter=worst-min(times[0],times[1])
+   rows[i].Cost=cost;rows[i].FirstMS=firstHigh
+   rows[i].FrameMS=high;rows[i].Jitter=high-low;rows[i].Samples=count
   }}
   n.mu.Lock()
   if n.lineCmd==ch{n.info.Lines=append([]RelayLine(nil),rows...)}
@@ -360,25 +366,7 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
   ms,cost:=score(l.Code,ceiling)
   if ctx.Err()==nil{rows[index].tried=true}
   if ms>0{valid++}
-  wins:=frameWins(baseline,ms)
-  if !wins&&cost<best&&fastCrossing(baseline,ms){
-   // Confirm on the same route. Keep the slower result and both
-   // batches' peak first-strip delays when checking the winner.
-   prior:=rows[index]
-   confirm,second:=score(l.Code,best)
-   if confirm==0{continue}
-   ms=max(ms,confirm)
-   row:=&rows[index]
-   row.FirstMS=max(row.FirstMS,prior.FirstMS)
-   row.Jitter=ms-min(row.FrameMS-row.Jitter,prior.FrameMS-prior.Jitter)
-   row.FrameMS=ms
-   cost=max(cost,second,ms+row.Jitter/2+row.FirstMS/3)
-   row.Cost=cost
-   n.mu.Lock()
-   if n.lineCmd==ch{n.info.Lines=append([]RelayLine(nil),rows...)}
-   n.mu.Unlock()
-   wins=fastCrossing(baseline,ms)
-  }
+  wins:=frameWins(baseline,ms)||fastCrossing(baseline,ms)
   if wins&&cost<best{best=cost;winner=current}
  }
  // A budget or an interaction should preserve completed wins. No
@@ -479,14 +467,15 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
      if n.lineCmd!=ch||ctx.Err()!=nil{n.mu.Unlock();return}
      n.nextCompare=time.Now().Add(4*time.Minute)
      if manual==0&&n.info.Route=="Relay"&&len(ch)==0&&(cmd== -2||time.Since(n.lastInput)>=3*time.Second){
-      budget,count:=4*time.Minute,len(rows)-1
+      home=n.info.HomeDERP
+      budget,count:=4*time.Minute,len(rows)
+      if pinned!=0||home==n.info.ProbeRegion||n.info.ProbeRegion==""{count--}
       if cmd== -3{budget,count=100*time.Second,min(6,count)}
       n.info.LineTried,n.info.LineTotal=0,count
       cmp,stop:=context.WithTimeout(ctx,budget)
       n.cancelCompare=stop
       n.info.LineBusy=false;n.info.Comparing=true
       n.info.LineNotice=notice
-      home=n.info.HomeDERP
       longPath:=detour||n.info.PathMS>=300
       n.mu.Unlock()
       prioritizeForPath(rows,home,longPath)

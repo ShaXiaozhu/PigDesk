@@ -6,7 +6,7 @@ import(
  "encoding/json"
  "encoding/binary"
  "io"
- "image"
+ "compress/zlib"
  "net/http"
  "testing"
  "time"
@@ -68,38 +68,31 @@ func regionalLab(t *testing.T){
  if json.NewDecoder(io.LimitReader(res.Body,2<<20)).Decode(&dm)!=nil{return}
  p:=editorVideo()
  p.bands.ink,p.bands.force,p.bands.lead=true,true,true
- var w relayWriter
+ // Compare the same independent image on a single warm connection.
+ // Reverse order on the second endpoint and include both cold and
+ // warm congestion windows. No screen cache and no decoding here.
  var frames [][]byte
- for i:=0;i<2;i++{
+ for _,old:=range []bool{true,false}{
+  w:=relayWriter{spare:&relayWriter{}}
+  if old{
+   for _,lane:=range []*relayWriter{&w,w.spare}{
+    lane.ink.tail,_=zlib.NewWriterLevel(&lane.ink.out,3)
+   }
+  }
   sink:=&wireSink{}
   if _,e:=w.bands(sink,&videoWriter{},p);e!=nil{t.Fatal(e)}
   frames=append(frames,sink.payload.Bytes())
-  for j:=0;j<len(p.bands.pixels);j+=4{p.bands.pixels[j]^=255}
- }
- // Alternate old and new payloads on both warm connections in each region.
- // Both use the same 48 px scroll, quality, framing and compression.
- var pans [][]byte
- before,after:=panSurface(0),panSurface(1)
- for _,compact:=range []bool{false,true}{
-  var out bytes.Buffer
-  a:=tileAtlas{compact:compact}
-  if !a.scroll(&out,after,before,1920,1080,86,image.Rect(0,0,1920,1080),1920*1080){t.Fatal("pan")}
-  kind,packet:=w.pack(11,out.Bytes()[2:])
-  sink:=&wireSink{}
-  if e:=(&videoWriter{}).send(sink,kind,packet);e!=nil{t.Fatal(e)}
-  pans=append(pans,sink.payload.Bytes())
  }
  for _,r:=range relayLines(&dm){
-  if r.Code!="sin"&&r.Code!="tok"&&r.Code!="lax"&&r.Code!="sea"{continue}
+  if r.Code!="hkg"&&r.Code!="sin"&&r.Code!="tok"&&r.Code!="lax"&&r.Code!="sea"{continue}
   for k,ep:=range r.endpoints[:min(2,len(r.endpoints))]{
    if ctx.Err()!=nil{return}
    limit,stop:=context.WithTimeout(ctx,6500*time.Millisecond)
-   samples:=append(frames,pans[k],pans[1-k])
+   samples:=[][]byte{frames[k],frames[1-k],frames[1-k],frames[k]}
    pair,e:=sampleRelay(limit,ep,samples)
    stop()
    if e!=nil{t.Log("regional sample unavailable",ep.host,e);continue}
-   t.Logf("regional sample scroll %s %s bytes=%d -> %d ms=%d -> %d",r.Code,ep.host,len(pans[0]),len(pans[1]),pair[2+k].Milliseconds(),pair[3-k].Milliseconds())
-   t.Logf("regional sample %s %s verified=%d+%d ms=%d,%d",r.Code,ep.host,len(frames[0]),len(frames[1]),pair[0].Milliseconds(),pair[1].Milliseconds())
+   t.Logf("regional full %s %s bytes=%d -> %d us=%d,%d -> %d,%d",r.Code,ep.host,len(frames[0]),len(frames[1]),pair[k].Microseconds(),pair[3-k].Microseconds(),pair[1-k].Microseconds(),pair[2+k].Microseconds())
   }
  }
 }
