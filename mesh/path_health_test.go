@@ -204,3 +204,16 @@ func TestRelayRegional(t *testing.T){
  if rows[1].Code!="sin"||rows[2].Code!="hkg"||rows[3].Code!="tpe"||rows[4].Code!="cn-szx"{t.Fatal(rows)}
  if measuredCost(400,400,100,360)<=measuredCost(405,405,150,150){t.Fatal("unstable first reply won")}
 }
+
+func TestRelayLondonDetour(t *testing.T){
+ rows:=[]RelayLine{{Code:"lhr",MS:120},{Code:"fra",MS:125},{Code:"nyc",MS:130},{Code:"hkg",MS:210}}
+ prioritizeForPath(rows,"lhr",true)
+ if rows[0].Code!="hkg"{t.Fatal(rows)}
+ dm:=&tailcfg.DERPMap{Regions:map[int]*tailcfg.DERPRegion{20:{RegionID:20,RegionCode:"hkg",Nodes:[]*tailcfg.DERPNode{{HostName:"derp20a.tailscale.com"}}}}}
+ if !allowedPair(dm,20)||allowedPair(dm,9)||allowedPair(nil,20){t.Fatal("map validation")}
+ dm.Regions[20].Avoid=true
+ if allowedPair(dm,20){t.Fatal("avoided region")}
+ ch:=make(chan int,1)
+ offerPair(ch,20);offerPair(ch,0);offerPair(ch,1000)
+ if <-ch!=0{t.Fatal("stale preference")}
+}

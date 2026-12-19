@@ -1,3 +1,4 @@
+import 'dart:typed_data' show Uint8List;
 import 'dart:convert' show base64Decode;
 import 'package:pigdesk/main.dart';
 import 'package:flutter/material.dart';
@@ -5,6 +6,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ test('revisit restores exact bytes and rejects invalid references',(){
+   final cache=RelayStrips();
+   final ref=Uint8List.fromList([7]);
+   expect(()=>cache.read(ref),throwsFormatException);
+   final packet=Uint8List(130)..[0]=7..[1]=20..[129]=55;
+   cache.read(packet);
+   packet[129]=9;
+   final (kind,data)=cache.read(ref);
+   expect(kind,20);expect(data.last,55);
+   expect(()=>cache.read(Uint8List.fromList([24])),throwsFormatException);
+   packet[1]=19;
+   expect(()=>cache.read(packet),throwsFormatException);
+ });
  testWidgets('Windows composition, commit and hardware shortcuts', (tester)async{
    windowsInputTest=true;
    addTearDown((){windowsInputTest=false;sentOps.clear();writeSizes.clear();});

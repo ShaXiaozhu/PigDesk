@@ -76,6 +76,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  n.mu.Unlock()
  alert:=pathAlert{wake:make(chan struct{},1)}
  defer n.reversePath(peer,id,alert.wake)()
+ pairs,endPairs:=n.pairedSession(peer,id)
+ defer endPairs()
  defer func(){n.mu.Lock();n.active=false;n.info.Channel=0;n.info.Pending=0;n.inbox=nil;n.outbox=nil;n.mu.Unlock()}()
  if _,e:=c.Write([]byte{1});e!=nil{return}
  c.SetDeadline(time.Time{})
@@ -158,6 +160,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // The existing PNG prelude is a no-op for v147 once negotiated.
     // Reserve display 255 (not a valid index) for one tagged full refresh.
     if b[4]==25{
+     if b[1]==251&&valid&&wantReuse{offerPair(pairs,int(binary.BigEndian.Uint16(b[2:]))) }
      if b[1]==254&&b[2]==5&&b[3]==0&&wantReuse{allowRevisit=true}
      if b[1]==254&&b[2]==4&&b[3]==0&&wantReuse{allowInk=true}
      if b[1]==254&&b[2]==3&&b[3]==0&&wantReuse{allowSparse=true}
