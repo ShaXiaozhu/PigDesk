@@ -12,7 +12,7 @@ import (
 )
 
 func TestRelayAsia160(t *testing.T){
- if os.Getenv("PIGDESK_ASIA_PROBE")!="1"{t.Skip()}
+ if os.Getenv("RUNNER_OS")!="Windows"||os.Getenv("GITHUB_REF_NAME")!="test/relay-161"{t.Skip()}
  c:=&http.Client{Timeout:8*time.Second}
  get:=func(path string,v any)bool{
   r,e:=c.Get("https://api.globalping.io/v1/"+path)
@@ -71,17 +71,17 @@ func TestRelayPlanes160(t *testing.T){
   for mode:=0;mode<4;mode++{
    shuffled:=bytes.Clone(raw)
    for j:=0;j<3;j++{
-    var prev byte
+
     for i:=0;i<n;i++{
      v:=raw[start+i*3+j]
-     if mode>=2{v,prev=v-prev,v}
+     if mode>=2&&j!=1{v-=raw[start+i*3+1]}
      if mode%2==1{shuffled[start+j*n+i]=v}else{shuffled[start+3*i+j]=v}
     }
    }
    var b bytes.Buffer
    z,_:=zlib.NewWriterLevel(&b,6);z.Write(shuffled);z.Close()
-   sizes[mode]+=b.Len()+14
+   sizes[mode]+=b.Len()+14; if y==0{t.Log("planes161 first",mode,b.Len(),n)}
   }
  }
- t.Log("planes160 baseline planar delta both",sizes)
+ t.Log("planes161 baseline planar green both",sizes)
 }
