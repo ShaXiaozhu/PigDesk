@@ -66,10 +66,12 @@ func prioritizeForPath(rows []RelayLine,home string,longPath bool){
  // A local RTT ranking can hide the best cross-carrier return path.
  // Reserve one slot per coast, keeping the faster region within each
  // group first. Do not select a winner from these local samples.
- for _,group:=range [][]string{{"tok","sin"},{"lax","sea"}}{
+ for _,group:=range [][]string{{"tok","sin"},{"lax","sea","sfo"}}{
   for j:=at;j<len(rows);j++{
    l:=rows[j]
-   if l.Code==home||l.Code!=group[0]&&l.Code!=group[1]{continue}
+   match:=false
+   for _,code:=range group{if l.Code==code{match=true;break}}
+   if l.Code==home||!match{continue}
    if l.MS<0||l.MS>280{continue}
    copy(rows[at+1:j+1],rows[at:j])
    rows[at]=l;at++
@@ -265,6 +267,11 @@ func comparableFrame(a,b frameReply)bool{
  return a.w==b.w&&a.h==b.h&&a.q==b.q&&a.size>0&&b.size>0&&max(a.size,b.size)<=min(a.size,b.size)*5/4
 }
 func frameWins(old,next int)bool{return next>0&&next+25<=old&&next*10<=old*9}
+// For a smaller gain across 50 ms require four comparable frames,
+// a minimum 12 ms gain, and at least 20% improvement.
+func fastCrossing(old,next int)bool{
+ return old>50&&next>0&&next<=50&&old-next>=12&&next*5<=old*4
+}
 func(n *Node)stableHome(ctx context.Context,code string)bool{
  ticks:=time.NewTicker(400*time.Millisecond);defer ticks.Stop()
  limit:=time.NewTimer(8*time.Second);defer limit.Stop()
@@ -322,7 +329,9 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
  n.mu.Lock()
  // The phone can already be on Hong Kong while the PC still uses
  // London. Compare the paired home against the original asymmetric path.
- pairHome:=previous==0&&(nearby(home)||pacific(home))&&n.info.ProbeRegion!=""&&n.info.ProbeRegion!=home
+ canPair:=false
+ for _,l:=range rows{if l.Code==home{canPair=pairable(l);break}}
+ pairHome:=previous==0&&canPair&&n.info.ProbeRegion!=""&&n.info.ProbeRegion!=home
  n.mu.Unlock()
  if pairHome{
   for i,l:=range rows{if l.Code==home{
@@ -351,7 +360,26 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
   ms,cost:=score(l.Code,ceiling)
   if ctx.Err()==nil{rows[index].tried=true}
   if ms>0{valid++}
-  if frameWins(baseline,ms)&&cost<best{best=cost;winner=current}
+  wins:=frameWins(baseline,ms)
+  if !wins&&cost<best&&fastCrossing(baseline,ms){
+   // Confirm on the same route. Keep the slower result and both
+   // batches' peak first-strip delays when checking the winner.
+   prior:=rows[index]
+   confirm,second:=score(l.Code,best)
+   if confirm==0{continue}
+   ms=max(ms,confirm)
+   row:=&rows[index]
+   row.FirstMS=max(row.FirstMS,prior.FirstMS)
+   row.Jitter=ms-min(row.FrameMS-row.Jitter,prior.FrameMS-prior.Jitter)
+   row.FrameMS=ms
+   cost=max(cost,second,ms+row.Jitter/2+row.FirstMS/3)
+   row.Cost=cost
+   n.mu.Lock()
+   if n.lineCmd==ch{n.info.Lines=append([]RelayLine(nil),rows...)}
+   n.mu.Unlock()
+   wins=fastCrossing(baseline,ms)
+  }
+  if wins&&cost<best{best=cost;winner=current}
  }
  // A budget or an interaction should preserve completed wins. No
  // incomplete sample is allowed to count, even if it arrived quickly.
