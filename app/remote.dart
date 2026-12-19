@@ -921,7 +921,7 @@ class _RemoteState extends State<_Remote>{
           if(bandRow==0){
             usesPrior=false;
             bandHeaderUs=headerUs;bandBytes=0;firstPieceMs=receivedUs~/1000;
-            if(measuring)probeFirst=(receivedUs-probeStart)~/1000;
+            if(measuring)probeFirst=(receivedUs-probeStart+999)~/1000;
           }
           bandBytes+=length+4;
           final watch=Stopwatch()..start();
@@ -959,8 +959,8 @@ class _RemoteState extends State<_Remote>{
             hasBandReference=true;send(0);
             final manual=measuring;
             if(measuring){
-              final done=(clock.elapsedMicroseconds-probeStart)~/1000;
-              final received=(receivedUs-probeStart)~/1000;
+              final done=(clock.elapsedMicroseconds-probeStart+999)~/1000;
+              final received=(receivedUs-probeStart+999)~/1000;
               final now=pathKey(_bridge?.read());
               endProbe(now==samplePath
                 ? '$probeRoute · ${w}×$h · ${(bandBytes/1024).toStringAsFixed(1)} KiB\n${Msg.probeStages.text}\n$probeFirst / $received / $done ms'
