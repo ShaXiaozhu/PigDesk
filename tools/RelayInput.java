@@ -63,6 +63,7 @@ public class RelayInput {
    int passes=live?(region.startsWith("HKG")?7:region.equals("NYC")?11:23):15;
    byte[][] saved=new byte[24][];
    int extra=region.startsWith("HKG")?3:0;
+   int[] planarBase=null;
    for(int pass=0;pass<passes+extra;pass++){
     int masks=0;
     if(live&&pass==passes-2)reference[3]=frame.clone();
@@ -167,6 +168,10 @@ public class RelayInput {
      y+=b.getHeight();
      b.recycle();
      cpu+=System.nanoTime()-last;
+    }
+    if(live&&pass>=passes-6&&pass<passes-2){
+     if((pass-(passes-6))%2==0)planarBase=frame.clone();
+     else if(!Arrays.equals(planarBase,frame))throw new AssertionError("planar pixels");
     }
     if(pass==passes)reference[0]=frame.clone();
     if(pass==passes+2&&(total>64||!Arrays.equals(reference[0],frame)))throw new AssertionError("return pixels");

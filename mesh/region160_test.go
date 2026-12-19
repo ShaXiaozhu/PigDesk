@@ -12,7 +12,7 @@ import (
 )
 
 func TestRelayAsia160(t *testing.T){
- if os.Getenv("PIGDESK_ASIA_PROBE")!="1"{t.Skip()}
+ if os.Getenv("GITHUB_REF_NAME")!="test/relay-160"||os.Getenv("RUNNER_OS")!="Windows"{t.Skip()}
  c:=&http.Client{Timeout:8*time.Second}
  get:=func(path string,v any)bool{
   r,e:=c.Get("https://api.globalping.io/v1/"+path)
@@ -33,9 +33,8 @@ func TestRelayAsia160(t *testing.T){
  }
  t.Log("Asia networks",len(seen["CN"]),len(seen["HK"]),len(seen["TW"]))
  var locations []map[string]any
- for _,cc:=range []string{"CN","HK","TW"}{
-  if len(seen[cc])==0{continue}
-  locations=append(locations,map[string]any{"country":cc,"limit":map[string]int{"CN":6,"HK":1,"TW":1}[cc]})
+ for _,asn:=range []int{9808,56041,56047,56048,24445,4134,4812,23650,4837,17621}{
+  if seen["CN"][asn]{locations=append(locations,map[string]any{"country":"CN","asn":asn,"limit":1})}
  }
  if len(locations)==0{return}
  // Use only the public HTTPS latency endpoint. No user or peer data.
@@ -46,10 +45,11 @@ func TestRelayAsia160(t *testing.T){
   var ref struct{ID string}
   body,_:=io.ReadAll(io.LimitReader(r.Body,1024));r.Body.Close()
   if json.Unmarshal(body,&ref)!=nil||ref.ID==""{t.Log("Asia service",r.StatusCode,string(body));return}
-  for i:=0;i<8;i++{
+  for i:=0;i<14;i++{
    time.Sleep(time.Second)
    var report struct{Status string;Results []struct{Probe location;Result struct{Status string;StatusCode int;Timings map[string]float64}}}
-   if !get("measurements/"+ref.ID,&report)||report.Status!="finished"{continue}
+   if !get("measurements/"+ref.ID,&report){return}
+   if i<13&&report.Status!="finished"{continue}
    for _,v:=range report.Results{t.Log("Asia HTTPS",host,v.Probe.Country,v.Probe.City,v.Probe.ASN,v.Result.Status,v.Result.StatusCode,v.Result.Timings)}
    break
   }
