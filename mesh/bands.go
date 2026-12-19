@@ -15,6 +15,7 @@ import (
 // finishes. Every band starts on a JPEG MCU boundary. One ACK per image.
 type bandFrame struct{ pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
+ packet []byte
  spare *relayWriter
  flat,legacy,predict flatPNG
  lossless screenPNG
@@ -64,7 +65,7 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
   }
   more:=band.end<p.height
   err:=band.err
-  if err==nil{err=wire.send(c,band.kind,band.data)}
+  if err==nil{err=r.sendBand(c,wire,band.kind,band.data)}
   if err!=nil{
    if more{<-ready[1-i]}
    return total,err
@@ -174,4 +175,19 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   }
   if predicted!=nil&&len(predicted)<len(data){kind,data=12,predicted}
   return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
+}
+
+// Common desktop bands fit in one bounded write. Keep the old prefix
+// path for very large images so their first bytes can leave promptly.
+// Only the ordered sender touches packet, never the encoder workers.
+func(r *relayWriter)sendBand(c net.Conn,wire *videoWriter,kind byte,data []byte)error{
+ if len(data)<=8192||len(data)>32768{return wire.send(c,kind,data)}
+ if r.packet==nil{r.packet=make([]byte,32772)}
+ b:=r.packet[:4+len(data)]
+ binary.BigEndian.PutUint32(b,uint32(len(data)))
+ b[0]=kind
+ copy(b[4:],data)
+ c.SetWriteDeadline(time.Now().Add(10*time.Second))
+ _,err:=c.Write(b)
+ return err
 }

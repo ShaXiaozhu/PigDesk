@@ -28,3 +28,18 @@ func TestRelayPredict(t *testing.T){
   }
  }
 }
+
+func TestRelayBandWrite(t *testing.T){
+ var r relayWriter
+ var wire videoWriter
+ for _,n:=range []int{8192,8193,32768,32769,9000,37}{
+  for _,k:=range []byte{12,13}{
+   var previous,current wireSink
+   data:=bytes.Repeat([]byte{byte(n)},n)
+   if err:=wire.send(&previous,k,data);err!=nil{t.Fatal(err)}
+   if err:=r.sendBand(&current,&wire,k,data);err!=nil{t.Fatal(err)}
+   if !bytes.Equal(previous.payload.Bytes(),current.payload.Bytes()){t.Fatal("wire mismatch",n)}
+   if n<=32768&&current.calls!=1{t.Fatal("fragmented band",n)}
+  }
+ }
+}
