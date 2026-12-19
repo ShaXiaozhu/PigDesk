@@ -22,7 +22,7 @@ import (
 )
 
 // Test-only pair with fresh node identities, no user tailnet, no real
-// desktop. Bound the relay workload to 41 synthetic 1080p frames.
+// desktop. Bound the relay workload to 55 synthetic 1080p frames.
 type labPeer struct{
  k key.NodePrivate
  remote key.NodePublic
@@ -70,7 +70,8 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
  if os.Getenv("PIGDESK_LIVE_LAB")!="1"{return}
  ctx,cancel:=context.WithTimeout(context.Background(),25*time.Second)
  defer cancel()
- if region=="HKG"{
+ if len(region)==4&&region[:3]=="HKG"{
+  index:=int(region[3]-'1')
   count=7
   url=""
   client:=http.Client{Timeout:4*time.Second}
@@ -80,7 +81,7 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
   var dm tailcfg.DERPMap
   if json.NewDecoder(io.LimitReader(res.Body,2<<20)).Decode(&dm)!=nil{return}
   for _,l:=range relayLines(&dm){
-   if l.Code=="hkg"&&len(l.endpoints)>0{url="https://"+l.endpoints[0].host+"/derp";break}
+   if l.Code=="hkg"&&index>=0&&index<len(l.endpoints){url="https://"+l.endpoints[index].host+"/derp";t.Log(region,"endpoint",url);break}
   }
   if url==""{t.Log("HKG relay unavailable");return}
  }

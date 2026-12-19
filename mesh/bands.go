@@ -17,8 +17,9 @@ type bandFrame struct{
  stale func()bool
  rollback func()
  aborted bool
- lead,ink,sparse bool; dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
+ revisit,lead,ink,sparse bool; dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
+ store stripStore
  sparse sparseWriter
  ink inkWriter
  packet []byte
@@ -93,6 +94,7 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
    p.bands.aborted=true
    return total,nil
   }
+  if err==nil&&p.bands.revisit&&!p.bands.force{band.kind,band.data=r.store.wrap(band.kind,band.data)}
   if err==nil{err=r.sendBand(c,wire,band.kind,band.data)}
   if err!=nil{
    if more{<-ready[1-i]}

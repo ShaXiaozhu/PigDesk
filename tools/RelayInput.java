@@ -60,7 +60,7 @@ public class RelayInput {
    }
    int[] frame=new int[1920*1080];
    int[][] reference=new int[4][];
-   int passes=live?(region.equals("HKG")?7:region.equals("NYC")?11:23):15;
+   int passes=live?(region.startsWith("HKG")?7:region.equals("NYC")?11:23):15;
    for(int pass=0;pass<passes;pass++){
     int masks=0;
     if(live&&pass==passes-2)reference[3]=frame.clone();
@@ -166,7 +166,7 @@ public class RelayInput {
   long[] times=new long[20];
   for(int i=0;i<times.length;i++)times[i]=sample();
   editor("");
-  for(String region:new String[]{"Tokyo","NYC","HKG"})try{editor(region);}catch(IOException e){System.out.println(region+" relay incomplete "+e);}
+  for(String region:new String[]{"Tokyo","NYC","HKG1","HKG2","HKG3"})try{editor(region);}catch(IOException e){System.out.println(region+" relay incomplete "+e);}
   Arrays.sort(times);
   if(times[10]>=500000)throw new AssertionError("input waiting for video credit");
   System.out.println("ADB synthetic click-to-decode us, delayed credit 560ms median="+(times[9]+times[10])/2+" p95="+times[18]);
