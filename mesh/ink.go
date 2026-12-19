@@ -115,6 +115,28 @@ func DecodeInk(data,dst []byte)bool{
 func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
  f:=p.bands
  if !f.ink{return r.legacyBand(img,p,y,rows)}
+ if f.revisit&&!f.force&&p.screenPNG{
+  start:=time.Now()
+  end:=min(p.height,y+rows)
+  if p.height-end<16{end=p.height}
+  lo,hi:=y*img.Stride,end*img.Stride
+  src:=img.Pix[lo:hi]
+  // Keep the cheap unchanged-strip marker ahead of a cache lookup.
+  clean:=f.reuse&&len(f.prior)==len(img.Pix)&&f.dirty&(1<<uint(y/rows))==0
+  if len(src)<=1536*1024&&(!clean||!bytes.Equal(src,f.prior[lo:hi])){
+   if kind,data:=r.history.lookup(src,y,p.width,p.quality);kind!=0{
+    return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
+   }
+   b:=r.freshBand(img,p,y,rows)
+   r.history.remember(src,y,p.width,p.quality,b)
+   b.started=start;b.finished=time.Now()
+   return b
+  }
+ }
+ return r.freshBand(img,p,y,rows)
+}
+func(r *relayWriter)freshBand(img *image.RGBA,p video,y,rows int)encodedBand{
+ f:=p.bands
  start:=time.Now()
  end:=min(p.height,y+rows)
  if p.height-end<16{end=p.height}

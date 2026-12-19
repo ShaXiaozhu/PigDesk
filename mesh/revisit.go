@@ -25,3 +25,32 @@ func(s *stripStore)wrap(kind byte,data []byte)(byte,[]byte){
  s.scratch=append(s.scratch,s.slots[i]...)
  return 21,s.scratch
 }
+
+// One small ring per encoding lane. Reuse only complete independent
+// strips after comparing every source byte. Never reuse patches, dirty
+// references, other quality settings, or route measurement frames.
+type rawBand struct{
+ y,width,quality int
+ pixels,packet []byte
+ kind byte
+}
+type bandHistory struct{
+ recent [8]rawBand
+ next int
+}
+func(h *bandHistory)lookup(src []byte,y,w,q int)(byte,[]byte){
+ for i:=range h.recent{
+  s:=&h.recent[i]
+  if s.y==y&&s.width==w&&s.quality==q&&bytes.Equal(src,s.pixels){return s.kind,s.packet}
+ }
+ return 0,nil
+}
+func(h *bandHistory)remember(src []byte,y,w,q int,b encodedBand){
+ if b.err!=nil||b.kind!=12&&b.kind!=13&&b.kind!=20||len(b.data)<128||len(b.data)>131072||len(src)>1536*1024{return}
+ s:=&h.recent[h.next]
+ h.next=(h.next+1)%len(h.recent)
+ s.y,s.width,s.quality,s.kind=y,w,q,b.kind
+ if len(src)>cap(s.pixels){s.pixels=make([]byte,len(src))}
+ s.pixels=append(s.pixels[:0],src...)
+ s.packet=append(s.packet[:0],b.data...)
+}

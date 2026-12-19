@@ -40,3 +40,19 @@ func TestRelayBoundedClick159(t *testing.T){
  w.push(11,1000,true,time.Now())
  if inputSlot(g,&w,time.Second)!=time.Second/60{t.Fatal("queue bypass")}
 }
+
+func TestRelayExactHistory159(t *testing.T){
+ var h bandHistory
+ src:=make([]byte,4096)
+ data:=make([]byte,256)
+ h.remember(src,96,128,86,encodedBand{kind:20,data:data})
+ data[0]=4
+ if k,d:=h.lookup(src,96,128,86);k!=20||d[0]!=0{t.Fatal("packet ownership")}
+ for _,args:=range [][3]int{{0,128,86},{96,64,86},{96,128,68}}{
+  if _,d:=h.lookup(src,args[0],args[1],args[2]);d!=nil{t.Fatal("wrong geometry or quality")}
+ }
+ src[len(src)-1]=1
+ if _,d:=h.lookup(src,96,128,86);d!=nil{t.Fatal("stale pixel")}
+ h.remember(src,96,128,86,encodedBand{kind:18,data:data})
+ if _,d:=h.lookup(src,96,128,86);d!=nil{t.Fatal("dependent strip")}
+}

@@ -13,11 +13,11 @@ import(
  "tailscale.com/tailcfg"
 )
 
-// Opt in via PIGDESK_FLEET=1 or the dedicated hosted runner branch. Keep source addresses
+// Opt in via PIGDESK_FLEET=1. Keep source addresses
 // out of logs. Two independently encoded full frames, then reverse them
 // on the same warm transport; never send a real desktop or device ID.
 func TestRelayFleet(t *testing.T){
- if os.Getenv("PIGDESK_FLEET")!="1"&&(os.Getenv("GITHUB_REF_NAME")!="test/relay-159"||os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted"){t.Skip()}
+ if os.Getenv("PIGDESK_FLEET")!="1"{t.Skip()}
  c:=http.Client{Timeout:7*time.Second}
  if r,e:=c.Get("https://www.cloudflare.com/cdn-cgi/trace");e==nil{
   b,_:=io.ReadAll(io.LimitReader(r.Body,4096));r.Body.Close()
