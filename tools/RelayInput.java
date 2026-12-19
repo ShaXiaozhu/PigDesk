@@ -61,7 +61,9 @@ public class RelayInput {
    int[] frame=new int[1920*1080];
    int[][] reference=new int[4][];
    int passes=live?(region.startsWith("HKG")?7:region.equals("NYC")?11:23):15;
-   for(int pass=0;pass<passes;pass++){
+   byte[][] saved=new byte[24][];
+   int extra=region.startsWith("HKG")?3:0;
+   for(int pass=0;pass<passes+extra;pass++){
     int masks=0;
     if(live&&pass==passes-2)reference[3]=frame.clone();
     if(live&&pass==passes-1)frame=reference[3].clone();
@@ -78,6 +80,14 @@ public class RelayInput {
      last=System.nanoTime();
      if(y==0)first=last;
      total+=size+4;
+     if(kind==21){
+      int slot=data[0]&255;
+      if(pass<passes||slot>=saved.length)throw new AssertionError("bad replay");
+      if(size>1)saved[slot]=Arrays.copyOfRange(data,1,size);
+      byte[] item=saved[slot];
+      if(item==null)throw new AssertionError("empty replay");
+      kind=item[0]&255;data=Arrays.copyOfRange(item,1,item.length);
+     }
      if(kind==13){
       kind=data[0];
       ByteArrayInputStream compressed=new ByteArrayInputStream(data,4,data.length-4);
@@ -102,7 +112,7 @@ public class RelayInput {
       continue;
      }
      if(kind==20){
-      if(!live||(pass<passes-6||pass>=passes-2))throw new AssertionError("unexpected ink");
+      if(!live||pass<passes&&(pass<passes-6||pass>=passes-2))throw new AssertionError("unexpected ink");
       DataInputStream d=new DataInputStream(new ByteArrayInputStream(data));
       int row=d.readUnsignedShort(),w=d.readUnsignedShort(),h=d.readUnsignedShort(),raw=d.readInt();
       if(row!=y||w!=1920||h<2||y+h>1080||raw<0||raw>4000000)throw new AssertionError("ink header");
@@ -149,6 +159,8 @@ public class RelayInput {
      b.recycle();
      cpu+=System.nanoTime()-last;
     }
+    if(pass==passes)reference[0]=frame.clone();
+    if(pass==passes+2&&(total>64||!Arrays.equals(reference[0],frame)))throw new AssertionError("return pixels");
     if(live&&pass==passes-1&&masks==0)throw new AssertionError("no sparse strips");
     if(y!=1080)throw new IOException("height");
     if(!live&&pass>=5&&pass<9)reference[pass-5]=frame.clone();

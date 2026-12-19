@@ -22,7 +22,7 @@ import (
 )
 
 // Test-only pair with fresh node identities, no user tailnet, no real
-// desktop. Bound the relay workload to 55 synthetic 1080p frames.
+// desktop. Bound the relay workload to 64 synthetic 1080p frames.
 type labPeer struct{
  k key.NodePrivate
  remote key.NodePublic
@@ -106,7 +106,9 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
  }
  var warm relayWriter
  if _,err=conn.Write([]byte{1});err!=nil{return}
- for i:=0;i<count;i++{
+ extra:=0
+ if count==7{extra=3}
+ for i:=0;i<count+extra;i++{
   // Time a small request and echo separately from encoding and ADB.
   // The mobile timer only starts after the ready byte.
   probe:=[]byte{0xea,byte(i)}
@@ -159,6 +161,12 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
    }
   }
   if i==count-1{p.bands.sparse=true}
+  if i==count{
+   p=editorVideo()
+   p.bands.ink,p.bands.lead,p.bands.revisit=true,true,true
+  }else if i>count{
+   for j:=0;j<len(p.bands.pixels);j+=4{p.bands.pixels[j]^=255}
+  }
   stamp:=time.Now()
   if err=a.send([]byte{byte(i)});err!=nil{t.Log(region,"relay send",err);return}
   incoming,e:=b.read()
@@ -179,6 +187,7 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
    label="153"
    if i==count-1{label="154"}
   }
+  if i>=count{label="157-revisit"}
   var received bytes.Buffer
   result:=make(chan error,1)
   go func(){

@@ -305,12 +305,22 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
   return worst,cost
  }
  if home==""||len(rows)<2{return "unsupported"}
+ n.mu.Lock()
+ // The phone can already be on Hong Kong while the PC still uses
+ // London. Compare the paired home against the original asymmetric path.
+ pairHome:=previous==0&&nearby(home)&&n.info.ProbeRegion!=""&&n.info.ProbeRegion!=home
+ n.mu.Unlock()
+ if pairHome{
+  for i,l:=range rows{if l.Code==home{
+   copy(rows[1:i+1],rows[:i]);rows[0]=l;break
+  }}
+ }
  baseline,best:=score(home,0)
  if baseline==0{return "unsupported"}
  winner,current,tried,valid:=previous,previous,0,0
  for index,l:=range rows{
   if ctx.Err()!=nil||tried>=limit{break}
-  if l.Code==home||l.ID==previous{continue}
+  if l.Code==home&&!pairHome||l.ID==previous{continue}
   n.mu.Lock()
   relay:=n.info.Route=="Relay"&&n.lineCmd==ch
   if relay{n.info.LineTried=tried+1}

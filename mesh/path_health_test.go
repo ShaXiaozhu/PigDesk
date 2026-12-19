@@ -217,3 +217,34 @@ func TestRelayLondonDetour(t *testing.T){
  offerPair(ch,20);offerPair(ch,0);offerPair(ch,1000)
  if <-ch!=0{t.Fatal("stale preference")}
 }
+
+func TestRelayAsymmetricHome(t *testing.T){
+ rows:=[]RelayLine{{ID:2,Code:"fra"},{ID:20,Code:"hkg"}}
+ ch:=make(chan int,1)
+ n:=Node{lineCmd:ch,info:Info{HomeDERP:"hkg",ProbeRegion:"lhr",Route:"Relay"}}
+ ctx,cancel:=context.WithTimeout(context.Background(),6*time.Second)
+ defer cancel()
+ go func(){
+  tick:=time.NewTicker(5*time.Millisecond)
+  defer tick.Stop()
+  for{
+   select{case <-ctx.Done():return;case <-tick.C:}
+   n.mu.Lock()
+   id,pair:=n.info.FrameTicket,n.info.PairRegion
+   n.mu.Unlock()
+   if id==0{continue}
+   ms:=900
+   if pair==20{ms=280}
+   n.ReportTimedFrame(id,ms,100000,1920,1080,2,ms-50)
+  }
+ }()
+ apply:=func(id int)bool{
+  n.mu.Lock();defer n.mu.Unlock()
+  n.info.PairRegion=id
+  return true
+ }
+ result:=n.compareRoutes(ctx,ch,rows,"hkg",0,apply,1)
+ n.mu.Lock()
+ defer n.mu.Unlock()
+ if result!="compared"||n.info.PairRegion!=20||rows[0].FrameMS!=280{t.Fatal("missed paired home",result,rows)}
+}
