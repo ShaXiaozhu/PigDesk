@@ -301,3 +301,19 @@ func TestRelayConfirmFastCrossing(t *testing.T){
   if (current==2)!=(last<=50)||rows[0].Samples!=4||rows[0].FrameMS!=last||rows[0].Jitter!=last-44{t.Fatal(last,current,rows)}
  }
 }
+
+func TestRelaySimultaneousDiscovery160(t *testing.T){
+ relay:=&ipnstate.PingResult{DERPRegionID:20,LatencySeconds:.08}
+ direct:=&ipnstate.PingResult{Endpoint:"endpoint",LatencySeconds:.02}
+ now:=time.Unix(1234,0)
+ var s directSearch
+ for i,want:=range []time.Duration{300*time.Millisecond,650*time.Millisecond,1500*time.Millisecond,4*time.Second,20*time.Second}{
+  d,renew:=s.step(now,relay,nil,pathInterval(false,i))
+  if d!=want||renew!=(i==1){t.Fatal(i,d,renew)}
+  now=now.Add(d)
+ }
+ if d,b:=s.step(now,direct,nil,15*time.Second);d!=15*time.Second||b||s.replies!=0{t.Fatal("direct sleep")}
+ for i:=0;i<3;i++{if _,b:=s.step(now,relay,nil,time.Second);b{t.Fatal("repeated refresh")}}
+ if d,b:=s.step(now,nil,context.DeadlineExceeded,8*time.Second);d!=8*time.Second||b{t.Fatal("failed probe")}
+ t.Log("first four path retries after relay replies: 300ms,650ms,1500ms,4s")
+}

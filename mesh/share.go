@@ -106,6 +106,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   defer c.Close()
   defer close(stopped)
   var held,clicked bool
+  var nextPathWake time.Time
   var clickX,clickY uint16
   defer func(){if held{input(9,0,0)}}()
   var b [5]byte
@@ -189,6 +190,13 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     requested.patch=requested.fast&&b[3]&8!=0
     requested.adaptive=requested.fast&&b[3]&16!=0
     wantTiming=b[3]&32!=0
+    // Wake the verified host on direct-to-relay fallback, even when no
+    // video credit is pending. Use a local
+    // throttle for repeated status transitions.
+    if !relayed&&b[3]&64!=0&&time.Now().After(nextPathWake){
+     nextPathWake=time.Now().Add(12*time.Second)
+     select{case alert.wake<-struct{}{}:default:}
+    }
     relayed=b[3]&64!=0
     wantAtlas=b[3]&128!=0
    }else if valid && b[0]==16{

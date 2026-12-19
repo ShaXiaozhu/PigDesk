@@ -109,3 +109,25 @@ func(s *linkSnapshot)changed(current map[string]bool)bool{
  for key:=range current{if !old[key]{return true}}
  return false
 }
+
+// Both authenticated ends use a short discovery burst while the live
+// stream stays on its working route. A low relay RTT does not prove that
+// the NAT endpoint list is current. Refresh it once on two relay replies.
+type directSearch struct{
+ replies int
+ after time.Time
+}
+func(d *directSearch)step(now time.Time,p *ipnstate.PingResult,e error,wait time.Duration)(time.Duration,bool){
+ if directReply(p,e){d.replies=0;return wait,false}
+ if e!=nil||p==nil||p.Err!=""||p.DERPRegionID==0||p.LatencySeconds<=0{return wait,false}
+ d.replies=min(5,d.replies+1)
+ refresh:=d.replies==2&&!now.Before(d.after)
+ if refresh{d.after=now.Add(time.Minute)}
+ switch d.replies{
+ case 1:wait=min(wait,300*time.Millisecond)
+ case 2:wait=min(wait,650*time.Millisecond)
+ case 3:wait=min(wait,1500*time.Millisecond)
+ case 4:wait=min(wait,4*time.Second)
+ }
+ return wait,refresh
+}

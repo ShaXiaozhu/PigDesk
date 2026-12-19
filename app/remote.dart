@@ -959,12 +959,24 @@ class _RemoteState extends State<_Remote>{
             hasBandReference=true;send(0);
             final manual=measuring;
             if(measuring){
-              final done=(clock.elapsedMicroseconds-probeStart+999)~/1000;
-              final received=(receivedUs-probeStart+999)~/1000;
-              final now=pathKey(_bridge?.read());
-              endProbe(now==samplePath
-                ? '$probeRoute · ${w}×$h · ${(bandBytes/1024).toStringAsFixed(1)} KiB\n${Msg.probeStages.text}\n$probeFirst / $received / $done ms'
-                : Msg.probeFail.text,ms:now==samplePath?done:0,bytes:bandBytes);
+              final start=probeStart,id=probeId,epoch=routeEpoch,bytes=bandBytes;
+              final done=(clock.elapsedMicroseconds-start+999)~/1000;
+              final received=(receivedUs-start+999)~/1000;
+              final image=picture;
+              measuring=false;
+              // Leave the reader and ACK path free while waiting for Flutter.
+              // Do not award a fast result to a discarded or superseded image.
+              WidgetsBinding.instance.addPostFrameCallback((_){
+                if(!mounted||!ready||start!=probeStart||id!=probeId)return;
+                final submitted=(clock.elapsedMicroseconds-start+999)~/1000;
+                final valid=epoch==routeEpoch&&image!=null&&image==picture&&
+                    pathKey(_bridge?.read())==samplePath;
+                endProbe(valid
+                  ? '$probeRoute · ${w}×$h · ${(bytes/1024).toStringAsFixed(1)} KiB\n${Msg.probeStages.text}\n$probeFirst / $received / $done / $submitted ms'
+                  : Msg.probeFail.text,ms:valid?submitted:0,bytes:bytes);
+                if(mounted&&monitor)setState((){});
+              });
+              WidgetsBinding.instance.ensureVisualUpdate();
             }
             if(monitor){
               final span=(receivedUs-bandHeaderUs)/1000;

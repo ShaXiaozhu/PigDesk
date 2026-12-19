@@ -12,7 +12,7 @@ import (
 )
 
 func TestRelayAsia160(t *testing.T){
- if os.Getenv("GITHUB_REF_NAME")!="test/relay-160"||os.Getenv("RUNNER_OS")!="Linux"{t.Skip()}
+ if os.Getenv("PIGDESK_ASIA_PROBE")!="1"{t.Skip()}
  c:=&http.Client{Timeout:8*time.Second}
  get:=func(path string,v any)bool{
   r,e:=c.Get("https://api.globalping.io/v1/"+path)
