@@ -152,10 +152,19 @@ func(w *frameWindow)allTiny()bool{
 }
 
 // A small scroll may exceed the ordinary preview limit by a tile row.
-// Borrow at most 1 KiB only behind a stable pair, never at the tail of
+// Borrow at most 1 KiB only behind a stable batch, never at the tail of
 // an expanded window or behind a screen refresh.
 func(g linkGuard)panCredit(w *frameWindow)bool{
- return w.count>=2&&w.count<=3&&w.pace.expand&&g.inputFrame(w,time.Now())
+ if w.count<4||w.count>=6||!w.pace.expand||g.level>2||w.motion.cool>0||!g.relay||w.congested||w.pace.cooldown!=0{return false}
+ age:=time.Since(w.slots[w.head].sent)
+ if age<0||age>=900*time.Millisecond{return false}
+ total:=0
+ for i:=0;i<w.count;i++{
+  s:=w.slots[(w.head+i)%len(w.slots)]
+  if !s.small{return false}
+  total+=s.size
+ }
+ return total<=16384
 }
 func(p video)fitsPreview(data []byte)bool{
  if len(data)<2||data[0]!='P'{return false}

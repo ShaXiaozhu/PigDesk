@@ -76,7 +76,7 @@ func regionalLab(t *testing.T){
   frames=append(frames,sink.payload.Bytes())
   for j:=0;j<len(p.bands.pixels);j+=4{p.bands.pixels[j]^=255}
  }
- // Alternate old and new payloads on one warm connection per region.
+ // Alternate old and new payloads on both warm connections in each region.
  // Both use the same 48 px scroll, quality, framing and compression.
  var pans [][]byte
  before,after:=panSurface(0),panSurface(1)
@@ -91,17 +91,14 @@ func regionalLab(t *testing.T){
  }
  for _,r:=range relayLines(&dm){
   if r.Code!="sin"&&r.Code!="tok"&&r.Code!="lax"&&r.Code!="sea"{continue}
-  measured:=false
-  for _,ep:=range r.endpoints[:min(2,len(r.endpoints))]{
+  for k,ep:=range r.endpoints[:min(2,len(r.endpoints))]{
    if ctx.Err()!=nil{return}
    limit,stop:=context.WithTimeout(ctx,6500*time.Millisecond)
-   samples:=frames
-   if !measured{samples=append(samples,pans...)}
+   samples:=append(frames,pans[k],pans[1-k])
    pair,e:=sampleRelay(limit,ep,samples)
    stop()
    if e!=nil{t.Log("regional sample unavailable",ep.host,e);continue}
-   if !measured{t.Logf("regional sample scroll %s bytes=%d -> %d ms=%d -> %d",r.Code,len(pans[0]),len(pans[1]),pair[2].Milliseconds(),pair[3].Milliseconds())}
-   measured=true
+   t.Logf("regional sample scroll %s %s bytes=%d -> %d ms=%d -> %d",r.Code,ep.host,len(pans[0]),len(pans[1]),pair[2+k].Milliseconds(),pair[3-k].Milliseconds())
    t.Logf("regional sample %s %s verified=%d+%d ms=%d,%d",r.Code,ep.host,len(frames[0]),len(frames[1]),pair[0].Milliseconds(),pair[1].Milliseconds())
   }
  }

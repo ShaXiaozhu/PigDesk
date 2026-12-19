@@ -109,8 +109,7 @@ func TestRelayPanExact(t *testing.T){
 func TestRelayPanCredit(t *testing.T){
  g:=linkGuard{enabled:true,relay:true,level:2}
  var w frameWindow
- w.push(11,3900,true,time.Now())
- w.push(11,3900,true,time.Now())
+ for i:=0;i<4;i++{w.push(11,3900,true,time.Now())}
  if g.panCredit(&w){t.Fatal("cold credit")}
  w.pace.expand=true
  p:=video{panCredit:g.panCredit(&w)}
