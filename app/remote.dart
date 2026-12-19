@@ -543,7 +543,7 @@ class _RemoteState extends State<_Remote>{
   Timer? probeTimeout;
   int lineTicket=0,lineQuality=0,lineScreen=0,slowFrames=0,slowReplies=0;
   bool get frameCapable=>ready&&reuseSupported&&adaptive&&!config.hardware&&clip==null;
-  int pendingRouteUntil=0,lateFirst=0;
+  int pendingRouteUntil=0,lateFirst=0,retryRouteAt=0;
   void scheduleRouteCheck(){
     pendingRouteUntil=clock.elapsedMilliseconds+30000;
   }
@@ -556,9 +556,8 @@ class _RemoteState extends State<_Remote>{
       lastPair=pair;lastPairAt=now;
     }
     if(s['Route']=='Direct'||s['Comparing']==true||(s['ManualLine']??0)!=0)pendingRouteUntil=0;
-    if(now<pendingRouteUntil&&now-lastLineInput>=3250&&s['Route']=='Relay'&&s['LineBusy']!=true&&frameCapable&&probeStart<0){
-      pendingRouteUntil=0;
-      _bridge?.line(-3);
+    if(now>=retryRouteAt&&now<pendingRouteUntil&&now-lastLineInput>=3250&&s['Route']=='Relay'&&s['LineBusy']!=true&&frameCapable&&probeStart<0){
+      if(_bridge?.line(-3)==1){pendingRouteUntil=0;}else{retryRouteAt=now+3000;}
     }
     final int ticket=s['FrameTicket']??0;
     if(lineTicket!=0&&lineTicket!=ticket)endProbe(Msg.probeFail.text);

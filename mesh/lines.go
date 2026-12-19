@@ -417,7 +417,17 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       return 2
      }
      sort.SliceStable(rows,func(i,j int)bool{return priority(rows[i])<priority(rows[j])})
-     limit,cancel=context.WithTimeout(ctx,6500*time.Millisecond)
+     // On a long relay path let nearby regions enter the real frame
+     // test promptly. Manual scans still cover the entire published map.
+     scanBudget:=6500*time.Millisecond
+     n.mu.Lock()
+     detour:=n.info.PathMS>=300
+     n.mu.Unlock()
+     if cmd== -3&&detour{
+      prioritizeForPath(rows,home,true)
+      scanBudget=2400*time.Millisecond
+     }
+     limit,cancel=context.WithTimeout(ctx,scanBudget)
      scanLines(limit,rows,measureEndpoint,publish)
      cancel()
      rankLines(rows)
@@ -435,15 +445,19 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       n.info.LineBusy=false;n.info.Comparing=true
       n.info.LineNotice=notice
       home=n.info.HomeDERP
-      longPath:=n.info.PathMS>=300
+      longPath:=detour||n.info.PathMS>=300
       n.mu.Unlock()
       prioritizeForPath(rows,home,longPath)
       history.order(rows,home,time.Now())
       notice=n.compareRoutes(cmp,ch,rows,home,pinned,apply,count)
       history.record(rows,time.Now())
+      interrupted:=cmp.Err()==context.Canceled
       stop()
       n.mu.Lock()
       n.cancelCompare=nil
+      if cmd== -3&&interrupted&&notice!="compared"{n.nextCompare=time.Now().Add(20*time.Second)}
+     }else if cmd== -3&&time.Since(n.lastInput)<3*time.Second{
+      n.nextCompare=time.Now().Add(20*time.Second)
      }
      n.mu.Unlock()
     }
