@@ -12,7 +12,7 @@ func TestRelayLossless161(t *testing.T){
   size,err:=r.bands(editorPacer{&sink},&videoWriter{},p)
   if err!=nil{t.Fatal(err)}
   t.Logf("full161 vertical=%t bytes=%d 4Mbps=%v",enabled,size,time.Since(st))
-  if !enabled{old=size}else if size>=old{t.Fatal("larger frame",size,old)}
+  if !enabled{old=size}else if size>=old{t.Error("larger frame",size,old)}
   y,n:=0,0
   for sink.payload.Len()>0{
    head:=sink.payload.Next(4)
@@ -20,7 +20,7 @@ func TestRelayLossless161(t *testing.T){
    data:=sink.payload.Next(int(head[1])<<16|int(head[2])<<8|int(head[3]))
    if len(data)<11||int(data[0])*256+int(data[1])!=y{t.Fatal("row")}
    h:=int(data[4])*256+int(data[5])
-   if y==0{t.Log("full161 first",enabled,h,len(data))}
+   t.Log("full161 strip",enabled,y,h,len(data),data[6])
    dst:=make([]byte,1920*h*4)
    if !DecodeInk(data,dst)||!bytes.Equal(dst,p.bands.pixels[y*1920*4:(y+h)*1920*4]){t.Fatal("lossless",y)}
    if data[6]&64!=0{

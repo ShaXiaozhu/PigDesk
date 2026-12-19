@@ -46,7 +46,7 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
    pos:=(w+i*(n-w)/128)*4
    if binary.LittleEndian.Uint32(src[pos:])==binary.LittleEndian.Uint32(src[pos-w*4:]){same++}
   }
-  vertical=same>=80
+  vertical=same>=116
  }
  mask:=(n+7)/8
  start:=3+2*mask
@@ -71,6 +71,13 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
    r,g,blue=p[0],p[1],p[2]
   }
   k++
+ }
+ // Dense colour runs benefit more from the original planar stream.
+ if vertical&&len(b)-start>=3*16384{
+  f.vertical=false
+  out:=f.encode(src,w,h,y)
+  f.vertical=true
+  return out
  }
  if len(b)>start+2*n{return nil}
  f.out.Reset()
