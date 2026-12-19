@@ -85,13 +85,13 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  initial:=make(chan struct{},1)
  preset:=1
  var stamp uint16
- var allowNarrow,allowPatchBase,allowSparse,allowInk,allowRevisit bool
+ var allowNarrow,allowPatchBase,allowSparse,allowInk,allowRevisit,allowTiles bool
  var refreshToken byte
  var refreshAfter time.Time
  var requested options
  var current,bounds display
  defer endEncode()
- ack:=make(chan deliveryNotice,12)
+ ack:=make(chan deliveryNotice,32)
  changed:=make(chan struct{},1)
  interaction:=make(chan struct{},1)
  var inputID,sentID uint16
@@ -161,6 +161,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // Reserve display 255 (not a valid index) for one tagged full refresh.
     if b[4]==25{
      if b[1]==251&&valid&&wantReuse{offerPair(pairs,int(binary.BigEndian.Uint16(b[2:]))) }
+     if b[1]==254&&b[2]==6&&b[3]==0&&wantReuse{allowTiles=true}
      if b[1]==254&&b[2]==5&&b[3]==0&&wantReuse{allowRevisit=true}
      if b[1]==254&&b[2]==4&&b[3]==0&&wantReuse{allowInk=true}
      if b[1]==254&&b[2]==3&&b[3]==0&&wantReuse{allowSparse=true}
@@ -362,6 +363,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   timing,relay,atlas,separate,scroll:=wantTiming,relayed,wantAtlas,wantArrow,wantScroll
   patchBase:=allowPatchBase&&wantReuse
   ink:=allowInk&&wantReuse&&relayed
+  tiles:=ink&&allowTiles
   revisit:=ink&&allowRevisit
   sparse:=allowSparse&&patchBase&&relayed
   bands,lossless,reuse,narrow:=wantBands,wantPNG,wantReuse,allowNarrow
@@ -388,6 +390,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   p,layout:=opts.resolve(list,profiles[idx])
   p.atlas=atlas&&p.patch&&!p.avc
   p.scroll=scroll&&p.atlas&&p.adaptive
+  p.tiles=tiles&&p.scroll
   if separate&&p.atlas&&!p.hide&&p.adaptive{p.cursor=&arrow}else{arrow=[5]byte{}}
   period=time.Second/time.Duration(p.fps)
   next=time.Now().Add(period)
@@ -430,7 +433,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   captureStart:=time.Now()
   canPreview=p.scroll
   deferred:=false
-  if preview&&p.scroll{p.deferred=&deferred}
+  if preview&&p.scroll{
+   p.deferred=&deferred
+   p.panCredit=p.tiles&&guard.panCredit(&window)
+  }
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
   p.screenPNG=compact&&lossless&&(ink||guard.level>0||frame==0)
   if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{revisit:revisit,lead:ink,ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}

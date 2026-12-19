@@ -48,4 +48,5 @@ func TestAndroidInteraction(t *testing.T){
  liveFrameProbe(t,l,"Tokyo")
  liveFrameProbe(t,l,"NYC")
  for _,region:=range []string{"HKG1","HKG2","HKG3"}{liveFrameProbe(t,l,region)}
+ if os.Getenv("PIGDESK_LIVE_LAB")=="1"{regionalLab(t)}
 }

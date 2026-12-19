@@ -197,7 +197,7 @@ func(f *captureState)capture(p video)[]byte{
  var probe bandFrame
  p.bands=&probe
  data:=f.encodeFrame(p)
- if len(data)==0||len(probe.pixels)==0&&len(data)<=4096&&data[0]=='P'{return data}
+ if len(data)==0||len(probe.pixels)==0&&p.fitsPreview(data){return data}
  f.current,f.previous=f.previous,prev
  f.last,f.patches,f.dirty=last,count,dirty
  *deferred=true
@@ -218,7 +218,8 @@ func(f *captureState)encodeFrame(p video)[]byte{
   // Negotiating new packet types changes neither the raw pixels nor
   // the reference size. Compare the actual captures across that change.
   key:=p
-  key.screenPNG=false;key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
+  f.atlas.compact=p.tiles
+  key.panCredit=false;key.tiles=false;key.screenPNG=false;key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
   if key==f.last&&(p.bands==nil||!p.bands.force){
    if p.bands!=nil&&p.bands.reuse&&f.patches<120{
     p.bands.prior=f.previous

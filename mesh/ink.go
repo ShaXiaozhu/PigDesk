@@ -13,6 +13,7 @@ import (
 // paper pixels from the remaining colour stream. A second bitmap marks
 // colour changes in that stream. Byte differences wrap modulo 256.
 type inkWriter struct{
+ dense bool
  raw []byte
  out bytes.Buffer
  z *zlib.Writer
@@ -65,7 +66,11 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  binary.BigEndian.PutUint16(hdr[4:],uint16(h))
  binary.BigEndian.PutUint32(hdr[6:],uint32(len(b)))
  f.out.Write(hdr[:])
- if f.z==nil{f.z,_=zlib.NewWriterLevel(&f.out,3)}else{f.z.Reset(&f.out)}
+ if f.z==nil{
+  level:=3
+  if f.dense{level=6}
+  f.z,_=zlib.NewWriterLevel(&f.out,level)
+ }else{f.z.Reset(&f.out)}
  if _,err:=f.z.Write(b);err!=nil||f.z.Close()!=nil||f.out.Len()>2097152{return nil}
  return f.out.Bytes()
 }

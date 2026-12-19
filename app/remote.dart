@@ -446,7 +446,9 @@ class _RemoteState extends State<_Remote>{
     final n=b.getUint16(0);
     if(n<1||n>512||data.length<2*n+6)throw const FormatException('atlas length');
     final ids=List<int>.generate(n,(i)=>b.getUint16(2+2*i));
-    final tile=await decodeFrame(Uint8List.sublistView(data,2+n*2));
+    final payload=Uint8List.sublistView(data,2+n*2);
+    final rgb=payload[0]==0&&payload[1]==0;
+    final tile=rgb?await decodeInk(payload,min(16,n)*32,((n+15)~/16)*32,atlas:true):await decodeFrame(payload);
     try{
       if(mounted&&img==picture)layers.applyAtlas(tile,ids,dy:dy,runs:runs);
     }finally{tile.dispose();}
@@ -742,7 +744,7 @@ class _RemoteState extends State<_Remote>{
         (clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|
         ((monitor||lineTicket!=0)?8192:0)|(path=='Relay'?16384:0);
     writeOp(12,screen,flags|(reuseSupported?63:pngSupported?31:bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
-    if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);writeOp(12,0xfe03,25);writeOp(12,0xfe04,25);writeOp(12,0xfe05,25);}
+    if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);writeOp(12,0xfe03,25);writeOp(12,0xfe04,25);writeOp(12,0xfe05,25);writeOp(12,0xfe06,25);}
     if(proof!=null){
       if(path!='Direct')writeOp(12,screen,flags|25);
       writeOp(12,screen,flags|9);
@@ -766,11 +768,16 @@ class _RemoteState extends State<_Remote>{
       builder:(_)=>_SessionMenu(this));
     if(mounted)focusRemote();
   }
-  Future<ui.Image> decodeInk(Uint8List data,int width,int height)async{
+  Future<ui.Image> decodeInk(Uint8List data,int width,int height,{bool atlas=false})async{
+    if(data.length<11||data.length>2097152)throw const FormatException('RGB length');
     final meta=ByteData.sublistView(data);
     final w=meta.getUint16(2),h=meta.getUint16(4);
     if(!validSize(w,h)||w*h>1500000)throw const FormatException('RGB dimensions');
-    nextBandRow(bandRow,meta.getUint16(0),width,height,w,h);
+    if(atlas){
+      if(!reuseSupported||meta.getUint16(0)!=0||width!=w||height!=h)throw const FormatException('RGB atlas');
+    }else{
+      nextBandRow(bandRow,meta.getUint16(0),width,height,w,h);
+    }
     final src=malloc<Uint8>(data.length);
     final size=4*w*h;
     final dst=malloc<Uint8>(size);

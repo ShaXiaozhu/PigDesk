@@ -6,6 +6,21 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ testWidgets('reject malformed lossless tile dimensions before native decode',(tester)async{
+   final screen=fixture();
+   await tester.pumpWidget(MaterialApp(home:screen));
+   final dynamic state=tester.state(find.byWidget(screen));
+   state.reuseSupported=true;
+   final packet=Uint8List(12)..[3]=32..[5]=32;
+   await expectLater(state.decodeInk(packet,64,32,atlas:true),throwsFormatException);
+   packet[1]=16;
+   await expectLater(state.decodeInk(packet,32,32,atlas:true),throwsFormatException);
+   packet[1]=0;
+   state.reuseSupported=false;
+   await expectLater(state.decodeInk(packet,32,32,atlas:true),throwsFormatException);
+   await tester.pumpWidget(const SizedBox());
+ });
+
  test('revisit restores exact bytes and rejects invalid references',(){
    final cache=RelayStrips();
    final ref=Uint8List.fromList([7]);
