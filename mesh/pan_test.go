@@ -48,3 +48,58 @@ func TestRelayPanLab(t *testing.T){
   prev=now
  }
 }
+
+func TestRelayPacedScroll(t *testing.T){
+ simulate:=func(rtt time.Duration,kbps int,extended bool)(int,time.Duration){
+  var w frameWindow
+  start:=time.Unix(1000,0)
+  g:=linkGuard{enabled:true,relay:true,level:2}
+  next,free:=start,start
+  var acks []time.Time
+  var peak time.Duration
+  sent:=0
+  for next.Sub(start)<10*time.Second{
+   for len(acks)>0&&!acks[0].After(next){
+    g.observe(w.slots[w.head].sent,acks[0],960)
+    w.pop(acks[0]);acks=acks[1:]
+   }
+   if w.blocked()||g.drain(&w){
+    if !g.preview(&w)||!extended&&w.count>=6{next=acks[0];continue}
+   }
+   if w.count>=len(w.slots){t.Fatal("overflow")}
+   if next.After(free){free=next}
+   free=free.Add(960*8*time.Millisecond/time.Duration(kbps))
+   peak=max(peak,free.Sub(next))
+   w.push(11,960,true,next)
+   acks=append(acks,free.Add(rtt))
+   sent++
+   next=next.Add(time.Second/30)
+  }
+  return sent,peak
+ }
+ for _,rate:=range []int{1000,128}{
+  old,q1:=simulate(400*time.Millisecond,rate,false)
+  now,q2:=simulate(400*time.Millisecond,rate,true)
+  t.Logf("adaptive train 10s 400ms %dkbps updates %d -> %d peak serialization %v -> %v",rate,old,now,q1,q2)
+  if rate==1000&&now<=old||q2>q1+10*time.Millisecond{t.Fatal("regression")}
+ }
+}
+
+func TestRelayPanExact(t *testing.T){
+ var a tileAtlas
+ a.compact=true
+ var b bytes.Buffer
+ const w,h=1920,1080
+ prev:=panSurface(0)
+ for i:=1;i<=4;i++{
+  now:=panSurface(i)
+  if !a.scroll(&b,now,prev,w,h,86,image.Rect(0,0,w,h),w*h){t.Fatal("no scroll")}
+  payload:=b.Bytes()
+  off:=6+4*int(binary.BigEndian.Uint16(payload[4:]))
+  off+=2+2*int(binary.BigEndian.Uint16(payload[off:]))
+  dst:=make([]byte,len(a.pixels.Pix))
+  if !DecodeInk(payload[off:],dst)||!bytes.Equal(dst,a.pixels.Pix){t.Fatal("incorrect tile RGB",len(payload))}
+  t.Logf("pan lab exact step=%d bytes=%d",i,len(payload))
+  prev=now
+ }
+}

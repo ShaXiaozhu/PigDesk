@@ -9,6 +9,8 @@ import(
 // Compare exact pixels in MCU-aligned tiles. Pack only when the atlas,
 // including padding, takes at most half the area of a normal update.
 type tileAtlas struct{
+ compact bool
+ ink inkWriter
  ids [512]int
  pixels *image.RGBA
 }
@@ -58,6 +60,22 @@ func(a *tileAtlas)write(out *bytes.Buffer,now []byte,w,h,q,count,normalArea int)
    src:=((y+row)*w+x)*4
    dst:=((i/16*side+row)*width+i%16*side)*4
    copy(a.pixels.Pix[dst:],now[src:src+min(side,w-x)*4])
+  }
+ }
+ if a.compact&&count>=4{
+  // Padding is never sampled by the receiver. Mark it opaque so partial
+  // rows and edge tiles can use the same reversible RGB encoder.
+  for i:=3;i<n;i+=4{a.pixels.Pix[i]=255}
+  exact:=a.ink.encode(a.pixels.Pix,width,height,0)
+  if exact!=nil&&len(exact)*16<=width*height{
+   out.Write(exact)
+   return true
+  }
+  if exact!=nil{
+   start:=out.Len()
+   if jpeg.Encode(out,a.pixels,&jpeg.Options{Quality:q})!=nil{return false}
+   if len(exact)*10<=(out.Len()-start)*9{out.Truncate(start);out.Write(exact)}
+   return true
   }
  }
  return jpeg.Encode(out,a.pixels,&jpeg.Options{Quality:q})==nil

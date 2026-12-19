@@ -218,7 +218,8 @@ func(f *captureState)encodeFrame(p video)[]byte{
   // Negotiating new packet types changes neither the raw pixels nor
   // the reference size. Compare the actual captures across that change.
   key:=p
-  key.screenPNG=false;key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
+  f.atlas.compact=p.tiles
+  key.tiles=false;key.screenPNG=false;key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
   if key==f.last&&(p.bands==nil||!p.bands.force){
    if p.bands!=nil&&p.bands.reuse&&f.patches<120{
     p.bands.prior=f.previous

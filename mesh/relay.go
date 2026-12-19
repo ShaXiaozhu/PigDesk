@@ -61,10 +61,18 @@ func(g linkGuard) drain(w *frameWindow)bool{
 }
 
 // One speculative update behind a large frame, or a bounded extension for
-// small packets on stable paths. Never relax the absolute six-slot cap.
+// small packets on stable paths. Only paced patches may use extra slots.
 func(g linkGuard) preview(w *frameWindow)bool{
  if !g.enabled||w.count==0||w.count>=len(w.slots){return false}
- if g.level==0{return w.count==1&&g.drain(w)}
+ if w.count>=6{
+  if !g.relay||g.level>2||w.congested||!w.pace.expand||w.pace.cooldown!=0{return false}
+  // Require actual overlapping ACKs. Bound queued bytes independently
+  // of RTT and allow only previews capped at 4 KiB by captureState.
+  rtt:=w.pace.ack.Sub(w.pace.sent)
+  if rtt<100*time.Millisecond||rtt>850*time.Millisecond||w.count>=min(16,2+int(rtt/(25*time.Millisecond))){return false}
+  return w.allTiny()
+ }
+ if g.level==0{return w.count==1&&g.drain(w)||g.relay&&w.count>=4&&w.pace.expand&&w.pace.cooldown==0&&w.allTiny()}
  if w.count==1{return !w.slots[w.head].small}
  if w.pace.cooldown!=0||g.drain(w){return false}
  pending:=0
@@ -82,7 +90,7 @@ func(g linkGuard) preview(w *frameWindow)bool{
 // outstanding deltas qualify. captureState still enforces the 4 KiB limit
 // and rolls back the raw reference when the next update is too large.
 func(g linkGuard)interactive(w *frameWindow)bool{
- if !g.enabled||!g.relay||w.count==0||w.count>=len(w.slots)||w.pace.cooldown!=0{return false}
+ if !g.enabled||!g.relay||w.count==0||w.count>=6||w.pace.cooldown!=0{return false}
  pending:=0
  for i:=0;i<w.count;i++{
   slot:=w.slots[(w.head+i)%len(w.slots)]
@@ -131,4 +139,14 @@ func(g linkGuard)inputFrame(w *frameWindow,now time.Time)bool{
  if !g.interactive(w)||w.congested||w.motion.cool>0||g.level>2{return false}
  age:=now.Sub(w.slots[w.head].sent)
  return age>=0&&age<900*time.Millisecond
+}
+
+func(w *frameWindow)allTiny()bool{
+ total:=0
+ for i:=0;i<w.count;i++{
+  s:=w.slots[(w.head+i)%len(w.slots)]
+  if !s.small||s.size>4096{return false}
+  total+=s.size
+ }
+ return total<=12288
 }
