@@ -724,8 +724,8 @@ class _RemoteState extends State<_Remote>{
     if(start==null)return;
     // Include the pre-header wait, which transfer-only statistics omit.
     if(receivedMs!=null&&frameCapable&&samplePath.startsWith('Relay')){
-      lateFirst=firstMs!=null&&firstMs-start>=300&&firstMs<=receivedMs?lateFirst+1:0;
-      if(receivedMs-start>=800||lateFirst>=2){lateFirst=0;scheduleRouteCheck();}
+      lateFirst=firstMs!=null&&firstMs-start>=120&&firstMs<=receivedMs?lateFirst+1:0;
+      if(receivedMs-start>=500||lateFirst>=3||lateFirst>=2&&firstMs!=null&&firstMs-start>=300){lateFirst=0;scheduleRouteCheck();}
     }
     if(!monitor)return;
     final epoch=routeEpoch;

@@ -63,7 +63,7 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
   var mobileTick <-chan time.Time
   if mobileLinks!=nil{
    links.changed(mobileLinks())
-   ticker:=time.NewTicker(2*time.Second)
+   ticker:=time.NewTicker(time.Second)
    defer ticker.Stop()
    mobileTick=ticker.C
   }
@@ -99,7 +99,7 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
      health=pathHealth{}
      search.replies=0
      n.Line(-4)
-     n.refreshNetwork(ctx)
+     n.refreshLinks(ctx,true)
      break waiting
     case <-timer.C:break waiting
     }

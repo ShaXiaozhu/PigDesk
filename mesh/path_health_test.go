@@ -317,3 +317,16 @@ func TestRelaySimultaneousDiscovery160(t *testing.T){
  if d,b:=s.step(now,nil,context.DeadlineExceeded,8*time.Second);d!=8*time.Second||b{t.Fatal("failed probe")}
  t.Log("first four path retries after relay replies: 300ms,650ms,1500ms,4s")
 }
+
+func TestRelayHandoff161(t *testing.T){
+ n:=new(Node)
+ now:=time.Unix(123,0)
+ if !n.reserveDiscovery(now,false)||!n.reserveDiscovery(now.Add(time.Second),true){t.Fatal("stale address retained")}
+ if n.reserveDiscovery(now.Add(4*time.Second),true)||n.reserveDiscovery(now.Add(6*time.Second),false){t.Fatal("refresh storm")}
+ if !n.reserveDiscovery(now.Add(6*time.Second),true){t.Fatal("second handoff")}
+ g:=linkGuard{enabled:true,relay:true,level:1}
+ var w frameWindow
+ if inputSlot(g,&w,time.Second)!=4*time.Millisecond||inputSlot(g,&w,200*time.Millisecond)!=8*time.Millisecond{t.Fatal("click")}
+ w.congested=true
+ if inputSlot(g,&w,time.Second)!=time.Second/60{t.Fatal("congestion bypass")}
+}

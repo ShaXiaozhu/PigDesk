@@ -43,6 +43,10 @@ void main(){
    data[0]=13;expect(()=>unpackRelay(data),throwsFormatException);
    data[0]=12;data[2]=16;expect(()=>unpackRelay(data),throwsFormatException);
    expect(nextBandRow(0,0,1280,720,1280,96),96);
+   expect(nextBandRow(0,0,1920,1080,1920,80),80);
+   expect(nextBandRow(80,80,1920,1080,1920,208),288);
+   expect(()=>nextBandRow(80,80,1920,1080,1920,80),throwsFormatException);
+   expect(()=>nextBandRow(0,0,1920,1080,1920,64),throwsFormatException);
    expect(nextBandRow(672,672,1280,720,1280,48),0);
    expect(()=>nextBandRow(96,192,1280,720,1280,96),throwsFormatException);
    expect(()=>nextBandRow(0,0,1280,720,1279,96),throwsFormatException);
