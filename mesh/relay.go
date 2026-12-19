@@ -124,3 +124,11 @@ func(g linkGuard) advance(w *frameWindow,n deliveryNotice)bool{
  s.advanced=true
  return true
 }
+
+// An input that replaces the whole screen may spend one remaining slot
+// behind tiny patches. Never bypass another screen, congestion or a stall.
+func(g linkGuard)inputFrame(w *frameWindow,now time.Time)bool{
+ if !g.interactive(w)||w.congested||w.motion.cool>0||g.level>2{return false}
+ age:=now.Sub(w.slots[w.head].sent)
+ return age>=0&&age<900*time.Millisecond
+}

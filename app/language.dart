@@ -98,11 +98,12 @@ enum Msg {
   lineMapError('未取得可用中继列表，请检查网络连接。','未取得可用中繼清單，請檢查網路連線。','No usable relay map. Check your network.'),
   lineSwitchError('节点偏好设置失败，请检查当前接收节点。','節點偏好設定失敗，請檢查目前接收節點。','Could not set relay preference. Check the current home relay.'),
   noHttps('本机 HTTPS 探测未测通，仍可手动选择已列出的地区。','本機 HTTPS 探測未測通，仍可手動選取已列出的地區。','No local HTTPS replies. Listed regions can still be selected manually.'),
+  firstBand('首块','首塊','First band'),
   frameScore('整帧','整幀','Full frame'),
   frameCompare('正在比较实际整帧。手动测试最多 4 分钟，会消耗流量。操作远端即可停止比较。','正在比較實際整幀。手動測試最多 4 分鐘，會消耗流量。操作遠端即可停止比較。','Testing actual frames. Manual tests use data and take up to four minutes. Interact with the remote desktop to stop.'),
   noFrame('无法取得可比整帧。请确认两端已升级，开启低延迟自适应，使用软件解码并停止录屏。','無法取得可比整幀。請確認兩端已升級，開啟低延遲自適應，使用軟體解碼並停止錄影。','No comparable full frame. Update both apps, enable low-latency adaptive mode, use software decoding and stop recording.'),
   noSwitch('未确认候选节点切换或未取得可比整帧，已请求恢复原首选。','未確認候選節點切換或未取得可比整幀，已要求恢復原首選。','No confirmed switch or comparable frames. Requested the previous preference.'),
-  frameCompared('整帧显示两次中较慢的一次，Δ 是两次的差值。按整帧耗时加一半差值排序，明显改善才更换首选。','整幀顯示兩次中較慢的一次，Δ 是兩次的差值。按整幀耗時加一半差值排序，明顯改善才更換首選。','Sorted by the slower frame plus half the gap (Δ) between two samples. Only a clear improvement changes preference.'),
+  frameCompared('首块和整帧均显示两次中较慢的一次，Δ 为整帧差值。综合整帧、首块及波动排序，整帧明显改善才切换。','首塊和整幀均顯示兩次中較慢的一次，Δ 為整幀差值。綜合整幀、首塊及波動排序，整幀明顯改善才切換。','First band and full frame show the slower of two results each. Δ is the full-frame gap. Ranking considers both times and jitter. Switching requires a clear full-frame improvement.'),
   linesHint('HTTPS 是本机到节点的往返，× 为该地区节点数。自动模式在中继连接下比较整帧，直连优先。点击地区手动指定本次接收首选，实际节点可能不同。','HTTPS 是本機到節點的往返，× 為該地區節點數。自動模式在中繼連線下比較整幀，直連優先。點選地區手動指定本次接收首選，實際節點可能不同。','HTTPS shows local round trips. × counts regional nodes. Automatic compares full frames on relay paths. Direct paths take priority. Tap a region to prefer it for this connection. Actual relay may differ.'),
 
 

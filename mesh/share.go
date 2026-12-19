@@ -254,7 +254,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     timeout:=time.NewTimer(12*time.Second)
     pulse:=time.NewTicker(40*time.Millisecond)
     var urgent <-chan struct{}
-    if canPreview&&!forceDrain&&guard.interactive(&window){urgent=interaction}
+    if canPreview&&(!forceDrain||guard.inputFrame(&window,time.Now()))&&guard.interactive(&window){urgent=interaction}
     waitCredit:=func()bool{
      defer timeout.Stop()
      defer pulse.Stop()
@@ -262,7 +262,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
       select{
       case notice=<-ack:at=notice.at;return true
       case <-urgent:
-       if time.Since(window.slots[window.head].sent)<10*time.Second{
+       if (!forceDrain||guard.inputFrame(&window,time.Now()))&&time.Since(window.slots[window.head].sent)<10*time.Second{
         preview,interactive=true,true
         return true
        }
@@ -324,12 +324,18 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   if wait:=time.Until(next);wait>0{
    // An unchanged capture used no video bandwidth. Wake on the first
-   // new input, but never advance consecutive transmitted frames.
+   // new input. Reserve a 60 Hz slot for a relay click during motion.
    var wake <-chan struct{}
    if idle&&!interactive&&time.Since(lastVideo)>=period{wake=changed}
+   if wake==nil&&!interactive&&guard.relay&&period>time.Second/60{
+    n.mu.Lock()
+    if requested.fps==0{wake=interaction}
+    n.mu.Unlock()
+   }
    select{
    case <-time.After(wait):
    case <-wake:
+    if wake==interaction{interactive=true}
     // Bound extra idle probes even when a mouse reports at 1000 Hz.
     if delay:=time.Until(next.Add(-period+time.Second/60));delay>0{
      select{case <-time.After(delay):case <-stopped:return}
@@ -339,7 +345,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   select{case <-changed:default:}
   n.mu.Lock()
-  select{case <-interaction:default:}
+  select{case <-interaction:interactive=true;default:}
+  if interactive&&preview&&guard.inputFrame(&window,time.Now()){preview=false}
   capturedSequence:=inputSequence
   feedback:=inputID
   valid:=n.sessions[peer]==id && n.allowed(id)
@@ -421,9 +428,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if preview&&p.scroll{p.deferred=&deferred}
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
   p.screenPNG=compact&&lossless&&(ink||guard.level>0||frame==0)
-  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
+  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{lead:ink,ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
   if probe!=0{
-   p.bands=&bandFrame{ink:ink,force:true}
+   p.bands=&bandFrame{lead:ink,ink:ink,force:true}
   }
   if sparse&&p.bands!=nil&&!mustFinish&&prev!=""&&window.count==0&&p.deferred==nil{
    p.bands.stale=func()bool{

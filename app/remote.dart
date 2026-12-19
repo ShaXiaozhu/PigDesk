@@ -528,7 +528,7 @@ class _RemoteState extends State<_Remote>{
   Timer? probeTimeout;
   int lineTicket=0,lineQuality=0,lineScreen=0,slowFrames=0,slowReplies=0;
   bool get frameCapable=>ready&&reuseSupported&&adaptive&&!config.hardware&&clip==null;
-  int pendingRouteUntil=0;
+  int pendingRouteUntil=0,lateFirst=0;
   void scheduleRouteCheck(){
     pendingRouteUntil=clock.elapsedMilliseconds+30000;
   }
@@ -543,7 +543,7 @@ class _RemoteState extends State<_Remote>{
     if(lineTicket!=0&&lineTicket!=ticket)endProbe(Msg.probeFail.text);
     if(ticket==0||probeStart>=0)return;
     if(!frameCapable||s['Route']!='Relay'){
-      _bridge?.frame(ticket,0,0,0,0,0);
+      _bridge?.frame(ticket,0,0,0,0,0,0);
       return;
     }
     if(clock.elapsedMilliseconds<probeNext)return;
@@ -566,7 +566,7 @@ class _RemoteState extends State<_Remote>{
     probeId=probeId%255+1;
     probeRoute=route;
     if(lineTicket==0)fullResult=Msg.probeWait.text;
-    probeStart=clock.elapsedMicroseconds;
+    probeFirst=0;probeStart=clock.elapsedMicroseconds;
     probeNext=clock.elapsedMilliseconds+4000;
     writeOp(12,0xff00|probeId,25);
     probeTimeout=Timer(const Duration(seconds:20),()=>endProbe(Msg.probeFail.text));
@@ -576,7 +576,7 @@ class _RemoteState extends State<_Remote>{
     probeStart=-1;measuring=false;
     if(lineTicket!=0){
       final valid=frameCapable&&lineQuality==quality&&lineScreen==config.screen;
-      _bridge?.frame(lineTicket,valid?ms:0,bytes,config.width,config.height,lineQuality);
+      _bridge?.frame(lineTicket,valid?ms:0,bytes,config.width,config.height,lineQuality,valid&&ms>0?probeFirst:0);
       lineTicket=0;
     }else{
       fullResult=result;
@@ -670,7 +670,10 @@ class _RemoteState extends State<_Remote>{
     frameTag=0;
     if(start==null)return;
     // Include the pre-header wait, which transfer-only statistics omit.
-    if(receivedMs!=null&&receivedMs-start>=800&&frameCapable&&samplePath.startsWith('Relay'))scheduleRouteCheck();
+    if(receivedMs!=null&&frameCapable&&samplePath.startsWith('Relay')){
+      lateFirst=firstMs!=null&&firstMs-start>=300&&firstMs<=receivedMs?lateFirst+1:0;
+      if(receivedMs-start>=800||lateFirst>=2){lateFirst=0;scheduleRouteCheck();}
+    }
     if(!monitor)return;
     final epoch=routeEpoch;
     WidgetsBinding.instance.addPostFrameCallback((_){
@@ -700,7 +703,7 @@ class _RemoteState extends State<_Remote>{
     final key=pathKey(status);
     if(key!=samplePath){
       if(probeStart>=0)endProbe(Msg.probeFail.text);
-      routeEpoch++;samplePath=key;lastFullFrame='';
+      routeEpoch++;lateFirst=0;samplePath=key;lastFullFrame='';
       inputTimes.clear();feedbackMs.clear();fullTimings.clear();
     }
     if(monitor){

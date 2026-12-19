@@ -1,6 +1,7 @@
 package mesh
 import(
  "bytes"
+ "encoding/binary"
  "image"
  "testing"
  "time"
@@ -44,5 +45,57 @@ func TestRelayInkPaced(t *testing.T){
   size,err:=r.bands(editorPacer{&wireSink{}},&videoWriter{},p)
   if err!=nil{t.Fatal(err)}
   t.Logf("independent full 4Mbps ink=%t bytes=%d elapsed=%v",enabled,size,time.Since(start))
+ }
+}
+
+type leadSink struct{
+ wireSink
+ start time.Time
+ first time.Duration
+}
+func(s *leadSink)Write(p []byte)(int,error){
+ if s.first==0{s.first=time.Since(s.start)}
+ return s.wireSink.Write(p)
+}
+func TestRelayLead(t *testing.T){
+ p:=editorVideo()
+ p.bands.force,p.bands.ink=true,true
+ for _,lead:=range []bool{false,true}{
+  var r relayWriter
+  p.bands.lead=lead
+  for pass:=0;pass<3;pass++{
+   s:=&leadSink{start:time.Now()}
+   size,e:=r.bands(editorPacer{s},&videoWriter{},p)
+   if e!=nil{t.Fatal(e)}
+   t.Logf("first slice lead=%t bytes=%d first=%v full=%v",lead,size,s.first,time.Since(s.start))
+  }
+ }
+}
+
+func TestRelayLeadReference(t *testing.T){
+ p:=editorVideo()
+ p.bands.lead,p.bands.ink,p.bands.reuse=true,true,true
+ p.bands.prior=append([]byte(nil),p.bands.pixels...)
+ for _,dirty:=range []uint16{0,2,4}{
+  p.bands.dirty=dirty
+  s:=&wireSink{}
+  if _,err:=(&relayWriter{}).bands(s,&videoWriter{},p);err!=nil{t.Fatal(err)}
+  for i:=0;i<8;i++{
+   head:=s.payload.Next(4)
+   if len(head)!=4{t.Fatal("missing strip",i)}
+   data:=s.payload.Next(int(binary.BigEndian.Uint32(head)&0xffffff))
+   changed:=dirty&(1<<uint(i))!=0
+   if (head[0]==15)==changed{t.Fatal("incorrect reuse",dirty,i)}
+   if head[0]==15{
+    y,h:=i*144,144
+    if dirty&3==0{
+     if i==0{h=96}
+     if i==1{y,h=96,192}
+    }
+    if i==7{h=72}
+    if int(binary.BigEndian.Uint16(data))!=y||int(binary.BigEndian.Uint16(data[2:]))!=h{t.Fatal("reference geometry",i)}
+   }
+  }
+  if s.payload.Len()!=0{t.Fatal("extra data")}
  }
 }

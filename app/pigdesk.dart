@@ -82,8 +82,8 @@ class _Bridge {
       int Function(Pointer<Utf8>)>('PigSelect');
   late final ink=lib.lookupFunction<Int32 Function(Pointer<Uint8>,Int32,Pointer<Uint8>,Int32),
       int Function(Pointer<Uint8>,int,Pointer<Uint8>,int)>('PigInk');
-  late final frame = lib.lookupFunction<Void Function(Int32,Int32,Int32,Int32,Int32,Int32),
-      void Function(int,int,int,int,int,int)>('PigFrame');
+  late final frame = lib.lookupFunction<Void Function(Int32,Int32,Int32,Int32,Int32,Int32,Int32),
+      void Function(int,int,int,int,int,int,int)>('PigTimedFrame');
   late final line = lib.lookupFunction<Int32 Function(Int32),int Function(int)>('PigLine');
   late final probe = lib.lookupFunction<Int32 Function(), int Function()>('PigProbe');
   late final status = lib.lookupFunction<Pointer<Utf8> Function(),

@@ -1,13 +1,15 @@
 ## 简体中文
 
-- 改进中继下网页、文档等整屏切换的回传。两端支持时，对适合的画面分块无损编码底色和其余像素，紧凑的分块可直接发送。保留所选分辨率和 JPEG 质量，照片和视频等内容的收益可能较小。
-- 自动选路现在也会考虑点击等操作发出后到整帧收齐的等待。即使关闭性能监控，匹配到耗时至少 800 毫秒的中继整帧也会安排空闲复测。手动指定线路时不会自动切换。
-- 空闲复测交替尝试近期整帧表现较好的线路和未测地区。首帧已经无法胜出的候选可提前结束测试，切换仍需两次可比整帧并考虑耗时波动。测试会使用额外流量。
-- 建议两端均升级至 0.1.155，启用低延迟自适应，使用软件解码并暂停录屏。实际延迟受网络和中继路径影响，本版尚未在中国移动手机与中国电信电脑之间完成真机验证。
+- 中继连接中，前面只有少量小补丁等待确认且未检测到拥塞时，点击可以提前触发一次整屏回传。已有整屏在途或链路严重积压时保留发送限制。自动帧率下，操作可提前唤醒采集。
+- 对适合的中继整帧缩短首块，让屏幕顶部的数据先发出，仍在收齐后整帧显示。保留所选分辨率和 JPEG 质量。
+- 线路面板新增首块耗时。自动择优综合两次首块和整帧的耗时与波动，只有整帧明显改善才切换。连续两次匹配输入的首块等待达到 300 毫秒时，可在空闲期重新比较。测速会使用额外流量。
+- 亚洲线路比较会优先试用部分附近地区。支持从当前网络的中继地图识别香港、台湾和中国大陆的受管区域线路。默认地图本次检测到香港节点，未发现台湾或大陆节点。本版未部署新服务器。
+- 建议两端升级到 0.1.156，启用低延迟自适应、软件解码和自动线路，测速时暂停录屏。实际延迟受公网路由、带宽和运营商影响，尚未在中国移动实体手机与中国电信电脑之间完成验证。
 
 ## English
 
-- Full-screen changes in pages and documents can use lossless encoding for the background and remaining pixels of suitable strips over relay when both devices support it. Compact strips can be sent immediately. The selected resolution and JPEG quality are preserved. Photos and videos may benefit less.
-- Automatic routing now includes the wait from an input such as a click to receipt of its complete frame. A matched full frame taking at least 800 ms over relay schedules an idle check even with the performance overlay off. Manual route selections remain in effect.
-- Idle checks alternate between routes with good recent full-frame results and untested regions. A candidate can stop early if its first sample already rules out a win. Switching still requires two comparable full frames and accounts for jitter. Tests use extra data.
-- Update both devices to 0.1.155, enable adaptive low latency, use software decoding and pause recording. Delay depends on the network and relay path. This build has not been verified on a physical China Mobile phone controlling a China Telecom PC.
+- On relay connections, a click can trigger one full-screen update while a small amount of patch data awaits acknowledgement if no congestion is detected. Existing full screens in flight and serious backlogs retain their safeguards. Input can wake capture earlier at automatic frame rates.
+- Eligible relay frames send a shorter first strip. The desktop still presents the complete frame together. Selected resolution and JPEG quality are preserved.
+- The route panel now shows first-strip time. Automatic selection weighs first-strip and full-frame delays and variation across two samples. Switching requires a clear full-frame improvement. Two successive matched inputs with at least 300 ms to the first strip can schedule an idle comparison. Testing uses extra data.
+- Asian route comparisons prioritize selected nearby regions. PigDesk can recognize managed Hong Kong, Taiwan and mainland China regions supplied by the current network's relay map. Our default map check found Hong Kong nodes and no Taiwan or mainland China nodes. No new servers were deployed.
+- Update both devices to 0.1.156, enable adaptive low latency, software decoding and automatic routes, and pause recording during tests. Public routing, bandwidth and carriers affect actual latency. Testing on a physical China Mobile phone controlling a China Telecom PC remains outstanding.

@@ -89,6 +89,13 @@ void main(){
    state.config.hardware=false;
    state.samplePath='Relay tok';
    final int now=state.clock.elapsedMilliseconds;
+   for(final id in [18,19]){
+     state.inputTimes[id]=now-380;
+     state.frameTag=id;
+     state.frameSubmitted(firstMs:now-40,receivedMs:now);
+     expect(state.pendingRouteUntil>now,id==19);
+   }
+   state.pendingRouteUntil=0;
    state.inputTimes[20]=now-2400;
    state.frameTag=20;
    state.frameSubmitted(firstMs:now-12,receivedMs:now,series:'Relay');
