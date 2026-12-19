@@ -11,7 +11,7 @@ import (
  "runtime"
 )
 
-// v0.1.148 band selection for paired measurements.
+// Frozen v0.1.149 scheduling and band selection for paired DERP tests.
 func(r *relayWriter)baselineBands(c net.Conn,wire *videoWriter,p video)(int,error){
  img:=&image.RGBA{Pix:p.bands.pixels,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
  // Bound decoder work on tall displays. Avoid a one-row final image.
@@ -39,7 +39,7 @@ func(r *relayWriter)baselineBands(c net.Conn,wire *videoWriter,p video)(int,erro
   }
   more:=band.end<p.height
   err:=band.err
-  if err==nil{err=wire.send(c,band.kind,band.data)}
+  if err==nil{err=r.sendBand(c,wire,band.kind,band.data)}
   if err!=nil{
    if more{<-ready[1-i]}
    return total,err
@@ -78,6 +78,17 @@ func(r *relayWriter)baselineEncodeBand(img *image.RGBA,p video,y,rows int)encode
       return encodedBand{end:end,kind:17,data:data,started:start,finished:time.Now()}
      }
     }
+   }
+  }
+  // Text over gradients often compresses better after horizontal
+  // prediction. Short-circuit only for compact, exact RGB results.
+  // Avoid speculative JPEG, palette and RGB workers in this case.
+  var predicted []byte
+  if p.screenPNG&&flatScreen(strip)&&smoothSteps(strip){
+   r.predict.sub=true
+   predicted=r.predict.encode(strip,[]byte{byte(y>>8),byte(y)})
+   if predicted!=nil&&len(predicted)*8<=p.width*(end-y){
+    return encodedBand{end:end,kind:12,data:predicted,started:start,finished:time.Now()}
    }
   }
   // Race read-only encoders, never two frames. Each candidate must
@@ -128,5 +139,7 @@ func(r *relayWriter)baselineEncodeBand(img *image.RGBA,p video,y,rows int)encode
    prev:=r.legacy.encode(strip,r.jpeg.Bytes()[:2])
    if prev!=nil&&len(prev)*100<=len(data)*94{kind,data=12,prev}
   }
+  if predicted!=nil&&len(predicted)<len(data){kind,data=12,predicted}
   return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
 }
+
