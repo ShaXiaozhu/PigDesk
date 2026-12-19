@@ -113,11 +113,11 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
     }
    }
   }
-  // Race two read-only encoders, never two frames. The candidate must
+  // Race read-only encoders, never two frames. Each candidate must
   // finish before the capture buffer can be reused, including on error.
   var candidate,flat chan []byte
   if p.screenPNG&&runtime.GOMAXPROCS(0)>1&&flatScreen(strip){
-   if runtime.GOMAXPROCS(0)>=4{
+   if y!=0&&runtime.GOMAXPROCS(0)>=4{
     flat=make(chan []byte,1)
     go func(){flat<-r.flat.encode(strip,[]byte{byte(y>>8),byte(y)})}()
    }
@@ -149,7 +149,7 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
    kind,data=12,better
   }
   var raw []byte
-  if flat!=nil{raw=<-flat}else if p.screenPNG&&!r.lossless.indexed&&flatScreen(strip){
+  if flat!=nil{raw=<-flat}else if y!=0&&p.screenPNG&&!r.lossless.indexed&&flatScreen(strip){
    raw=r.flat.encode(strip,r.jpeg.Bytes()[:2])
   }
   if raw!=nil{

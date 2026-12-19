@@ -37,6 +37,25 @@ func(p labPeer)read()([]byte,error){
   return b,nil
  }
 }
+// Forward actual production writes as they arrive; do not stage the
+// entire frame locally before starting a network measurement.
+type labStream struct{
+ net.Conn
+ peer labPeer
+ payload bytes.Buffer
+}
+func(s *labStream)SetWriteDeadline(time.Time)error{return nil}
+func(s *labStream)Write(data []byte)(int,error){
+ for sent:=0;sent<len(data);{
+  end:=min(len(data),sent+12000)
+  pkt:=make([]byte,4,12004)
+  binary.BigEndian.PutUint32(pkt,uint32(s.payload.Len()))
+  if e:=s.peer.send(append(pkt,data[sent:end]...));e!=nil{return sent,e}
+  s.payload.Write(data[sent:end])
+  sent=end
+ }
+ return len(data),nil
+}
 func liveFrameProbe(t *testing.T,l *net.TCPListener){
  l.SetDeadline(time.Now().Add(10*time.Second))
  conn,err:=l.Accept()
@@ -69,27 +88,32 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
   incoming,e:=b.read()
   if e!=nil||!bytes.Equal(incoming,[]byte{byte(i)}){t.Log("Tokyo relay request",e);return}
   requestTime:=time.Since(stamp)
-  sink:=&wireSink{}
+  sink:=&labStream{peer:b}
   encode:=w.bands
   label:="148"
   if i==1||i==4{encode=old.baselineBands;label="147"}
   if i==0{label="warmup"}
+  var received bytes.Buffer
+  result:=make(chan error,1)
+  go func(){
+   for{
+    part,e:=a.read()
+    if e!=nil{result<-e;return}
+    if len(part)<4||int(binary.BigEndian.Uint32(part))!=received.Len()||received.Len()+len(part)-4>600000{
+     result<-fmt.Errorf("unexpected relay offset");return
+    }
+    if len(part)==4{result<-nil;return}
+    received.Write(part[4:])
+    if _,e=conn.Write(part[4:]);e!=nil{result<-e;return}
+   }
+  }()
   n,e:=encode(sink,&videoWriter{},p)
-  if e!=nil||n>600000{t.Fatal("frame encode",n,e)}
-  data:=sink.payload.Bytes()
-  for off:=0;off<n;off+=12000{
-   part:=make([]byte,4,12004)
-   binary.BigEndian.PutUint32(part,uint32(off))
-   if err=b.send(append(part,data[off:min(n,off+12000)]...));err!=nil{t.Log("Tokyo relay response",err);return}
-  }
-  for off:=0;off<n;{
-   part,e:=a.read()
-   if e!=nil||len(part)<5||int(binary.BigEndian.Uint32(part))!=off{t.Log("Tokyo relay interrupted",e);return}
-   end:=off+len(part)-4
-   if end>n||!bytes.Equal(data[off:end],part[4:]){t.Fatal("relay mismatch")}
-   if _,e=conn.Write(part[4:]);e!=nil{return}
-   off=end
-  }
+  var end [4]byte
+  binary.BigEndian.PutUint32(end[:],uint32(n))
+  if e==nil{e=b.send(end[:])}
+  if e!=nil{a.client.Close();<-result;t.Log("Tokyo relay write",e);return}
+  if e=<-result;e!=nil{t.Log("Tokyo relay interrupted",e);return}
+  if n!=received.Len()||!bytes.Equal(sink.payload.Bytes(),received.Bytes()){t.Fatal("relay mismatch")}
   t.Logf("Tokyo relay version=%s request=%v frame=%d verified=%d elapsed=%v",label,requestTime,i,n,time.Since(stamp))
  }
 }
