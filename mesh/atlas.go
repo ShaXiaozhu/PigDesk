@@ -66,6 +66,7 @@ func(a *tileAtlas)write(out *bytes.Buffer,now []byte,w,h,q,count,normalArea int)
   // Padding is never sampled by the receiver. Mark it opaque so partial
   // rows and edge tiles can use the same reversible RGB encoder.
   for i:=3;i<n;i+=4{a.pixels.Pix[i]=255}
+  a.ink.dense=true
   exact:=a.ink.encode(a.pixels.Pix,width,height,0)
   if exact!=nil&&len(exact)*16<=width*height{
    out.Write(exact)

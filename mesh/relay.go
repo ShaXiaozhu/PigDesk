@@ -150,3 +150,14 @@ func(w *frameWindow)allTiny()bool{
  }
  return total<=12288
 }
+
+// A small scroll may exceed the ordinary preview limit by a tile row.
+// Borrow at most 1 KiB only behind a stable pair, never at the tail of
+// an expanded window or behind a screen refresh.
+func(g linkGuard)panCredit(w *frameWindow)bool{
+ return w.count>=2&&w.count<=3&&w.pace.expand&&g.inputFrame(w,time.Now())
+}
+func(p video)fitsPreview(data []byte)bool{
+ if len(data)<2||data[0]!='P'{return false}
+ return len(data)<=4096||p.panCredit&&data[1]=='S'&&len(data)<=5120
+}

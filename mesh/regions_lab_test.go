@@ -36,6 +36,8 @@ func sampleRelay(ctx context.Context,ep relayEndpoint,frames [][]byte)([4]time.D
  }
  stop:=context.AfterFunc(ctx,func(){a.client.Close();b.client.Close()})
  defer stop()
+ // Wait for both clients to finish registering before the warm echo.
+ time.Sleep(150*time.Millisecond)
  for i:=-1;i<len(frames);i++{
   start:=time.Now()
   q:=[]byte{byte(i+1)}
@@ -89,15 +91,17 @@ func regionalLab(t *testing.T){
  }
  for _,r:=range relayLines(&dm){
   if r.Code!="sin"&&r.Code!="tok"&&r.Code!="lax"&&r.Code!="sea"{continue}
-  for k,ep:=range r.endpoints[:min(2,len(r.endpoints))]{
+  measured:=false
+  for _,ep:=range r.endpoints[:min(2,len(r.endpoints))]{
    if ctx.Err()!=nil{return}
    limit,stop:=context.WithTimeout(ctx,6500*time.Millisecond)
    samples:=frames
-   if k==0{samples=append(samples,pans...)}
+   if !measured{samples=append(samples,pans...)}
    pair,e:=sampleRelay(limit,ep,samples)
    stop()
    if e!=nil{t.Log("regional sample unavailable",ep.host,e);continue}
-   if k==0{t.Logf("regional sample scroll %s bytes=%d -> %d ms=%d -> %d",r.Code,len(pans[0]),len(pans[1]),pair[2].Milliseconds(),pair[3].Milliseconds())}
+   if !measured{t.Logf("regional sample scroll %s bytes=%d -> %d ms=%d -> %d",r.Code,len(pans[0]),len(pans[1]),pair[2].Milliseconds(),pair[3].Milliseconds())}
+   measured=true
    t.Logf("regional sample %s %s verified=%d+%d ms=%d,%d",r.Code,ep.host,len(frames[0]),len(frames[1]),pair[0].Milliseconds(),pair[1].Milliseconds())
   }
  }

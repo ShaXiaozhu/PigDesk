@@ -27,7 +27,7 @@ func TestRelayPanLab(t *testing.T){
  var a tileAtlas
  var out bytes.Buffer
  var png flatPNG
- var ink inkWriter
+ ink:=inkWriter{dense:true}
  prev:=panSurface(0)
  const w,h=1920,1080
  for i:=1;i<=4;i++{
@@ -104,4 +104,21 @@ func TestRelayPanExact(t *testing.T){
   t.Logf("pan lab exact step=%d bytes=%d",i,len(payload))
   prev=now
  }
+}
+
+func TestRelayPanCredit(t *testing.T){
+ g:=linkGuard{enabled:true,relay:true,level:2}
+ var w frameWindow
+ w.push(11,3900,true,time.Now())
+ w.push(11,3900,true,time.Now())
+ if g.panCredit(&w){t.Fatal("cold credit")}
+ w.pace.expand=true
+ p:=video{panCredit:g.panCredit(&w)}
+ data:=make([]byte,5121)
+ copy(data,"PS")
+ if !p.fitsPreview(data[:5120])||p.fitsPreview(data){t.Fatal("scroll cap")}
+ data[1]='D'
+ if p.fitsPreview(data[:5120]){t.Fatal("non-scroll extension")}
+ w.push(11,3900,true,time.Now())
+ if g.panCredit(&w){t.Fatal("queue cap")}
 }

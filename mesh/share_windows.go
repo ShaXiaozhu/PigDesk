@@ -197,7 +197,7 @@ func(f *captureState)capture(p video)[]byte{
  var probe bandFrame
  p.bands=&probe
  data:=f.encodeFrame(p)
- if len(data)==0||len(probe.pixels)==0&&len(data)<=4096&&data[0]=='P'{return data}
+ if len(data)==0||len(probe.pixels)==0&&p.fitsPreview(data){return data}
  f.current,f.previous=f.previous,prev
  f.last,f.patches,f.dirty=last,count,dirty
  *deferred=true

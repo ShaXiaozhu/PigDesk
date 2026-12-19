@@ -433,7 +433,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   captureStart:=time.Now()
   canPreview=p.scroll
   deferred:=false
-  if preview&&p.scroll{p.deferred=&deferred}
+  if preview&&p.scroll{
+   p.deferred=&deferred
+   p.panCredit=p.tiles&&guard.panCredit(&window)
+  }
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
   p.screenPNG=compact&&lossless&&(ink||guard.level>0||frame==0)
   if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{revisit:revisit,lead:ink,ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
