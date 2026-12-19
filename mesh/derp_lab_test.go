@@ -100,8 +100,8 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
   requestTime:=time.Since(stamp)
   sink:=&labStream{peer:b}
   encode:=w.bands
-  label:="148"
-  if i==1||i==4||i==5||i==8{encode=old.baselineBands;label="147"}
+  label:="149"
+  if i==1||i==4||i==5||i==8{encode=old.baselineBands;label="148"}
   if i==0{label="warmup"}
   var received bytes.Buffer
   result:=make(chan error,1)

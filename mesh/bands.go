@@ -16,7 +16,7 @@ import (
 type bandFrame struct{ pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
  spare *relayWriter
- flat,legacy flatPNG
+ flat,legacy,predict flatPNG
  lossless screenPNG
  jpeg,packed bytes.Buffer
  compressor *zlib.Writer
@@ -115,8 +115,13 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   }
   // Race read-only encoders, never two frames. Each candidate must
   // finish before the capture buffer can be reused, including on error.
-  var candidate,flat chan []byte
+  var candidate,flat,sub chan []byte
   if p.screenPNG&&runtime.GOMAXPROCS(0)>1&&flatScreen(strip){
+   if runtime.GOMAXPROCS(0)>=4||y==0{
+    sub=make(chan []byte,1)
+    r.predict.sub=true
+    go func(){sub<-r.predict.encode(strip,[]byte{byte(y>>8),byte(y)})}()
+   }
    if y!=0&&runtime.GOMAXPROCS(0)>=4{
     flat=make(chan []byte,1)
     go func(){flat<-r.flat.encode(strip,[]byte{byte(y>>8),byte(y)})}()
@@ -130,6 +135,7 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   if err!=nil{
    if candidate!=nil{<-candidate}
    if flat!=nil{<-flat}
+   if sub!=nil{<-sub}
    return encodedBand{end:end,err:err}
   }
   kind,data:=r.pack(12,r.jpeg.Bytes())
@@ -160,6 +166,9 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
    if r.legacy.z==nil{r.legacy.z,_=zlib.NewWriterLevel(&r.legacy.out,3)}
    prev:=r.legacy.encode(strip,r.jpeg.Bytes()[:2])
    if prev!=nil&&len(prev)*100<=len(data)*94{kind,data=12,prev}
+  }
+  if sub!=nil{
+   if predicted:=<-sub;predicted!=nil&&len(predicted)<len(data){kind,data=12,predicted}
   }
   return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
 }

@@ -84,7 +84,7 @@ public class RelayInput {
       continue;
      }
      if(kind==17){
-      if(!(pass==14||live&&(pass==6||pass==7))||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("crop order");
+      if(!(pass==14||live&&pass>=5)||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("crop order");
       int x=(data[2]&255)*256+(data[3]&255);
       Bitmap tile=BitmapFactory.decodeByteArray(data,4,data.length-4);
       if(tile==null||x!=32||tile.getWidth()!=32||tile.getHeight()!=144)throw new IOException("crop geometry");

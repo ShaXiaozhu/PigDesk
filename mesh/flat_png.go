@@ -14,6 +14,7 @@ import (
 type flatPNG struct{
  out bytes.Buffer
  row []byte
+ sub bool
  z *zlib.Writer
 }
 func(f *flatPNG)chunk(start int){
@@ -48,6 +49,12 @@ func(f *flatPNG)encode(img *image.RGBA,prefix []byte)[]byte{
    if src[4*x+3]!=255{return nil}
    row[1+3*x],row[2+3*x],row[3+3*x]=src[4*x],src[4*x+1],src[4*x+2]
   }
+  // PNG Sub is reversible modulo 256. Work backwards to keep the
+  // original left neighbour available, including at odd widths.
+  if f.sub{
+   row[0]=1
+   for i:=len(row)-1;i>=4;i--{row[i]-=row[i-3]}
+  }else{row[0]=0}
   if _,err:=f.z.Write(row);err!=nil{return nil}
  }
  if f.z.Close()!=nil{return nil}
