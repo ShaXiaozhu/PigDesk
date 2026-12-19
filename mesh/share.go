@@ -74,7 +74,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  if !n.configured || n.sessions[peer]!=id || !n.allowed(id) || n.active || !hmac.Equal(n.pass,pass){n.mu.Unlock();return}
  n.active=true;n.serial++
  n.mu.Unlock()
- defer n.reversePath(peer,id)()
+ alert:=pathAlert{wake:make(chan struct{},1)}
+ defer n.reversePath(peer,id,alert.wake)()
  defer func(){n.mu.Lock();n.active=false;n.info.Channel=0;n.info.Pending=0;n.inbox=nil;n.outbox=nil;n.mu.Unlock()}()
  if _,e:=c.Write([]byte{1});e!=nil{return}
  c.SetDeadline(time.Time{})
@@ -302,6 +303,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    }
    forceDrain=false
    slot:=window.slots[window.head]
+   if guard.relay{alert.observe(slot.sent,at)}
    guard.observe(slot.sent,at,slot.size)
    window.pop(at)
   }

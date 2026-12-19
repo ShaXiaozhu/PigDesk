@@ -45,17 +45,17 @@ func(h *pathHealth)observe(now time.Time,r *ipnstate.PingResult,err error)(time.
 
 // Shared cooldown also covers redials and concurrent inbound/outbound
 // sessions. The optional API can fail without affecting the video stream.
-func(n *Node)refreshNetwork(ctx context.Context){
- if n.server==nil||ctx.Err()!=nil{return}
+func(n *Node)refreshNetwork(ctx context.Context)bool{
+ if n.server==nil||ctx.Err()!=nil{return false}
  n.mu.Lock()
- if ctx.Err()!=nil||time.Now().Before(n.nextDiscovery){n.mu.Unlock();return}
+ if ctx.Err()!=nil||time.Now().Before(n.nextDiscovery){n.mu.Unlock();return false}
  n.nextDiscovery=time.Now().Add(time.Minute)
  n.mu.Unlock()
  lc,err:=n.server.LocalClient()
- if err!=nil{return}
+ if err!=nil{return false}
  limit,stop:=context.WithTimeout(ctx,time.Second)
  defer stop()
- _=lc.DebugAction(limit,"restun")
+ return lc.DebugAction(limit,"restun")==nil
 }
 
 // Status transitions can interrupt a long direct-path sleep. Coalesce
@@ -79,4 +79,33 @@ func regionLabel(r *ipnstate.PingResult)string{
   if !(c>='a'&&c<='z'||c>='A'&&c<='Z'||c>='0'&&c<='9'||c=='-'){return ""}
  }
  return s
+}
+
+// A slow video ACK can include encoding and queueing. It only wakes
+// discovery, and is never itself counted as a failed network probe.
+type pathAlert struct{
+ wake chan struct{}
+ next time.Time
+}
+func(a *pathAlert)observe(sent,ack time.Time){
+ if ack.Sub(sent)<900*time.Millisecond||ack.Before(a.next){return}
+ a.next=ack.Add(12*time.Second)
+ select{case a.wake<-struct{}{}:default:}
+}
+
+// Android supplies an app-visible interface snapshot while connected.
+// Keep addresses in memory only, never in status, release logs or telemetry.
+var mobileLinks func()map[string]bool
+
+type linkSnapshot struct{
+ previous map[string]bool
+}
+func(s *linkSnapshot)changed(current map[string]bool)bool{
+ if current==nil{return false} // an enumeration error is not a handoff
+ old:=s.previous
+ s.previous=current
+ if old==nil||len(current)==0{return false}
+ if len(old)!=len(current){return true}
+ for key:=range current{if !old[key]{return true}}
+ return false
 }

@@ -50,6 +50,14 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
    n.mu.Unlock()
   }()
   var health pathHealth
+  var links linkSnapshot
+  var mobileTick <-chan time.Time
+  if mobileLinks!=nil{
+   links.changed(mobileLinks())
+   ticker:=time.NewTicker(2*time.Second)
+   defer ticker.Stop()
+   mobileTick=ticker.C
+  }
   for ctx.Err()==nil{
    limit,cancel:=context.WithTimeout(ctx,2500*time.Millisecond)
    sample,e:=ping(limit,ap.Addr(),tailcfg.PingDisco)
@@ -67,10 +75,19 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
    wait,refresh:=health.observe(time.Now(),sample,e)
    if refresh{n.refreshNetwork(ctx)}
    timer:=time.NewTimer(wait)
-   select{
-   case <-ctx.Done():timer.Stop();return
-   case <-wake:timer.Stop();health.attempts=0
-   case <-timer.C:
+  waiting:
+   for{
+    select{
+    case <-ctx.Done():timer.Stop();return
+    case <-wake:timer.Stop();health.attempts=0;break waiting
+    case <-mobileTick:
+     if !links.changed(mobileLinks()){continue}
+     timer.Stop()
+     health=pathHealth{}
+     n.refreshNetwork(ctx)
+     break waiting
+    case <-timer.C:break waiting
+    }
    }
   }
  }()
@@ -83,7 +100,7 @@ func pathInterval(direct bool,attempts int)time.Duration{
 
 // Only the single authenticated, active inbound session can start this
 // worker. Resolve from the same-owner inventory, never from a wire address.
-func(n *Node)reversePath(peer net.Conn,id string)context.CancelFunc{
+func(n *Node)reversePath(peer net.Conn,id string,slowAck <-chan struct{})context.CancelFunc{
  if n.server==nil||n.ctx==nil{return func(){}}
  ctx,cancel:=context.WithCancel(n.ctx)
  go func(){
@@ -105,7 +122,11 @@ func(n *Node)reversePath(peer net.Conn,id string)context.CancelFunc{
    delay,refresh:=health.observe(time.Now(),result,e)
    if refresh{n.refreshNetwork(ctx)}
    timer:=time.NewTimer(delay)
-   select{case <-ctx.Done():timer.Stop();return;case <-timer.C:}
+   select{
+   case <-ctx.Done():timer.Stop();return
+   case <-slowAck:timer.Stop()
+   case <-timer.C:
+   }
   }
  }()
  return cancel
