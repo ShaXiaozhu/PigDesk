@@ -114,3 +114,10 @@ func PigExchange(id C.int,value *C.char)*C.char{
  if node==nil||value==nil{return nil}
  return C.CString(node.Exchange(int(id),C.GoString(value)))
 }
+
+//export PigLine
+func PigLine(action C.int) C.int{
+ lock.Lock();defer lock.Unlock()
+ if node!=nil&&action>=-2&&node.Line(int(action)){return 1}
+ return 0
+}
