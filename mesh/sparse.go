@@ -41,7 +41,7 @@ func(s *sparseWriter)encode(now,old []byte,w,h,y int)[]byte{
  return s.out.Bytes()
 }
 
-func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
+func(r *relayWriter)legacyBand(img *image.RGBA,p video,y,rows int)encodedBand{
  b:=r.standardBand(img,p,y,rows)
  f:=p.bands
  if !f.sparse||!f.reuse||f.force||b.err!=nil||b.kind==15||b.kind==17||

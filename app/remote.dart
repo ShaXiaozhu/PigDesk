@@ -528,7 +528,17 @@ class _RemoteState extends State<_Remote>{
   Timer? probeTimeout;
   int lineTicket=0,lineQuality=0,lineScreen=0,slowFrames=0,slowReplies=0;
   bool get frameCapable=>ready&&reuseSupported&&adaptive&&!config.hardware&&clip==null;
+  int pendingRouteUntil=0;
+  void scheduleRouteCheck(){
+    pendingRouteUntil=clock.elapsedMilliseconds+30000;
+  }
   void lineTick(Map<String,dynamic> s){
+    final now=clock.elapsedMilliseconds;
+    if(s['Route']=='Direct'||s['Comparing']==true||(s['ManualLine']??0)!=0)pendingRouteUntil=0;
+    if(now<pendingRouteUntil&&now-lastLineInput>=3250&&s['Route']=='Relay'&&s['LineBusy']!=true&&frameCapable&&probeStart<0){
+      pendingRouteUntil=0;
+      _bridge?.line(-3);
+    }
     final int ticket=s['FrameTicket']??0;
     if(lineTicket!=0&&lineTicket!=ticket)endProbe(Msg.probeFail.text);
     if(ticket==0||probeStart>=0)return;
@@ -544,7 +554,7 @@ class _RemoteState extends State<_Remote>{
     if(!frameCapable||lineTicket!=0||ms<280){slowFrames=0;return;}
     if(++slowFrames>=2){
       slowFrames=0;
-      _bridge?.line(-3);
+      scheduleRouteCheck();
     }
   }
   bool get canMeasure=>frameCapable&&monitor&&probeStart<0&&clock.elapsedMilliseconds>=probeNext;
@@ -658,7 +668,10 @@ class _RemoteState extends State<_Remote>{
   void frameSubmitted({int? firstMs,int? receivedMs,String? series}){
     final start=inputTimes.remove(frameTag);
     frameTag=0;
-    if(start==null||!monitor)return;
+    if(start==null)return;
+    // Include the pre-header wait, which transfer-only statistics omit.
+    if(receivedMs!=null&&receivedMs-start>=800&&frameCapable&&samplePath.startsWith('Relay'))scheduleRouteCheck();
+    if(!monitor)return;
     final epoch=routeEpoch;
     WidgetsBinding.instance.addPostFrameCallback((_){
       if(!mounted||!monitor||epoch!=routeEpoch)return;
@@ -706,7 +719,7 @@ class _RemoteState extends State<_Remote>{
         (clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|
         ((monitor||lineTicket!=0)?8192:0)|(path=='Relay'?16384:0);
     writeOp(12,screen,flags|(reuseSupported?63:pngSupported?31:bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
-    if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);writeOp(12,0xfe03,25);}
+    if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);writeOp(12,0xfe03,25);writeOp(12,0xfe04,25);}
     if(proof!=null){
       if(path!='Direct')writeOp(12,screen,flags|25);
       writeOp(12,screen,flags|9);
@@ -729,6 +742,22 @@ class _RemoteState extends State<_Remote>{
     await showModalBottomSheet<void>(context:context,isScrollControlled:true,useSafeArea:true,
       builder:(_)=>_SessionMenu(this));
     if(mounted)focusRemote();
+  }
+  Future<ui.Image> decodeInk(Uint8List data,int width,int height)async{
+    final meta=ByteData.sublistView(data);
+    final w=meta.getUint16(2),h=meta.getUint16(4);
+    if(!validSize(w,h)||w*h>1500000)throw const FormatException('RGB dimensions');
+    nextBandRow(bandRow,meta.getUint16(0),width,height,w,h);
+    final src=malloc<Uint8>(data.length);
+    final size=4*w*h;
+    final dst=malloc<Uint8>(size);
+    try{
+      src.asTypedList(data.length).setAll(0,data);
+      if(_bridge?.ink(src,data.length,dst,size)!=1)throw const FormatException('RGB stream');
+      final done=Completer<ui.Image>();
+      ui.decodeImageFromPixels(dst.asTypedList(size),w,h,ui.PixelFormat.rgba8888,done.complete);
+      return await done.future;
+    }finally{malloc.free(src);malloc.free(dst);}
   }
   Future<ui.Image> decodeFrame(Uint8List data)async{
     final descriptor=await ui.ImmutableBuffer.fromUint8List(data);
@@ -791,7 +820,7 @@ class _RemoteState extends State<_Remote>{
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         var kind=header>>24;
         final length=header&0xffffff;
-        if(kind>19||kind==19&&(!reuseSupported||length!=1)||kind==18&&(!reuseSupported||length<10||length>2097152)||kind==17&&(!reuseSupported||length<12||length>8192)||kind==16&&length!=1||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+        if(kind>20||kind==20&&(!reuseSupported||length<11||length>2097152)||kind==19&&(!reuseSupported||length!=1)||kind==18&&(!reuseSupported||length<10||length>2097152)||kind==17&&(!reuseSupported||length<12||length>8192)||kind==16&&length!=1||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
         // Count from the first band header, never from the previous
         // frame (which would include an idle desktop or a credit wait).
         final headerUs=clock.elapsedMicroseconds;
@@ -807,7 +836,7 @@ class _RemoteState extends State<_Remote>{
           bandRow=0;bandCost=0;bandBytes=0;frameTag=0;
           continue;
         }
-        if(bandRow!=0&&kind!=12&&kind!=15&&kind!=17&&kind!=18)throw const FormatException('interrupted bands');
+        if(bandRow!=0&&kind!=12&&kind!=15&&kind!=17&&kind!=18&&kind!=20)throw const FormatException('interrupted bands');
         // Patches and atlases are applied in order to the same surface.
         // Only independent image or layout changes break the reference.
         if(kind==0||kind==3||kind==4)hasBandReference=false;
@@ -819,7 +848,7 @@ class _RemoteState extends State<_Remote>{
           frameTag=ByteData.sublistView(data).getUint16(0);
           continue;
         }
-        if(kind==12||kind==15||kind==17||kind==18){
+        if(kind==12||kind==15||kind==17||kind==18||kind==20){
           if(bandRow==0){
             usesPrior=false;
             bandHeaderUs=headerUs;bandBytes=0;firstPieceMs=receivedUs~/1000;
@@ -830,7 +859,7 @@ class _RemoteState extends State<_Remote>{
           final y=ByteData.sublistView(data).getUint16(0);
           final w=config.width,h=config.height;
           final rebuild=textureShown||layoutChanged||picture?.width!=w||picture?.height!=h;
-          if(kind!=12)usesPrior=true;
+          if(kind!=12&&kind!=20)usesPrior=true;
           if(kind==15){
             bandRow=reusedBandRow(ByteData.sublistView(data),bandRow,w,h,hasBandReference&&!rebuild);
           }else{
@@ -838,7 +867,7 @@ class _RemoteState extends State<_Remote>{
             final x=narrow?ByteData.sublistView(data).getUint16(2):0;
             if((narrow||kind==18)&&(!hasBandReference||rebuild||measuring))throw const FormatException('band base');
             if(kind==18&&data[2]!=137)throw const FormatException('mask');
-            final piece=await decodeFrame(Uint8List.sublistView(data,narrow?4:2));
+            final piece=kind==20?await decodeInk(data,w,h):await decodeFrame(Uint8List.sublistView(data,narrow?4:2));
             if(!mounted){piece.dispose();return;}
             try{
               if(narrow&&(x+piece.width>w||piece.width>w~/4+1))throw const FormatException('band width');
@@ -934,7 +963,7 @@ class _RemoteState extends State<_Remote>{
             meter.rtt=rtt;
             // Detect queueing even when the first byte is late but the remaining bands arrive quickly.
             if(frameCapable&&lineTicket==0&&rtt>=180){
-              if(++slowReplies>=3){slowReplies=0;_bridge?.line(-3);}
+              if(++slowReplies>=3){slowReplies=0;scheduleRouteCheck();}
             }else{slowReplies=0;}
             if(listen&&data[1]<=3)soundStatus=data[1];
           }
@@ -1034,7 +1063,7 @@ class _RemoteState extends State<_Remote>{
     }
   }
   void writeOp(int op,int x,int y){
-    final tag=inputTags&&monitor&&!config.hardware&&((op>=3&&op<=7)||op==13);
+    final tag=inputTags&&(monitor||frameCapable&&samplePath.startsWith('Relay'))&&!config.hardware&&((op>=3&&op<=7)||op==13);
     final b=ByteData(tag?7:5)..setUint8(0,tag?(op|128):op)..setUint16(1,x&65535)..setUint16(3,y&65535);
     if(tag){
       nextTag=nextTag%65535+1;

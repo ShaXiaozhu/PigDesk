@@ -60,12 +60,12 @@ public class RelayInput {
    }
    int[] frame=new int[1920*1080];
    int[][] reference=new int[4][];
-   int passes=live?(region.equals("NYC")?7:19):15;
+   int passes=live?(region.equals("NYC")?11:23):15;
    for(int pass=0;pass<passes;pass++){
     int masks=0;
     if(live&&pass==passes-2)reference[3]=frame.clone();
     if(live&&pass==passes-1)frame=reference[3].clone();
-    if(live&&pass>=9&&pass<=12)frame[0]&=0xff00ffff;
+    if(live&&pass>=9&&pass<=12&&pass<passes-6)frame[0]&=0xff00ffff;
     if(live&&in.read()!=2)throw new EOFException();
     int y=0,total=0;
     long start=System.nanoTime(),first=0,last=0,cpu=0;
@@ -101,6 +101,30 @@ public class RelayInput {
       cpu+=System.nanoTime()-last;
       continue;
      }
+     if(kind==20){
+      if(!live||pass!=passes-5&&pass!=passes-3)throw new AssertionError("unexpected ink");
+      DataInputStream d=new DataInputStream(new ByteArrayInputStream(data));
+      int row=d.readUnsignedShort(),w=d.readUnsignedShort(),h=d.readUnsignedShort(),raw=d.readInt();
+      if(row!=y||w!=1920||h<2||y+h>1080||raw<0||raw>4000000)throw new AssertionError("ink header");
+      byte[] buf=new byte[raw];
+      try(DataInputStream z=new DataInputStream(new java.util.zip.InflaterInputStream(d))){z.readFully(buf);if(z.read()!=-1)throw new AssertionError("ink length");}
+      int n=w*h,mask=(n+7)/8,at=3+mask*2,k=0,r=0,g=0,blue=0;
+      int bg=0xff000000|((buf[0]&255)<<16)|((buf[1]&255)<<8)|(buf[2]&255);
+      for(int j=0;j<n;j++){
+       int rgb=bg;
+       if((buf[3+j/8]&(1<<(j%8)))==0){
+        if((buf[3+mask+k/8]&(1<<(k%8)))!=0){
+         r=(r+buf[at++])&255;g=(g+buf[at++])&255;blue=(blue+buf[at++])&255;
+        }
+        k++;
+        rgb=0xff000000|(r<<16)|(g<<8)|blue;
+       }
+       frame[y*w+j]=rgb;
+      }
+      if(at!=raw)throw new AssertionError("ink tail");
+      y+=h;cpu+=System.nanoTime()-last;
+      continue;
+     }
      if(kind==18){
       if(!live||pass!=passes-1||((data[0]&255)*256+(data[1]&255))!=y)throw new AssertionError("unexpected mask");
       Bitmap mask=BitmapFactory.decodeByteArray(data,2,data.length-2);
@@ -120,7 +144,7 @@ public class RelayInput {
      if(kind!=12||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("band order");
      Bitmap b=BitmapFactory.decodeByteArray(data,2,data.length-2);
      if(b==null||b.getWidth()!=1920)throw new IOException("invalid strip");
-     if(pass>=4&&(!live||pass>=9&&pass<=12||pass>=passes-3))b.getPixels(frame,y*1920,1920,0,0,1920,b.getHeight());
+     if(pass>=4&&(!live||pass>=9&&pass<=12||pass>=passes-6))b.getPixels(frame,y*1920,1920,0,0,1920,b.getHeight());
      y+=b.getHeight();
      b.recycle();
      cpu+=System.nanoTime()-last;
@@ -129,7 +153,7 @@ public class RelayInput {
     if(y!=1080)throw new IOException("height");
     if(!live&&pass>=5&&pass<9)reference[pass-5]=frame.clone();
     if(!live&&pass==14){for(int j=288;j<720;j++)for(int i=32;i<64;i++)if(((frame[j*1920+i]>>16)&255)!=214)throw new IOException("crop pixel");}
-    if(live&&pass>=9&&pass<=12){
+    if(live&&pass>=9&&pass<=12&&pass<passes-6){
      if(pass<=10)reference[pass-9]=frame.clone();
      else if(!Arrays.equals(reference[pass-11],frame))throw new AssertionError("post-patch mismatch");
     }

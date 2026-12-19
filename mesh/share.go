@@ -83,7 +83,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  initial:=make(chan struct{},1)
  preset:=1
  var stamp uint16
- var allowNarrow,allowPatchBase,allowSparse bool
+ var allowNarrow,allowPatchBase,allowSparse,allowInk bool
  var refreshToken byte
  var refreshAfter time.Time
  var requested options
@@ -158,6 +158,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // The existing PNG prelude is a no-op for v147 once negotiated.
     // Reserve display 255 (not a valid index) for one tagged full refresh.
     if b[4]==25{
+     if b[1]==254&&b[2]==4&&b[3]==0&&wantReuse{allowInk=true}
      if b[1]==254&&b[2]==3&&b[3]==0&&wantReuse{allowSparse=true}
      if b[1]==254&&b[2]==2&&b[3]==0&&wantReuse{allowPatchBase=true}
      if b[1]==254&&b[2]==1&&b[3]==0&&wantReuse{allowNarrow=true}
@@ -349,6 +350,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   focusRequest=editQuery{}
   timing,relay,atlas,separate,scroll:=wantTiming,relayed,wantAtlas,wantArrow,wantScroll
   patchBase:=allowPatchBase&&wantReuse
+  ink:=allowInk&&wantReuse&&relayed
   sparse:=allowSparse&&patchBase&&relayed
   bands,lossless,reuse,narrow:=wantBands,wantPNG,wantReuse,allowNarrow
   var probe byte
@@ -418,10 +420,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   deferred:=false
   if preview&&p.scroll{p.deferred=&deferred}
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
-  p.screenPNG=compact&&lossless&&(guard.level>0||frame==0)
-  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
+  p.screenPNG=compact&&lossless&&(ink||guard.level>0||frame==0)
+  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
   if probe!=0{
-   p.bands=&bandFrame{force:true}
+   p.bands=&bandFrame{ink:ink,force:true}
   }
   if sparse&&p.bands!=nil&&!mustFinish&&prev!=""&&window.count==0&&p.deferred==nil{
    p.bands.stale=func()bool{

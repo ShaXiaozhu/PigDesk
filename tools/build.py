@@ -115,6 +115,15 @@ set_source_files_properties(codec.cpp PROPERTIES COMPILE_OPTIONS "/WX-;/std:c++1
     os.environ.update(CGO_ENABLED="1",CC="gcc")
     run('go','test','-mod=mod','./mesh','./native','./updater')
     run('go','build','-mod=mod','-trimpath','-buildmode=c-shared','-o','pigdesk.dll','./native')
+    import ctypes,struct,zlib
+    decoder=ctypes.CDLL(str(Path('pigdesk.dll').resolve())).PigInk
+    decoder.argtypes=[ctypes.c_char_p,ctypes.c_int,ctypes.c_void_p,ctypes.c_int]
+    raw=bytes([12,45,78])+bytes([255])*512+bytes(512)
+    packet=struct.pack('>HHHI',0,64,64,len(raw))+zlib.compress(raw)
+    rgba=ctypes.create_string_buffer(64*64*4)
+    assert decoder(packet,len(packet),rgba,len(rgba))==1 and rgba.raw==bytes([12,45,78,255])*4096
+    assert decoder(packet,len(packet)-1,rgba,len(rgba))==0
+    print('Native RGB decode and truncated packet checks passed')
     run('go','build','-mod=mod','-trimpath','-ldflags=-H=windowsgui','-o','pigupdate.exe','./updater')
     run('flutter','build','windows','--release',cwd=root)
     dist=root/'build/windows/x64/runner/Release'

@@ -19,7 +19,7 @@ import (
 )
 
 // Test-only pair with fresh node identities, no user tailnet, no real
-// desktop. Bound the relay workload to 22 synthetic 1080p frames.
+// desktop. Bound the relay workload to 34 synthetic 1080p frames.
 type labPeer struct{
  k key.NodePrivate
  remote key.NodePublic
@@ -57,8 +57,8 @@ func(s *labStream)Write(data []byte)(int,error){
  return len(data),nil
 }
 func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
- url,count:="https://derp7e.tailscale.com/derp",19
- if region=="NYC"{url,count="https://derp1f.tailscale.com/derp",7}
+ url,count:="https://derp7e.tailscale.com/derp",23
+ if region=="NYC"{url,count="https://derp1f.tailscale.com/derp",11}
  l.SetDeadline(time.Now().Add(10*time.Second))
  conn,err:=l.Accept()
  if err!=nil{t.Fatal(err)}
@@ -103,7 +103,7 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
   if _,e=conn.Write([]byte{2});e!=nil{return}
   var req [1]byte
   if _,err=io.ReadFull(conn,req[:]);err!=nil{return}
-  if i>=5&&i<=12&&i<count-2{
+  if i>=5&&i<=12&&i<count-6{
    p.bands.prior=append([]byte(nil),p.bands.pixels...)
    p.bands.reuse,p.bands.narrow=true,true
    if i>=9{
@@ -121,7 +121,16 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
    }
   }
   if i==13{p=editorVideo()}
+  if i>=count-6&&i<count-2{
+   // Same independent 1080p scene on both encoders. Flip every RGB
+   // channel for the first pair, restore every pixel for the second.
+   if i==count-6||i==count-4{
+    for k:=0;k<len(p.bands.pixels);k+=4{for j:=0;j<3;j++{p.bands.pixels[k+j]^=255}}
+   }
+   p.bands.force=true;p.bands.ink=i==count-5||i==count-3
+  }
   if i==count-2{
+   p.bands.ink=false;p.bands.force=false
    p.bands.prior=append([]byte(nil),p.bands.pixels...)
    p.bands.reuse=true
    for y:=0;y<1080;y++{
@@ -143,6 +152,10 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
   if i==1||i==4||i==5||i==8||i==9||i==12||i==14||i==15{encode=old.baselineBands;label="149"}
   if region=="NYC"{encode=w.bands;label="150"}
   if i==0{label="warmup";encode=warm.bands}
+  if i>=count-6&&i<count-2{
+   encode=w.bands;label="154-full"
+   if p.bands.ink{label="155-full"}
+  }
   if i>=count-2{
    encode=w.bands
    label="153"

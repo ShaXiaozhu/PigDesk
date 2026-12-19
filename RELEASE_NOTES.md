@@ -1,13 +1,13 @@
 ## 简体中文
 
-- 远控画面按整帧提交。新画面还没收齐时保留上一帧，减少从上往下逐条刷新的现象。中继突然变慢时限制大帧排队。点击、滚动和输入可让 Windows 被控端在安全的分块边界停止发送过时的画面，恢复上一帧参考并重新采集。
-- 对分散的小变化，尝试用无损透明图层只传变化像素。仅在数据量明显更小时使用，独立整帧测速不使用此优化。原有画质和分辨率设置保持不变。
-- 自动模式在空闲时最多比较 6 条候选线路，限时 100 秒。自动模式下手动点击「测试线路」会按顺序尝试更多地区，整帧比较最多 4 分钟。按两次可比整帧中较慢的一次加上两次差值的一半排序。操作远端可停止比较，已完成的有效结果仍可参与选择。测试会使用额外流量，不能保证所有地区都能切换或完成测速。
-- 建议两端升级到 0.1.154，使用低延迟自适应和软件解码，测速时停止录屏。实际延迟仍受两端网络、带宽和中继路径影响。
+- 改进中继下网页、文档等整屏切换的回传。两端支持时，对适合的画面分块无损编码底色和其余像素，紧凑的分块可直接发送。保留所选分辨率和 JPEG 质量，照片和视频等内容的收益可能较小。
+- 自动选路现在也会考虑点击等操作发出后到整帧收齐的等待。即使关闭性能监控，匹配到耗时至少 800 毫秒的中继整帧也会安排空闲复测。手动指定线路时不会自动切换。
+- 空闲复测交替尝试近期整帧表现较好的线路和未测地区。首帧已经无法胜出的候选可提前结束测试，切换仍需两次可比整帧并考虑耗时波动。测试会使用额外流量。
+- 建议两端均升级至 0.1.155，启用低延迟自适应，使用软件解码并暂停录屏。实际延迟受网络和中继路径影响，本版尚未在中国移动手机与中国电信电脑之间完成真机验证。
 
 ## English
 
-- Remote desktops now present complete frames, retaining the last image while the next arrives to reduce top-to-bottom repainting. Large frames are gated when a relay stalls. Clicks, scrolling and typing can interrupt stale updates on a Windows host at safe strip boundaries, restore the previous reference and trigger a fresh capture.
-- For scattered edits, PigDesk tries a lossless transparent overlay containing only changed pixels. It is used only for substantial byte savings and excluded from independent full-frame tests. Quality and resolution settings are unchanged.
-- Automatic mode can compare up to six candidates while idle within 100 seconds. Tap Test routes in automatic mode to try additional regions sequentially within a four-minute frame comparison budget. Ranking uses the slower of two comparable frames plus half their time difference. Remote interaction stops comparison and completed valid results remain eligible. Testing uses extra data. Switching to or measuring every region is not guaranteed.
-- Update both devices to 0.1.154, use low-latency adaptive mode and software decoding, and stop recording for tests. Actual delay still depends on both networks, bandwidth and relay routing.
+- Full-screen changes in pages and documents can use lossless encoding for the background and remaining pixels of suitable strips over relay when both devices support it. Compact strips can be sent immediately. The selected resolution and JPEG quality are preserved. Photos and videos may benefit less.
+- Automatic routing now includes the wait from an input such as a click to receipt of its complete frame. A matched full frame taking at least 800 ms over relay schedules an idle check even with the performance overlay off. Manual route selections remain in effect.
+- Idle checks alternate between routes with good recent full-frame results and untested regions. A candidate can stop early if its first sample already rules out a win. Switching still requires two comparable full frames and accounts for jitter. Tests use extra data.
+- Update both devices to 0.1.155, enable adaptive low latency, use software decoding and pause recording. Delay depends on the network and relay path. This build has not been verified on a physical China Mobile phone controlling a China Telecom PC.
