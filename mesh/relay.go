@@ -93,16 +93,29 @@ func(g linkGuard)interactive(w *frameWindow)bool{
 // permits at most one capture. Only a final ACK can free a slot.
 type deliveryNotice struct{
  at time.Time
+ span byte // 4 ms ticks from first header through decoding, zero for legacy
  units byte // 0 = final ACK, otherwise whole 2 KiB units decoded
 }
 func(g linkGuard) advance(w *frameWindow,n deliveryNotice)bool{
- if !g.enabled||!g.relay||g.level<1||g.level>2||w.count!=1||w.congested{return false}
+ if !g.enabled||!g.relay||g.level<1||g.level>3||w.count!=1||w.congested{return false}
  s:=&w.slots[w.head]
  if !s.banded||s.advanced||s.size<49152||s.size>384*1024{return false}
  received:=int(n.units)*2048
  elapsed:=n.at.Sub(s.sent)
- if elapsed<=0||elapsed>650*time.Millisecond||received>=s.size||
-    received*5<s.size*2||s.size-received>160*1024{return false}
+ if elapsed<=0||received>=s.size||s.size-received>160*1024{return false}
+ if n.span==0{
+  if g.level>2||elapsed>650*time.Millisecond||received*5<s.size*2{return false}
+ }else{
+  // Separate propagation from delivery. Even on a long path only
+  // overlap a bounded tail, and never override a growing queue.
+  span:=int(n.span)*4
+  remaining:=s.size-received
+  if elapsed>2400*time.Millisecond||span>240||received*3<s.size||
+     remaining*span>received*160||w.motion.cool>0{return false}
+  if elapsed>650*time.Millisecond||g.level==3{
+   if remaining>128*1024||span>160{return false}
+  }
+ }
  s.advanced=true
  return true
 }

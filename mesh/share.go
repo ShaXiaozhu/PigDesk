@@ -133,9 +133,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    }
    // Reserved display 253 with the legacy PNG prelude is ignored by
    // older band senders. Keep progress and final ACKs strictly ordered.
-   if b[0]==0||b[0]==12&&b[1]==253&&b[2]!=0&&b[3]==0&&b[4]==25{
+   timed:=b[1]==252&&b[3]!=0
+   if b[0]==0||b[0]==12&&(timed||b[1]==253&&b[3]==0)&&b[2]!=0&&b[4]==25{
     notice:=deliveryNotice{at:time.Now()}
-    if b[0]!=0{notice.units=b[2]}
+    if b[0]!=0{notice.units=b[2];notice.span=b[3]}
     select{case ack<-notice:case <-done:return}
     continue
    }

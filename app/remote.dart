@@ -75,6 +75,14 @@ int bandProgress(int before,int after,int height,int bytes){
   return bytes~/2048;
 }
 
+// Additional progress on a legacy-safe PNG prelude. Never use a
+// truncated long interval as evidence of a fast transfer.
+int timedBandProgress(int before,int after,int height,int bytes,int elapsedUs){
+  if(before*5>=height*2||after*5<height*2||after>=height||
+      bytes<16384||bytes>384*1024||elapsedUs<=0||elapsedUs>240000)return 0;
+  return (bytes~/2048)<<8|((elapsedUs+3999)~/4000);
+}
+
 int nextBandRow(int expected,int y,int width,int height,int w,int h){
   if(expected!=y||w!=width||h<2||y+h>height||y%16!=0||
       y+h<height&&(h<96||h%16!=0))throw const FormatException('band order');
@@ -136,7 +144,7 @@ class DesktopLayers extends ChangeNotifier {
     old?.dispose();
     notifyListeners();
   }
-  void append(ui.Image tile,int x,int y){
+  void append(ui.Image tile,int x,int y,{bool band=false}){
     final img=base;
     if(img==null||x<0||y<0||x+tile.width>img.width||y+tile.height>img.height){
       tile.dispose();throw const FormatException('tile');
@@ -148,7 +156,9 @@ class DesktopLayers extends ChangeNotifier {
       _area-=t.$1.width*t.$1.height;t.$1.dispose();return true;
     });
     _tiles.add((tile,at));_area+=tile.width*tile.height;
-    if(count>=12||_area*2>=img.width*img.height){
+    // Full-width strips replace the same coordinates on each refresh.
+    // Keep one screen of them instead of flattening halfway through it.
+    if(count>=12||(band?_area>img.width*img.height:_area*2>=img.width*img.height)){
       replace(snapshot());
     }else{notifyListeners();}
   }
@@ -752,9 +762,11 @@ class _RemoteState extends State<_Remote>{
               try{picture=background.toImageSync(w,h);}finally{background.dispose();}
             }
             lastJpeg=null;textureShown=false;
-            layers.append(piece,x,y);
+            layers.append(piece,x,y,band:!narrow);
           }
           if(reuseSupported&&adaptive&&!measuring&&bandRow!=0){
+            final early=timedBandProgress(y,bandRow,h,bandBytes,clock.elapsedMicroseconds-bandHeaderUs);
+            if(early>0)writeOp(12,0xfc00|(early>>8),((early&255)<<8)|25);
             final units=bandProgress(y,bandRow,h,bandBytes);
             if(units>0)writeOp(12,0xfd00|units,25);
           }

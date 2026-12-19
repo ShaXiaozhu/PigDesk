@@ -57,6 +57,30 @@ void main(){
    expect(result.map((i)=>i.address),['140.82.113.3']);
    expect(updateAddresses({'Status':3}),isEmpty);
  });
+ test('full bands stay bounded without halfway flattening',()async{
+   ui.Image strip(int height,int color){
+     final recorder=ui.PictureRecorder();
+     ui.Canvas(recorder).drawColor(ui.Color(color),ui.BlendMode.src);
+     final pic=recorder.endRecording();
+     try{return pic.toImageSync(16,height);}finally{pic.dispose();}
+   }
+   final base=strip(16,0xff000000);
+   final layers=DesktopLayers()..replace(base);
+   for(int round=0;round<4;round++){
+     for(int i=0;i<8;i++){
+       layers.append(strip(2,0xff000000|((round*8+i)<<16)),0,i*2,band:true);
+     }
+     expect(layers.count,8);
+     expect(identical(base,layers.base),isTrue);
+     final frame=layers.snapshot();
+     final bytes=(await frame.toByteData())!;
+     for(int y=0;y<16;y++){
+       expect(bytes.getUint8(y*16*4),round*8+y~/2);
+     }
+     frame.dispose();
+   }
+   layers.dispose();
+ });
  test('partial frame preserves untouched pixels',()async{
    ui.Image solid(int n,int color){
      final r=ui.PictureRecorder();
