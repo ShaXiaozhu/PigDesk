@@ -128,7 +128,7 @@ int timedBandProgress(int before,int after,int height,int bytes,int elapsedUs){
 
 int nextBandRow(int expected,int y,int width,int height,int w,int h){
   if(expected!=y||w!=width||h<2||y+h>height||y%16!=0||
-      y+h<height&&(h<96||h%16!=0))throw const FormatException('band order');
+      y+h<height&&(h<(y==0?80:96)||h%16!=0))throw const FormatException('band order');
   return y+h==height?0:y+h;
 }
 
@@ -724,8 +724,8 @@ class _RemoteState extends State<_Remote>{
     if(start==null)return;
     // Include the pre-header wait, which transfer-only statistics omit.
     if(receivedMs!=null&&frameCapable&&samplePath.startsWith('Relay')){
-      lateFirst=firstMs!=null&&firstMs-start>=300&&firstMs<=receivedMs?lateFirst+1:0;
-      if(receivedMs-start>=800||lateFirst>=2){lateFirst=0;scheduleRouteCheck();}
+      lateFirst=firstMs!=null&&firstMs-start>=120&&firstMs<=receivedMs?lateFirst+1:0;
+      if(receivedMs-start>=500||lateFirst>=3||lateFirst>=2&&firstMs!=null&&firstMs-start>=300){lateFirst=0;scheduleRouteCheck();}
     }
     if(!monitor)return;
     final epoch=routeEpoch;
@@ -775,7 +775,7 @@ class _RemoteState extends State<_Remote>{
         (clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|
         ((monitor||lineTicket!=0)?8192:0)|(path=='Relay'?16384:0);
     writeOp(12,screen,flags|(reuseSupported?63:pngSupported?31:bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
-    if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);writeOp(12,0xfe03,25);writeOp(12,0xfe04,25);writeOp(12,0xfe05,25);writeOp(12,0xfe06,25);writeOp(12,0xfe07,25);writeOp(12,0xfe08,25);}
+    if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);writeOp(12,0xfe03,25);writeOp(12,0xfe04,25);writeOp(12,0xfe05,25);writeOp(12,0xfe06,25);writeOp(12,0xfe07,25);writeOp(12,0xfe08,25);writeOp(12,0xfe09,25);}
     if(proof!=null){
       if(path!='Direct')writeOp(12,screen,flags|25);
       writeOp(12,screen,flags|9);

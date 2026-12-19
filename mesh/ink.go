@@ -13,7 +13,7 @@ import (
 // paper pixels from the remaining colour stream. A second bitmap marks
 // colour changes in that stream. Byte differences wrap modulo 256.
 type inkWriter struct{
- dense,planar bool
+ dense,planar,vertical bool
  planes []byte
  raw []byte
  out bytes.Buffer
@@ -37,6 +37,9 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  if n<4096||n>1500000||len(src)!=4*n{return nil}
  bg,ok:=inkBackground(src)
  if !ok{return nil}
+ // Keep the first strip cheap. On later strips use column-major
+ // pixel coordinates for both masks, preserving RGB stream order.
+ columns:=f.vertical&&y>0
  mask:=(n+7)/8
  start:=3+2*mask
  if cap(f.raw)<start+3*n{f.raw=make([]byte,start+3*n)}
@@ -44,16 +47,23 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  clear(b)
  binary.LittleEndian.PutUint32(b,bg&0xffffff)
  var r,g,blue byte
- k:=0
+ k,bit:=0,0
  for j:=0;j<n;j++{
   p:=src[j*4:][:4]
   if p[3]!=255{return nil}
+  index,change:=j,k
+  if columns{
+   index=bit
+   change=index
+   bit+=h
+   if bit>=n{bit-=n-1}
+  }
   if binary.LittleEndian.Uint32(p)==bg{
-   b[3+j/8]|=1<<uint(j%8)
+   b[3+index/8]|=1<<uint(index%8)
    continue
   }
   if p[0]!=r||p[1]!=g||p[2]!=blue{
-   b[3+mask+k/8]|=1<<uint(k%8)
+   b[3+mask+change/8]|=1<<uint(change%8)
    b=append(b,p[0]-r,p[1]-g,p[2]-blue)
    r,g,blue=p[0],p[1],p[2]
   }
@@ -66,6 +76,7 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  binary.BigEndian.PutUint16(hdr[2:],uint16(w))
  binary.BigEndian.PutUint16(hdr[4:],uint16(h))
  size:=uint32(len(b))
+ if columns{size|=1<<30}
  // Keep the first strip and sparse text unchanged. For long runs of
  // changing colors, separate the three delta streams before DEFLATE.
  count:=(len(b)-start)/3
@@ -103,7 +114,9 @@ func DecodeInk(data,dst []byte)bool{
  at:=3+2*mask
  header:=binary.BigEndian.Uint32(data[6:])
  planar:=header>>31!=0
- size:=int(header&0x7fffffff)
+ columns:=header&(1<<30)!=0
+ if columns&&binary.BigEndian.Uint16(data)==0{return false}
+ size:=int(header&0x3fffffff)
  if size<at||size>at+2*n||(size-at)%3!=0{return false}
  input:=bytes.NewReader(data[10:])
  z,e:=zlib.NewReader(input)
@@ -124,14 +137,21 @@ func DecodeInk(data,dst []byte)bool{
   copy(b[at:],dst[:3*count])
  }
  var r,g,blue byte
- k:=0
+ k,bit:=0,0
  for j:=0;j<n;j++{
   p:=dst[j*4:][:4]
-  if b[3+j/8]&(1<<uint(j%8))!=0{
+  index,change:=j,k
+  if columns{
+   index=bit
+   change=index
+   bit+=h
+   if bit>=n{bit-=n-1}
+  }
+  if b[3+index/8]&(1<<uint(index%8))!=0{
    p[0],p[1],p[2],p[3]=b[0],b[1],b[2],255
    continue
   }
-  if b[3+mask+k/8]&(1<<uint(k%8))!=0{
+  if b[3+mask+change/8]&(1<<uint(change%8))!=0{
    if at+3>len(b){return false}
    r+=b[at];g+=b[at+1];blue+=b[at+2]
    at+=3
@@ -145,6 +165,7 @@ func DecodeInk(data,dst []byte)bool{
 func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
  f:=p.bands
  r.ink.planar=f.planar
+ r.ink.vertical=f.vertical
  if !f.ink{return r.legacyBand(img,p,y,rows)}
  if f.revisit&&!f.force&&p.screenPNG{
   start:=time.Now()
@@ -186,7 +207,7 @@ func(r *relayWriter)freshBand(img *image.RGBA,p video,y,rows int)encodedBand{
  var data []byte
  if dense{
   data=r.ink.encode(src,p.width,end-y,y)
-  if len(data)>=1200&&len(data)*16<=p.width*(end-y){
+  if (len(data)>=1200||f.vertical&&len(data)>0)&&len(data)*16<=p.width*(end-y){
    return encodedBand{end:end,kind:20,data:data,started:start,finished:time.Now()}
   }
  }

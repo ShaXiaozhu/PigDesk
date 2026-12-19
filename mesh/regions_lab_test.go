@@ -73,7 +73,7 @@ func regionalLab(t *testing.T){
  var frames [][]byte
  for _,old:=range []bool{true,false}{
   w:=relayWriter{spare:&relayWriter{}}
-  p.bands.planar=!old
+  p.bands.planar=true;p.bands.vertical=!old
   sink:=&wireSink{}
   if _,e:=w.bands(sink,&videoWriter{},p);e!=nil{t.Fatal(e)}
   frames=append(frames,sink.payload.Bytes())

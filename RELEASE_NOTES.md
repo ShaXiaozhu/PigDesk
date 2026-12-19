@@ -1,13 +1,13 @@
 ## 简体中文
 
-- 连接经中继建立或从直连退回中继时，两端会更早重试直连。连续收到中继响应后，客户端会尝试刷新网络地址，同时保留当前会话。能否直连仍取决于两端网络。
-- 整屏刷新时，首块继续快速发送。后续符合条件的文字和界面区域会将红、绿、蓝三个通道分开做无损压缩，减少传输量。分辨率和 JPEG 质量保持不变。旧版设备继续使用原格式。
-- “测试整帧回传”分别显示从请求到首块、收齐、解码和提交绘制的耗时。选路也计入提交绘制前的等待。测速期间切换线路或画面在提交前被替换时，该样本作废。提交绘制不含实体屏幕刷新时间。
-- 建议手机和电脑都升级到 0.1.160，启用低延迟自适应、软件解码和自动选路，测速时暂停录屏。本版没有新增中国大陆中继。尚未完成中国移动手机控制中国电信电脑的真机验证，无法保证操作到显示在 50 毫秒内。
+- 两端升级后，中继整屏刷新可将首块从 96 行缩至 80 行，后续无损 RGB 块按列排列背景和颜色变化标记，减少文字界面的传输量。分辨率和 JPEG 质量不变，旧版设备继续使用原格式。
+- 低负载、无积压的中继会话收到单次点击时，可提前采集画面。连续三次匹配操作的整帧首块等待达到 120 毫秒，或一次收齐用时达到 500 毫秒时，会在空闲后尝试重新选路。仍按两端整帧表现选路，保留手动选择。
+- Android 更频繁地检查网络变化。Wi-Fi 和移动网络切换后，直连地址刷新不再受原网络一分钟冷却的限制。网络连续变化时仍限制刷新频率。
+- 建议两端升级到 0.1.161，使用低延迟自适应、软件解码和自动选路，测速前暂停录屏。本版没有新增中国大陆中继。国内公网探针无法验证移动手机控制电信电脑的实际显示延迟，不能保证在 50 毫秒内完成。
 
 ## English
 
-- Both devices retry direct connections sooner when a session starts on a relay or falls back from a direct path. After consecutive relay replies, the client tries to refresh network addresses while keeping the session open. Direct connectivity still depends on both networks.
-- Full refreshes keep the fast first strip. Eligible later strips of text and interface graphics use separate red, green and blue channels for lossless compression to reduce traffic. Resolution and JPEG quality are unchanged. Older peers keep the previous format.
-- Test full-frame delivery now shows elapsed time from request to first strip, final byte, decode and frame submission. Route selection includes the wait for submission. A route change or replacement of the image before submission invalidates the sample. Submission excludes physical display refresh.
-- Update both devices to 0.1.160, enable adaptive low latency, software decoding and automatic routing, and pause recording during tests. This build adds no mainland China relay. A physical China Mobile phone controlling a China Telecom PC remains unverified. Input-to-display latency under 50 ms cannot be guaranteed.
+- With both devices updated, eligible full refreshes over a relay can send 80 rows in the first strip instead of 96. Later lossless RGB strips group background and color-change markers by column to reduce traffic on text screens. Resolution and JPEG quality are unchanged. Older devices keep the previous format.
+- On a lightly loaded relay with an empty queue, an isolated click can trigger earlier capture. Three consecutive input-matched full frames with first-strip waits of at least 120 ms, or one taking at least 500 ms to arrive, can trigger an idle route check. Selection still compares full frames across both devices and respects manual choices.
+- Android checks network changes more frequently. Switching between Wi-Fi and mobile data can refresh direct connection addresses during the previous network’s one-minute cooldown. Repeated changes remain rate-limited.
+- Update both devices to 0.1.161, use adaptive low latency, software decoding and automatic routing, and pause recording before testing. This build adds no mainland China relay. Public network probes cannot verify actual input-to-display latency for a China Mobile phone controlling a China Telecom PC. A 50 ms response is not guaranteed.

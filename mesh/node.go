@@ -52,7 +52,7 @@ type Node struct{
  lineCmd chan int
  pathSeq uint64
  pathWake chan struct{}
- nextDiscovery time.Time
+ nextDiscovery,nextHandoff time.Time
  selectionChanged chan struct{}
  done chan struct{}
  revoke context.CancelFunc

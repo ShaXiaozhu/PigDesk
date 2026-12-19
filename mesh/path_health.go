@@ -45,11 +45,23 @@ func(h *pathHealth)observe(now time.Time,r *ipnstate.PingResult,err error)(time.
 
 // Shared cooldown also covers redials and concurrent inbound/outbound
 // sessions. The optional API can fail without affecting the video stream.
-func(n *Node)refreshNetwork(ctx context.Context)bool{
+func(n *Node)refreshNetwork(ctx context.Context)bool{return n.refreshLinks(ctx,false)}
+
+// A change in the local interface snapshot invalidates the old mapping.
+// Keep a separate short guard for address churn. Ordinary relay traffic
+// cannot trigger this exception to the one-minute discovery cooldown.
+func(n *Node)reserveDiscovery(now time.Time,handoff bool)bool{
+ if handoff{
+  if now.Before(n.nextHandoff){return false}
+  n.nextHandoff=now.Add(5*time.Second)
+ }else if now.Before(n.nextDiscovery){return false}
+ n.nextDiscovery=now.Add(time.Minute)
+ return true
+}
+func(n *Node)refreshLinks(ctx context.Context,handoff bool)bool{
  if n.server==nil||ctx.Err()!=nil{return false}
  n.mu.Lock()
- if ctx.Err()!=nil||time.Now().Before(n.nextDiscovery){n.mu.Unlock();return false}
- n.nextDiscovery=time.Now().Add(time.Minute)
+ if ctx.Err()!=nil||!n.reserveDiscovery(time.Now(),handoff){n.mu.Unlock();return false}
  n.mu.Unlock()
  lc,err:=n.server.LocalClient()
  if err!=nil{return false}
