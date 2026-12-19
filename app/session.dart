@@ -146,6 +146,7 @@ class _SessionMenuState extends State<_SessionMenu>{
             icon:const Icon(Icons.speed),label:Text(Msg.measureFull.text)),
           Text(Msg.probeHelp.text,style:Theme.of(context).textTheme.bodySmall),
           if(h.fullResult.isNotEmpty)SelectableText(h.fullResult),
+          if(h.fullTimings.isNotEmpty)SelectableText(h.fullTimingsLabel()),
         ],
         if(h.monitor)_monitorControls(h.panelStyle,(k,n)=>change(()=>h.panelStyle[k]=n)),
         if(h.picture!=null||h.hw.visible)...[

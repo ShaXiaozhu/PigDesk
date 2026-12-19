@@ -1,16 +1,17 @@
 package mesh
 
-// Frozen v0.1.147 full-frame encoder for paired transport measurements.
-// Both alternatives use exactly the same source pixels and relay pair.
-import(
- "compress/zlib"
+import (
  "bytes"
+ "compress/zlib"
+
  "image"
  "image/jpeg"
- "runtime"
- "time"
  "net"
+ "time"
+ "runtime"
 )
+
+// v0.1.148 band selection for paired measurements.
 func(r *relayWriter)baselineBands(c net.Conn,wire *videoWriter,p video)(int,error){
  img:=&image.RGBA{Pix:p.bands.pixels,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
  // Bound decoder work on tall displays. Avoid a one-row final image.
@@ -50,27 +51,43 @@ func(r *relayWriter)baselineBands(c net.Conn,wire *videoWriter,p video)(int,erro
  }
 }
 
-
-
 func(r *relayWriter)baselineEncodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   end:=min(p.height,y+rows)
   if p.height-end<16{end=p.height}
   start:=time.Now()
-  if r.flat.z==nil{r.flat.z,_=zlib.NewWriterLevel(&r.flat.out,3)}
   r.jpeg.Reset()
   r.jpeg.Write([]byte{byte(y>>8),byte(y)})
   strip:=img.SubImage(image.Rect(0,y,p.width,end)).(*image.RGBA)
   // The previous capture stays pinned until all workers have joined.
   // Compare every raw byte, including edge rows, before referencing it.
-  if p.bands.reuse&&len(p.bands.prior)==len(img.Pix)&&bytes.Equal(
-   img.Pix[y*img.Stride:end*img.Stride],p.bands.prior[y*img.Stride:end*img.Stride]){
-   height:=end-y
-   return encodedBand{end:end,kind:15,data:[]byte{byte(y>>8),byte(y),byte(height>>8),byte(height)},started:start,finished:time.Now()}
+  if p.bands.reuse&&!p.bands.force&&len(p.bands.prior)==len(img.Pix){
+   h:=end-y
+   now,prior:=img.Pix[y*img.Stride:end*img.Stride],p.bands.prior[y*img.Stride:end*img.Stride]
+   if bytes.Equal(now,prior){
+    return encodedBand{end:end,kind:15,data:[]byte{byte(y>>8),byte(y),byte(h>>8),byte(h)},started:start,finished:time.Now()}
+   }
+   // Narrow changes in otherwise static strips do not justify sending
+   // the whole width. Only exact RGB is allowed for these replacements.
+   if p.bands.narrow{
+    d:=damage(now,prior,p.width,h)
+    if !d.Empty()&&d.Dx()*4<=p.width{
+     x:=min(d.Min.X,p.width-2)
+     tile:=img.SubImage(image.Rect(x,y,d.Max.X,end)).(*image.RGBA)
+     data:=r.flat.encode(tile,[]byte{byte(y>>8),byte(y),byte(x>>8),byte(x)})
+     if data!=nil&&len(data)<=8192{
+      return encodedBand{end:end,kind:17,data:data,started:start,finished:time.Now()}
+     }
+    }
+   }
   }
-  // Race two read-only encoders, never two frames. The candidate must
+  // Race read-only encoders, never two frames. Each candidate must
   // finish before the capture buffer can be reused, including on error.
-  var candidate chan []byte
+  var candidate,flat chan []byte
   if p.screenPNG&&runtime.GOMAXPROCS(0)>1&&flatScreen(strip){
+   if y!=0&&runtime.GOMAXPROCS(0)>=4{
+    flat=make(chan []byte,1)
+    go func(){flat<-r.flat.encode(strip,[]byte{byte(y>>8),byte(y)})}()
+   }
    candidate=make(chan []byte,1)
    go func(y int){
     candidate<-r.lossless.smaller(strip,[]byte{byte(y>>8),byte(y)},2097152)
@@ -79,6 +96,7 @@ func(r *relayWriter)baselineEncodeBand(img *image.RGBA,p video,y,rows int)encode
   err:=jpeg.Encode(&r.jpeg,strip,&jpeg.Options{Quality:p.quality})
   if err!=nil{
    if candidate!=nil{<-candidate}
+   if flat!=nil{<-flat}
    return encodedBand{end:end,err:err}
   }
   kind,data:=r.pack(12,r.jpeg.Bytes())
@@ -97,10 +115,18 @@ func(r *relayWriter)baselineEncodeBand(img *image.RGBA,p video,y,rows int)encode
   if better!=nil&&len(better)*100<=len(data)*94{
    kind,data=12,better
   }
-  if y!=0&&p.screenPNG&&!r.lossless.indexed&&flatScreen(strip){
-   raw:=r.flat.encode(strip,r.jpeg.Bytes()[:2])
-   if raw!=nil&&len(raw)*100<=len(data)*94{kind,data=12,raw}
+  var raw []byte
+  if flat!=nil{raw=<-flat}else if y!=0&&p.screenPNG&&!r.lossless.indexed&&flatScreen(strip){
+   raw=r.flat.encode(strip,r.jpeg.Bytes()[:2])
+  }
+  if raw!=nil&&len(raw)*100<=len(data)*94{
+   kind,data=12,raw
+  }else if raw!=nil&&!r.lossless.indexed&&(kind!=12||data[2]!=0x89){
+   // Deflate levels are not monotonic. Never displace a lossless
+   // v147 result with JPEG just because a denser search missed it.
+   if r.legacy.z==nil{r.legacy.z,_=zlib.NewWriterLevel(&r.legacy.out,3)}
+   prev:=r.legacy.encode(strip,r.jpeg.Bytes()[:2])
+   if prev!=nil&&len(prev)*100<=len(data)*94{kind,data=12,prev}
   }
   return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
 }
-

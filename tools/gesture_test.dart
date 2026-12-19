@@ -4,6 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ test('one bounded progress report before the real ACK',(){
+   expect(bandProgress(576,720,1080,113000),55);
+   expect(bandProgress(720,864,1080,180000),0);
+   expect(bandProgress(432,0,1080,113000),0);
+   expect(bandProgress(576,720,1080,1000),0);
+   expect(bandProgress(576,720,1080,500000),0);
+ });
  testWidgets('full frame test is bounded and cannot run twice', (tester)async{
    final screen=fixture();
    await tester.pumpWidget(MaterialApp(home:screen));
@@ -46,6 +53,19 @@ void main(){
    state.frameSubmitted();
    await tester.pump();
    expect(state.feedbackMs.length,1);
+   expect(state.fullTimings,isEmpty);
+   final int now=state.clock.elapsedMilliseconds;
+   state.inputTimes[10]=now-400;
+   state.frameTag=10;
+   state.frameSubmitted(firstMs:now-200,receivedMs:now-20,series:'Relay');
+   await tester.pump();
+   expect(state.fullTimingsLabel(),contains('200 / 200 · 380 / 380'));
+   state.inputTimes[11]=now;
+   state.frameTag=11;
+   state.frameSubmitted(firstMs:now,receivedMs:now,series:'Direct');
+   await tester.pump();
+   expect(state.fullTimings.length,1);
+   expect(state.fullTimingsLabel(),contains('Direct'));
    state.feedbackMs.clear();
    state.feedbackMs.addAll(List<int>.generate(20,(i)=>i+1));
    expect(state.feedbackLabel(),contains('P50 11 / P95 19 ms'));

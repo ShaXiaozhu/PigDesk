@@ -68,6 +68,13 @@ class _BoundedInflate implements Sink<List<int>>{
   return (kind,out.bytes);
 }
 
+// Emit one progress report at the first crossing of 55%. The ordinary
+// completion ACK still follows the final validated and decoded band.
+int bandProgress(int before,int after,int height,int bytes){
+  if(before*100>=height*55||after*100<height*55||after>=height||bytes<20480||bytes>384*1024)return 0;
+  return bytes~/2048;
+}
+
 int nextBandRow(int expected,int y,int width,int height,int w,int h){
   if(expected!=y||w!=width||h<2||y+h>height||y%16!=0||
       y+h<height&&(h<96||h%16!=0))throw const FormatException('band order');
@@ -454,6 +461,20 @@ class _RemoteState extends State<_Remote>{
   int bandRow=0,bandCost=0;
   int bandHeaderUs=0,bandBytes=0;
   String lastFullFrame='';
+  int firstPieceMs=0;
+  final fullTimings=<(int,int,int)>[];
+  String timingKey='';
+  String fullTimingsLabel(){
+    final n=fullTimings.length;
+    if(n==0)return '';
+    String stats(List<int> values){
+      values.sort();
+      final median=((values[(n-1)~/2]+values[n~/2])/2).round();
+      return '$median / ${values[(n*95+99)~/100-1]}';
+    }
+    return '$timingKey · n=$n · P50 / P95 (ms)\n${Msg.inputStages.text}\n'
+      '${stats([for(final v in fullTimings)v.$1])} · ${stats([for(final v in fullTimings)v.$2])} · ${stats([for(final v in fullTimings)v.$3])}';
+  }
   String fullResult='',probeRoute='';
   int probeId=0,probeStart=-1,probeFirst=0,probeNext=0;
   bool measuring=false;
@@ -555,7 +576,7 @@ class _RemoteState extends State<_Remote>{
     final mid=(sorted[(n-1)~/2]+sorted[n~/2])/2;
     return '${Msg.inputFrame.text} P50 ${mid.round()} / P95 ${sorted[(n*95+99)~/100-1]} ms (n=$n)';
   }
-  void frameSubmitted(){
+  void frameSubmitted({int? firstMs,int? receivedMs,String? series}){
     final start=inputTimes.remove(frameTag);
     frameTag=0;
     if(start==null||!monitor)return;
@@ -563,6 +584,11 @@ class _RemoteState extends State<_Remote>{
     WidgetsBinding.instance.addPostFrameCallback((_){
       if(!mounted||!monitor||epoch!=routeEpoch)return;
       final elapsed=clock.elapsedMilliseconds-start;
+      if(series!=null&&firstMs!=null&&receivedMs!=null&&firstMs>=start&&receivedMs>=firstMs&&elapsed>=receivedMs-start){
+        if(timingKey!=series){fullTimings.clear();timingKey=series;}
+        if(fullTimings.length==64)fullTimings.removeAt(0);
+        fullTimings.add((firstMs-start,receivedMs-start,elapsed));
+      }
       if(elapsed>12000)return;
       // Refresh with the regular monitor sample instead of rebuilding
       // the remote screen on every key stroke.
@@ -583,7 +609,7 @@ class _RemoteState extends State<_Remote>{
     if(key!=samplePath){
       if(probeStart>=0)endProbe(Msg.probeFail.text);
       routeEpoch++;samplePath=key;lastFullFrame='';
-      inputTimes.clear();feedbackMs.clear();
+      inputTimes.clear();feedbackMs.clear();fullTimings.clear();
     }
     if(monitor){
       route=path=='Direct'?Msg.direct.text:path=='Relay'?Msg.relay.text:Msg.pending.text;
@@ -699,7 +725,7 @@ class _RemoteState extends State<_Remote>{
         }
         if(kind==12||kind==15||kind==17){
           if(bandRow==0){
-            bandHeaderUs=headerUs;bandBytes=0;
+            bandHeaderUs=headerUs;bandBytes=0;firstPieceMs=receivedUs~/1000;
             if(measuring)probeFirst=(receivedUs-probeStart)~/1000;
           }
           bandBytes+=length+4;
@@ -728,9 +754,14 @@ class _RemoteState extends State<_Remote>{
             lastJpeg=null;textureShown=false;
             layers.append(piece,x,y);
           }
+          if(reuseSupported&&adaptive&&!measuring&&bandRow!=0){
+            final units=bandProgress(y,bandRow,h,bandBytes);
+            if(units>0)writeOp(12,0xfd00|units,25);
+          }
           bandCost+=watch.elapsedMicroseconds;
           if(bandRow==0){
             hasBandReference=true;send(0);
+            final manual=measuring;
             if(measuring){
               final done=(clock.elapsedMicroseconds-probeStart)~/1000;
               final received=(receivedUs-probeStart)~/1000;
@@ -743,7 +774,8 @@ class _RemoteState extends State<_Remote>{
               final span=(receivedUs-bandHeaderUs)/1000;
               lastFullFrame='${Msg.bandSpan.text} ${span.toStringAsFixed(1)} ms · ${(bandBytes/1024).toStringAsFixed(1)} KiB';
             }
-            frameSubmitted();
+            frameSubmitted(firstMs:firstPieceMs,receivedMs:receivedUs~/1000,
+              series:manual||!monitor?null:'$samplePath · ${w}×$h · JPEG #$quality');
             meter.frame(bandCost/1000);
             bandCost=0;
           }

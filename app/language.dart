@@ -279,6 +279,7 @@ enum Msg {
   probeFail("未完成，请检查版本、路径或连接后重试","未完成，請檢查版本、路徑或連線後重試","Incomplete. Check versions, route and connection."),
   probeStages("请求至首块 / 收齐 / 解码完成","請求至首塊 / 收齊 / 解碼完成","Request to first band / received / decoded"),
   bandSpan("上次整帧首包至收齐","上次整幀首包至收齊","Last frame header to final byte"),
+  inputStages("输入至分块帧首块到达、收齐、提交（仅匹配输入的帧）","輸入至分塊幀首塊到達、收齊、提交（僅匹配輸入的幀）","Input to first band, final byte and frame submission (matched inputs only)"),
   inputFrame("输入至下一帧提交","輸入至下一幀提交","Input to next frame submission"),
   gatePeak("等回包峰值","等回覆峰值","Peak ACK wait"),
   pathProbe("路径探测","路徑探測","Path probe"),
