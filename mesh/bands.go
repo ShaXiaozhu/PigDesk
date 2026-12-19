@@ -17,6 +17,7 @@ type bandFrame struct{
  stale func()bool
  rollback func()
  aborted bool
+ planar bool
  revisit,lead,ink,sparse bool; dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
  store stripStore

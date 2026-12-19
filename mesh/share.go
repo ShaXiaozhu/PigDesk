@@ -88,7 +88,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var allowNarrow,allowPatchBase,allowSparse,allowInk,allowRevisit,allowTiles bool
  var refreshToken byte
  var refreshAfter time.Time
- var fastTrials bool
+ var fastTrials,allowPlanes bool
  var requested options
  var current,bounds display
  defer endEncode()
@@ -106,6 +106,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   defer c.Close()
   defer close(stopped)
   var held,clicked bool
+  var nextPathWake time.Time
   var clickX,clickY uint16
   defer func(){if held{input(9,0,0)}}()
   var b [5]byte
@@ -162,6 +163,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // Reserve display 255 (not a valid index) for one tagged full refresh.
     if b[4]==25{
      if b[1]==251&&valid&&wantReuse{offerPair(pairs,int(binary.BigEndian.Uint16(b[2:]))) }
+     if b[1]==254&&b[2]==8&&b[3]==0&&wantReuse{allowPlanes=true}
      if b[1]==254&&b[2]==7&&b[3]==0&&wantReuse{fastTrials=true}
      if b[1]==254&&b[2]==6&&b[3]==0&&wantReuse{allowTiles=true}
      if b[1]==254&&b[2]==5&&b[3]==0&&wantReuse{allowRevisit=true}
@@ -189,6 +191,13 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     requested.patch=requested.fast&&b[3]&8!=0
     requested.adaptive=requested.fast&&b[3]&16!=0
     wantTiming=b[3]&32!=0
+    // Wake the verified host on direct-to-relay fallback, even when no
+    // video credit is pending. Use a local
+    // throttle for repeated status transitions.
+    if !relayed&&b[3]&64!=0&&time.Now().After(nextPathWake){
+     nextPathWake=time.Now().Add(12*time.Second)
+     select{case alert.wake<-struct{}{}:default:}
+    }
     relayed=b[3]&64!=0
     wantAtlas=b[3]&128!=0
    }else if valid && b[0]==16{
@@ -374,6 +383,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   timing,relay,atlas,separate,scroll:=wantTiming,relayed,wantAtlas,wantArrow,wantScroll
   patchBase:=allowPatchBase&&wantReuse
   ink:=allowInk&&wantReuse&&relayed
+  planes:=ink&&allowPlanes
   tiles:=ink&&allowTiles
   revisit:=ink&&allowRevisit
   sparse:=allowSparse&&patchBase&&relayed
@@ -451,9 +461,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
   p.screenPNG=compact&&lossless&&(ink||guard.level>0||frame==0)
-  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{revisit:revisit,lead:ink,ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
+  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{planar:planes,revisit:revisit,lead:ink,ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
   if probe!=0{
-   p.bands=&bandFrame{lead:ink,ink:ink,force:true}
+   p.bands=&bandFrame{planar:planes,lead:ink,ink:ink,force:true}
   }
   if sparse&&p.bands!=nil&&!mustFinish&&prev!=""&&window.count==0&&p.deferred==nil{
    p.bands.stale=func()bool{

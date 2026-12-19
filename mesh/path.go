@@ -58,6 +58,7 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
    n.mu.Unlock()
   }()
   var health pathHealth
+  var search directSearch
   var links linkSnapshot
   var mobileTick <-chan time.Time
   if mobileLinks!=nil{
@@ -82,17 +83,21 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
 
    n.mu.Unlock()
    wait,refresh:=health.observe(time.Now(),sample,e)
-   if refresh&&n.refreshNetwork(ctx){n.Line(-3)}
+   wait,renew:=search.step(time.Now(),sample,e,wait)
+   if refresh||renew{n.refreshNetwork(ctx)}
+   // A recent endpoint refresh must not suppress actual route selection.
+   if refresh{n.Line(-3)}
    timer:=time.NewTimer(wait)
   waiting:
    for{
     select{
     case <-ctx.Done():timer.Stop();return
-    case <-wake:timer.Stop();health.attempts=0;break waiting
+    case <-wake:timer.Stop();health.attempts=0;search.replies=0;break waiting
     case <-mobileTick:
      if !links.changed(mobileLinks()){continue}
      timer.Stop()
      health=pathHealth{}
+     search.replies=0
      n.Line(-4)
      n.refreshNetwork(ctx)
      break waiting
@@ -117,6 +122,7 @@ func(n *Node)reversePath(peer net.Conn,id string,slowAck <-chan struct{})context
   lc,err:=n.server.LocalClient()
   if err!=nil{return}
   var health pathHealth
+  var search directSearch
   for ctx.Err()==nil{
    n.mu.Lock()
    addr:=n.activeAddress(peer,id)
@@ -130,11 +136,12 @@ func(n *Node)reversePath(peer net.Conn,id string,slowAck <-chan struct{})context
    n.mu.Unlock()
    if !valid||ctx.Err()!=nil{return}
    delay,refresh:=health.observe(time.Now(),result,e)
-   if refresh{n.refreshNetwork(ctx)}
+   delay,renew:=search.step(time.Now(),result,e,delay)
+   if refresh||renew{n.refreshNetwork(ctx)}
    timer:=time.NewTimer(delay)
    select{
    case <-ctx.Done():timer.Stop();return
-   case <-slowAck:timer.Stop()
+   case <-slowAck:timer.Stop();search.replies=0
    case <-timer.C:
    }
   }

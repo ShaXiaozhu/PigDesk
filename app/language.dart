@@ -103,7 +103,7 @@ enum Msg {
   frameCompare('正在比较实际整帧。手动测试最多 4 分钟，会消耗流量。操作远端即可停止比较。','正在比較實際整幀。手動測試最多 4 分鐘，會消耗流量。操作遠端即可停止比較。','Testing actual frames. Manual tests use data and take up to four minutes. Interact with the remote desktop to stop.'),
   noFrame('无法取得可比整帧。请确认两端已升级，开启低延迟自适应，使用软件解码并停止录屏。','無法取得可比整幀。請確認兩端已升級，開啟低延遲自適應，使用軟體解碼並停止錄影。','No comparable full frame. Update both apps, enable low-latency adaptive mode, use software decoding and stop recording.'),
   noSwitch('未确认候选节点切换或未取得可比整帧，已请求恢复原首选。','未確認候選節點切換或未取得可比整幀，已要求恢復原首選。','No confirmed switch or comparable frames. Requested the previous preference.'),
-  frameCompared('首块和整帧均显示两次中较慢的一次，Δ 为整帧差值。综合整帧、首块及波动排序，整帧明显改善才切换。','首塊和整幀均顯示兩次中較慢的一次，Δ 為整幀差值。綜合整幀、首塊及波動排序，整幀明顯改善才切換。','First band and full frame show the slower of two results each. Δ is the full-frame gap. Ranking considers both times and jitter. Switching requires a clear full-frame improvement.'),
+  frameCompared('首块和整帧均显示2 或 4 次中最慢的一次，Δ 为整帧差值。综合整帧、首块及波动排序，整帧明显改善才切换。','首塊和整幀均顯示2 或 4 次中最慢的一次，Δ 為整幀差值。綜合整幀、首塊及波動排序，整幀明顯改善才切換。','First band and full frame show the slowest of two or four trials. Δ is the full-frame gap. Ranking considers both times and jitter. Switching requires a clear full-frame improvement.'),
   linesHint('HTTPS 只测本机到节点。自动模式比较实际整帧，直连优先。选择地区可指定接收首选，两端地图中的官方区域及受支持的大陆和台湾地区可请求对端同步试用。实际路径可能不同。','HTTPS 只測本機到節點。自動模式比較實際整幀，直連優先。選擇地區可指定接收首選，兩端地圖中的官方區域及支援的大陸和台灣地區可請求對端同步試用。實際路徑可能不同。','HTTPS measures the local leg. Automatic mode compares complete frames and favors direct connections. Select a preferred receiving region. Official regions on both maps and supported Taiwan and mainland China regions can request a matching peer trial. Actual paths may differ.'),
 
 
@@ -296,7 +296,7 @@ enum Msg {
   probeHelp("需两端升级至 0.1.148 或更高，开启低延迟自适应并使用 JPEG，暂停录像。测试会请求当前整帧。","需兩端升級至 0.1.148 或更新，開啟低延遲自適應並使用 JPEG，暫停錄影。測試會請求目前整幀。","Update both ends to 0.1.148 or later, use adaptive JPEG and stop recording. This requests one full frame."),
   probeWait("正在等待整帧…","正在等待整幀…","Waiting for a full frame…"),
   probeFail("未完成，请检查版本、路径或连接后重试","未完成，請檢查版本、路徑或連線後重試","Incomplete. Check versions, route and connection."),
-  probeStages("请求至首块 / 收齐 / 解码完成","請求至首塊 / 收齊 / 解碼完成","Request to first band / received / decoded"),
+  probeStages("请求至首块 / 收齐 / 解码 / 提交绘制","請求至首塊 / 收齊 / 解碼 / 提交繪製","Request to first band / received / decoded / submitted"),
   bandSpan("上次整帧首包至收齐","上次整幀首包至收齊","Last frame header to final byte"),
   inputStages("输入至分块帧首块到达、收齐、提交（仅匹配输入的帧）","輸入至分塊幀首塊到達、收齊、提交（僅匹配輸入的幀）","Input to first band, final byte and frame submission (matched inputs only)"),
   inputFrame("输入至下一帧提交","輸入至下一幀提交","Input to next frame submission"),

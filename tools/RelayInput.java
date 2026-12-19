@@ -63,6 +63,7 @@ public class RelayInput {
    int passes=live?(region.startsWith("HKG")?7:region.equals("NYC")?11:23):15;
    byte[][] saved=new byte[24][];
    int extra=region.startsWith("HKG")?3:0;
+   int[] planarBase=null;
    for(int pass=0;pass<passes+extra;pass++){
     int masks=0;
     if(live&&pass==passes-2)reference[3]=frame.clone();
@@ -115,10 +116,19 @@ public class RelayInput {
       if(!live||pass<passes&&(pass<passes-6||pass>=passes-2))throw new AssertionError("unexpected ink");
       DataInputStream d=new DataInputStream(new ByteArrayInputStream(data));
       int row=d.readUnsignedShort(),w=d.readUnsignedShort(),h=d.readUnsignedShort(),raw=d.readInt();
+      boolean planar=raw<0;raw&=0x7fffffff;
       if(row!=y||w!=1920||h<2||y+h>1080||raw<0||raw>4000000)throw new AssertionError("ink header");
       byte[] buf=new byte[raw];
       try(DataInputStream z=new DataInputStream(new java.util.zip.InflaterInputStream(d))){z.readFully(buf);if(z.read()!=-1)throw new AssertionError("ink length");}
       int n=w*h,mask=(n+7)/8,at=3+mask*2,k=0,r=0,g=0,blue=0;
+      if(planar){
+       int count=(raw-at)/3;
+       if(count<16384||row==0||(raw-at)%3!=0)throw new AssertionError("planes");
+       byte[] old=buf.clone();
+       for(int i=0;i<count;i++){
+        buf[at+3*i]=old[at+i];buf[at+3*i+1]=old[at+count+i];buf[at+3*i+2]=old[at+2*count+i];
+       }
+      }
       int bg=0xff000000|((buf[0]&255)<<16)|((buf[1]&255)<<8)|(buf[2]&255);
       for(int j=0;j<n;j++){
        int rgb=bg;
@@ -158,6 +168,10 @@ public class RelayInput {
      y+=b.getHeight();
      b.recycle();
      cpu+=System.nanoTime()-last;
+    }
+    if(live&&pass>=passes-6&&pass<passes-2){
+     if((pass-(passes-6))%2==0)planarBase=frame.clone();
+     else if(!Arrays.equals(planarBase,frame))throw new AssertionError("planar pixels");
     }
     if(pass==passes)reference[0]=frame.clone();
     if(pass==passes+2&&(total>64||!Arrays.equals(reference[0],frame)))throw new AssertionError("return pixels");
