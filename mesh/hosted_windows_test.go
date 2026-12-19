@@ -41,6 +41,12 @@ func TestHostedDesktop(t *testing.T){
  p.deferred=nil
  p.bands=&bandFrame{}
  if cap.capture(p)==nil||len(p.bands.pixels)==0{t.Fatal("lost next refresh")}
+ original:=&cap.previous[0]
+ cap.patches=17;cap.dirty=3
+ p.bands=&bandFrame{force:true,stale:func()bool{return true}}
+ if cap.capture(p)==nil||p.bands.rollback==nil{t.Fatal("missing rollback")}
+ if _,err:=(&relayWriter{}).bands(&wireSink{},&videoWriter{},p);err!=nil||!p.bands.aborted||&cap.previous[0]!=original||cap.patches!=17||cap.dirty!=3{t.Fatal("GDI rollback",err)}
+ t.Log("GDI cancellation restored last committed reference")
  p.bands=&bandFrame{force:true}
  if cap.capture(p)==nil||len(p.bands.pixels)!=p.width*p.height*4||p.bands.prior!=nil{t.Fatal("explicit refresh requires all pixels")}
 }

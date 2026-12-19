@@ -7,6 +7,34 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk/main.dart';
 import 'package:pigdesk/pig_update.dart';
 void main(){
+ test('only whole frames repaint, alpha preserves last committed pixels',()async{
+   ui.Image solid(int h,int c){
+     final r=ui.PictureRecorder();
+     ui.Canvas(r).drawColor(ui.Color(c),ui.BlendMode.src);
+     final pic=r.endRecording();
+     try{return pic.toImageSync(16,h);}finally{pic.dispose();}
+   }
+   final layers=DesktopLayers()..replace(solid(16,0xff0000ff));
+   int paints=0;
+   layers.addListener((){paints++;});
+   layers.stageBand(solid(8,0xffff0000),0,0);
+   final before=layers.snapshot();
+   expect((await before.toByteData())!.getUint8(2),255);
+   before.dispose();
+   expect(paints,0);
+   layers.stageBand(solid(8,0),0,8);
+   layers.commitBands(16,16,reuse:true);
+   expect(paints,1);
+   final after=layers.snapshot();
+   final pixels=(await after.toByteData())!;
+   expect(pixels.getUint8(0),255);
+   expect(pixels.getUint8(8*16*4+2),255);
+   after.dispose();
+   layers.stageBand(solid(8,0xff000000),0,0);
+   layers.discardBands();
+   expect(paints,1);
+   layers.dispose();
+ });
  test('relay payloads are bounded, lossless and ordered',(){
    final input=Uint8List.fromList(List.generate(8192,(i)=>i%127));
    final data=Uint8List.fromList([12,0,32,0,...zlib.encode(input)]);

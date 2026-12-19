@@ -41,3 +41,19 @@ func TestRelaySparse(t *testing.T){
  p.bands.dirty=0;p.bands.force=true
  if r.encodeBand(img,p,0,144).kind==18{t.Fatal("forced refresh")}
 }
+
+func TestRelaySuperseded(t *testing.T){
+ p:=editorVideo()
+ p.bands.force=true
+ checks,restored:=0,0
+ p.bands.stale=func()bool{checks++;return checks==2}
+ p.bands.rollback=func(){restored++}
+ var writer relayWriter
+ var sink wireSink
+ size,e:=writer.bands(&sink,&videoWriter{},p)
+ if e!=nil||!p.bands.aborted||restored!=1||size<4||sink.payload.Len()!=size+5||!bytes.Equal(sink.payload.Bytes()[size:],[]byte{19,0,0,1,1}){t.Fatal(size,restored,e)}
+ t.Logf("superseded frame stopped at %d bytes",size)
+ // A sender without a recoverable capture must finish, never abandon pixels.
+ p.bands.rollback=nil;p.bands.aborted=false;p.bands.stale=func()bool{return true}
+ if n,e:=writer.bands(&wireSink{},&videoWriter{},p);e!=nil||n<=size||p.bands.aborted{t.Fatal("incomplete",e)}
+}
