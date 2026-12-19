@@ -16,7 +16,7 @@ type inkWriter struct{
  dense bool
  raw []byte
  out bytes.Buffer
- z *zlib.Writer
+ z,tail *zlib.Writer
 }
 func inkBackground(src []byte) (uint32,bool){
  var bins [64]struct{key uint32;hits int}
@@ -66,12 +66,16 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  binary.BigEndian.PutUint16(hdr[4:],uint16(h))
  binary.BigEndian.PutUint32(hdr[6:],uint32(len(b)))
  f.out.Write(hdr[:])
- if f.z==nil{
+ // Keep the first block fast. Compress later RGB blocks more densely
+ // while the preceding block is already crossing the relay.
+ z:=&f.z
+ if y>0{z=&f.tail}
+ if *z==nil{
   level:=3
-  if f.dense{level=6}
-  f.z,_=zlib.NewWriterLevel(&f.out,level)
- }else{f.z.Reset(&f.out)}
- if _,err:=f.z.Write(b);err!=nil||f.z.Close()!=nil||f.out.Len()>2097152{return nil}
+  if f.dense||y>0{level=6}
+  *z,_=zlib.NewWriterLevel(&f.out,level)
+ }else{(*z).Reset(&f.out)}
+ if _,err:=(*z).Write(b);err!=nil||(*z).Close()!=nil||f.out.Len()>2097152{return nil}
  return f.out.Bytes()
 }
 
@@ -115,6 +119,28 @@ func DecodeInk(data,dst []byte)bool{
 func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
  f:=p.bands
  if !f.ink{return r.legacyBand(img,p,y,rows)}
+ if f.revisit&&!f.force&&p.screenPNG{
+  start:=time.Now()
+  end:=min(p.height,y+rows)
+  if p.height-end<16{end=p.height}
+  lo,hi:=y*img.Stride,end*img.Stride
+  src:=img.Pix[lo:hi]
+  // Keep the cheap unchanged-strip marker ahead of a cache lookup.
+  clean:=f.reuse&&len(f.prior)==len(img.Pix)&&f.dirty&(1<<uint(y/rows))==0
+  if len(src)<=1536*1024&&(!clean||!bytes.Equal(src,f.prior[lo:hi])){
+   if kind,data:=r.history.lookup(src,y,p.width,p.quality);kind!=0{
+    return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
+   }
+   b:=r.freshBand(img,p,y,rows)
+   r.history.remember(src,y,p.width,p.quality,b)
+   b.started=start;b.finished=time.Now()
+   return b
+  }
+ }
+ return r.freshBand(img,p,y,rows)
+}
+func(r *relayWriter)freshBand(img *image.RGBA,p video,y,rows int)encodedBand{
+ f:=p.bands
  start:=time.Now()
  end:=min(p.height,y+rows)
  if p.height-end<16{end=p.height}

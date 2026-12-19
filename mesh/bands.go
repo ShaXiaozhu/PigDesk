@@ -20,6 +20,7 @@ type bandFrame struct{
  revisit,lead,ink,sparse bool; dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
  store stripStore
+ history bandHistory
  sparse sparseWriter
  ink inkWriter
  packet []byte

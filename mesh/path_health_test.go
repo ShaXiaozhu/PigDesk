@@ -254,11 +254,50 @@ func TestRelayPacificCandidates(t *testing.T){
  prioritizeForPath(rows,"lhr",true)
  if rows[0].Code!="hkg"||rows[1].Code!="sin"||rows[2].Code!="sea"||rows[3].Code!="lhr"{t.Fatal(rows)}
  dm:=&tailcfg.DERPMap{Regions:map[int]*tailcfg.DERPRegion{}}
- for i,code:=range []string{"tok","sin","lax","sea","lhr"}{
+ for i,code:=range []string{"tok","sin","lax","sea","lhr","sfo"}{
   id:=i+1
   dm.Regions[id]=&tailcfg.DERPRegion{RegionID:id,RegionCode:code,Nodes:[]*tailcfg.DERPNode{{RegionID:id,HostName:"derp7e.tailscale.com"}}}
-  if allowedPair(dm,id)!=(i<4){t.Fatal(code)}
+  if !allowedPair(dm,id){t.Fatal(code)}
   dm.Regions[id].Nodes[0].HostName="untrusted.invalid"
   if allowedPair(dm,id){t.Fatal("unlisted endpoint")}
+ }
+}
+
+func TestRelayFastCrossing(t *testing.T){
+ if frameWins(65,45)||!fastCrossing(65,45)||fastCrossing(65,51)||fastCrossing(52,49)||fastCrossing(48,34)||fastCrossing(65,0){t.Fatal("fast margin")}
+ rows:=[]RelayLine{{Code:"sfo",MS:3},{Code:"hkg",MS:135},{Code:"tok",MS:110},{Code:"sea",MS:21}}
+ prioritizeForPath(rows,"lhr",true)
+ if rows[2].Code!="sfo"{t.Fatal(rows)}
+}
+func TestRelayConfirmFastCrossing(t *testing.T){
+ for _,last:=range []int{46,55}{
+  rows:=[]RelayLine{{ID:2,Code:"sfo"},{ID:20,Code:"hkg"}}
+  ch:=make(chan int,1)
+  n:=Node{lineCmd:ch,info:Info{HomeDERP:"hkg",Route:"Relay"}}
+  ctx,cancel:=context.WithTimeout(context.Background(),6*time.Second)
+  go func(){
+   tick:=time.NewTicker(5*time.Millisecond)
+   defer tick.Stop()
+   samples:=[]int{65,65,45,44,45,last}
+   for _,ms:=range samples{
+    for{
+     select{case <-ctx.Done():return;case <-tick.C:}
+     n.mu.Lock();id:=n.info.FrameTicket;n.mu.Unlock()
+     if id==0{continue}
+     n.ReportTimedFrame(id,ms,100000,1920,1080,2,ms-12)
+     break
+    }
+   }
+  }()
+  current:=0
+  apply:=func(id int)bool{
+   current=id
+   n.mu.Lock();defer n.mu.Unlock()
+   if id==2{n.info.HomeDERP="sfo"}else{n.info.HomeDERP="hkg"}
+   return true
+  }
+  n.compareRoutes(ctx,ch,rows,"hkg",0,apply,1)
+  cancel()
+  if (current==2)!=(last<=50)||rows[0].Samples!=4||rows[0].FrameMS!=last||rows[0].Jitter!=last-44{t.Fatal(last,current,rows)}
  }
 }

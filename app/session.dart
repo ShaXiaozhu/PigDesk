@@ -110,6 +110,7 @@ class _SessionMenuState extends State<_SessionMenu>{
                 if(home==r['Code'])Msg.lineHome.text,
                 "HTTPS ${ms<0?Msg.lineTimeout.text:ms==0?'–':'$ms ms'}",
                 if(r['FirstMS']>0)"${Msg.firstBand.text} ${r['FirstMS']} ms",
+                if(r['Samples']==4&&r['FrameMS']>0&&r['FrameMS']<=50)'4/4 ≤ 50 ms',
                 if(r['FrameMS']>0)"${Msg.frameScore.text} ${r['FrameMS']} ms · Δ ${r['Jitter']} ms",
               ].join(' · ')),
               selected:pref==r['ID'],leading:Icon(pref==r['ID']?Icons.radio_button_checked:Icons.radio_button_off),

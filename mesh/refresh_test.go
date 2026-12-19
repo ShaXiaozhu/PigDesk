@@ -9,6 +9,9 @@ import (
 )
 
 func TestRelayRequestedFrame(t *testing.T){
+ for _,quick:=range []bool{false,true}{testRequestedFrame(t,quick)}
+}
+func testRequestedFrame(t *testing.T,quick bool){
  a,b:=net.Pipe()
  defer b.Close()
  b.SetDeadline(time.Now().Add(6*time.Second))
@@ -38,9 +41,12 @@ func TestRelayRequestedFrame(t *testing.T){
   data:=read(int(header&0xffffff))
   switch header>>24{
   case 0:
-   if _,err:=b.Write([]byte{0,0,0,0,0,12,255,47,0,25});err!=nil{t.Fatal(err)}
+   req:=[]byte{0,0,0,0,0}
+   if quick{req=append(req,12,254,7,0,25)}
+   req=append(req,12,255,47,0,25)
+   if _,err:=b.Write(req);err!=nil{t.Fatal(err)}
   case 16:
-   if len(data)!=1||data[0]!=47{t.Fatal("wrong request ID")}
+   if !quick&&len(data)!=1||quick&&(len(data)!=2||data[1]!=1)||data[0]!=47{t.Fatal("wrong request ID")}
    tagged=true
   case 12,13:
    if !tagged{t.Fatal("untagged frame")}
