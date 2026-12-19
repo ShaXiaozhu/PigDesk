@@ -633,7 +633,7 @@ class _RemoteState extends State<_Remote>{
         (clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|
         (monitor?8192:0)|(path=='Relay'?16384:0);
     writeOp(12,screen,flags|(reuseSupported?63:pngSupported?31:bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
-    if(reuseSupported)writeOp(12,0xfe01,25);
+    if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);}
     if(proof!=null){
       if(path!='Direct')writeOp(12,screen,flags|25);
       writeOp(12,screen,flags|9);
@@ -724,7 +724,9 @@ class _RemoteState extends State<_Remote>{
         meter.bytes+=length+4;
         if(kind==13){(kind,data)=unpackRelay(data);}
         if(bandRow!=0&&kind!=12&&kind!=15&&kind!=17)throw const FormatException('interrupted bands');
-        if(kind==0||kind==3||kind==4||kind==8||kind==9||kind==11)hasBandReference=false;
+        // Patches and atlases are applied in order to the same surface.
+        // Only independent image or layout changes break the reference.
+        if(kind==0||kind==3||kind==4)hasBandReference=false;
         if(kind==16){
           measuring=probeStart>=0&&data[0]==probeId;
           continue;

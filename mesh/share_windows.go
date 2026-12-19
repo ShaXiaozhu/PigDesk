@@ -166,6 +166,7 @@ type captureState struct{
  atlas tileAtlas
  surface C.FrameStore
  current,previous,encoded []byte
+ dirty uint16
  patches int
  last video
  jpeg bytes.Buffer
@@ -179,7 +180,7 @@ func(f *captureState)capture(p video)[]byte{
  if p.deferred==nil{return f.encodeFrame(p)}
  // A deferred frame must not advance the reference for later patches.
  // Only the scratch buffer is written. The prior raw pixels stay intact.
- prev,last,count:=f.previous,f.last,f.patches
+ prev,last,count,dirty:=f.previous,f.last,f.patches,f.dirty
  deferred:=p.deferred
  p.deferred=nil
  // A preview may commit only a small delta. If the damage requires a
@@ -189,7 +190,7 @@ func(f *captureState)capture(p video)[]byte{
  data:=f.encodeFrame(p)
  if len(data)==0||len(probe.pixels)==0&&len(data)<=4096&&data[0]=='P'{return data}
  f.current,f.previous=f.previous,prev
- f.last,f.patches=last,count
+ f.last,f.patches,f.dirty=last,count,dirty
  *deferred=true
  return []byte{}
 }
@@ -210,7 +211,10 @@ func(f *captureState)encodeFrame(p video)[]byte{
   key:=p
   key.screenPNG=false;key.bands=nil;key.cursor=nil;key.atlas=false;key.scroll=false;key.adaptive=false
   if key==f.last&&(p.bands==nil||!p.bands.force){
-   if p.bands!=nil&&p.bands.reuse&&f.patches==0{p.bands.prior=f.previous}
+   if p.bands!=nil&&p.bands.reuse&&f.patches<120{
+    p.bands.prior=f.previous
+    p.bands.dirty=f.dirty
+   }
    if p.patch{
     region:=damage(raw,f.previous,p.width,p.height)
     if region.Empty(){return []byte{}}
@@ -219,6 +223,8 @@ func(f *captureState)encodeFrame(p video)[]byte{
      area:=rect.Dx()*rect.Dy()
      if p.scroll&&f.atlas.scroll(&f.jpeg,raw,f.previous,p.width,p.height,p.quality,region,area)||
         p.atlas&&f.atlas.encode(&f.jpeg,raw,f.previous,p.width,p.height,p.quality,region,rect.Dx()*rect.Dy()){
+      // Atlas and scroll destinations are rounded to 32-pixel tiles.
+      f.dirty|=touchedBands(p.height,region.Min.Y&^31,min(p.height,(region.Max.Y+31)&^31))
       f.previous,f.current=raw,f.previous
       f.patches++
       return f.jpeg.Bytes()
@@ -236,17 +242,18 @@ func(f *captureState)encodeFrame(p video)[]byte{
   if n>0&&n<=len(buf){return buf[:n]}
  }
  if p.bands!=nil&&rect==full{
-  f.patches=0
+  f.patches=0;f.dirty=0
   p.bands.pixels=raw
   return []byte{'P','B'}
  }
  img:=&image.RGBA{Pix:raw,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
  f.jpeg.Reset()
  if rect!=full{
+  f.dirty|=touchedBands(p.height,rect.Min.Y,rect.Max.Y)
   f.patches++
   f.jpeg.Write([]byte{'P','D',byte(rect.Min.X>>8),byte(rect.Min.X),byte(rect.Min.Y>>8),byte(rect.Min.Y)})
   img=img.SubImage(rect).(*image.RGBA)
- }else{f.patches=0}
+ }else{f.patches=0;f.dirty=0}
  if jpeg.Encode(&f.jpeg,img,&jpeg.Options{Quality:p.quality})!=nil{return nil}
  if p.screenPNG&&rect!=full{
   if data:=f.lossless.smaller(img,f.jpeg.Bytes()[:6],f.jpeg.Len());data!=nil{return data}

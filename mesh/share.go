@@ -82,7 +82,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  initial:=make(chan struct{},1)
  preset:=1
  var stamp uint16
- var allowNarrow bool
+ var allowNarrow,allowPatchBase bool
  var refreshToken byte
  var refreshAfter time.Time
  var requested options
@@ -156,6 +156,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // The existing PNG prelude is a no-op for v147 once negotiated.
     // Reserve display 255 (not a valid index) for one tagged full refresh.
     if b[4]==25{
+     if b[1]==254&&b[2]==2&&b[3]==0&&wantReuse{allowPatchBase=true}
      if b[1]==254&&b[2]==1&&b[3]==0&&wantReuse{allowNarrow=true}
      if b[1]==255&&b[2]!=0&&b[3]==0&&wantReuse&&wantTiming&&requested.adaptive&&requested.patch&&!requested.avc&&time.Now().After(refreshAfter){
       refreshToken=b[2]
@@ -340,6 +341,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   token:=focusRequest
   focusRequest=editQuery{}
   timing,relay,atlas,separate,scroll:=wantTiming,relayed,wantAtlas,wantArrow,wantScroll
+  patchBase:=allowPatchBase&&wantReuse
   bands,lossless,reuse,narrow:=wantBands,wantPNG,wantReuse,allowNarrow
   var probe byte
   if !preview&&refreshToken!=0{
@@ -450,6 +452,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if atlas{layout[7]|=252}
   if channel!=0{layout[7]|=2}
   if opts.extended && string(layout)!=prev{
+   priorBands=false
    if p.bands!=nil{p.bands.reuse=false}
    if packet(c,3,layout)!=nil{return}
    prev=string(layout)
@@ -464,6 +467,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   started:=time.Now()
   size:=len(img)
+  carry:=priorBands&&patchBase&&priorPNG==p.screenPNG&&(kind==8||kind==9||kind==11)
   priorBands=p.bands!=nil&&len(p.bands.pixels)>0
   priorPNG=p.screenPNG
   if priorBands{
@@ -478,9 +482,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    if wire.send(c,packetKind,img)!=nil{return}
    size=len(img)
   }
+  if carry{priorBands=true}
   lastVideo=time.Now()
   window.push(kind,size,p.adaptive&&(p.patch||p.avc),started)
-  if priorBands&&probe==0&&relay&&p.adaptive{
+  if priorBands&&!carry&&probe==0&&relay&&p.adaptive{
    window.slots[(window.head+window.count-1)%len(window.slots)].banded=true
   }
  }

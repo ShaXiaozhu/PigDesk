@@ -13,7 +13,7 @@ import (
 
 // The raw surface stays owned by captureState until the synchronous writer
 // finishes. Every band starts on a JPEG MCU boundary. One ACK per image.
-type bandFrame struct{ pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
+type bandFrame struct{ dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
  packet []byte
  spare *relayWriter
@@ -96,7 +96,7 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   strip:=img.SubImage(image.Rect(0,y,p.width,end)).(*image.RGBA)
   // The previous capture stays pinned until all workers have joined.
   // Compare every raw byte, including edge rows, before referencing it.
-  if p.bands.reuse&&!p.bands.force&&len(p.bands.prior)==len(img.Pix){
+  if p.bands.reuse&&!p.bands.force&&p.bands.dirty&(1<<uint(y/rows))==0&&len(p.bands.prior)==len(img.Pix){
    h:=end-y
    now,prior:=img.Pix[y*img.Stride:end*img.Stride],p.bands.prior[y*img.Stride:end*img.Stride]
    if bytes.Equal(now,prior){
@@ -201,4 +201,20 @@ func(r *relayWriter)sendBand(c net.Conn,wire *videoWriter,kind byte,data []byte)
  c.SetWriteDeadline(time.Now().Add(10*time.Second))
  _,err:=c.Write(b)
  return err
+}
+
+// A patch may have used JPEG or copied a scroll tile. Refresh every
+// intersected band before allowing that part of the image to be reused.
+// Mirror the sender's short final strip merge. The layout has <=8 bands.
+func touchedBands(height,top,bottom int)uint16{
+ if top<0||bottom<=top||bottom>height{return 0xffff}
+ rows:=max(96,((height+127)/128)*16)
+ var mask uint16
+ for y:=0;y<height;y+=rows{
+  end:=min(height,y+rows)
+  if height-end<16{end=height}
+  if y<bottom&&end>top{mask|=1<<uint(y/rows)}
+  if end==height{break}
+ }
+ return mask
 }
