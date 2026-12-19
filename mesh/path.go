@@ -39,15 +39,17 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
  n.pathStop=stop
  n.pathSeq++
  seq:=n.pathSeq
- n.info.PathMS=0
+ wake:=make(chan struct{},1)
+ n.pathWake=wake
+ n.info.PathMS=0;n.info.ProbeRegion=""
  n.mu.Unlock()
  go func(){
   defer func(){
    n.mu.Lock()
-   if n.pathSeq==seq{n.pathStop=nil;n.info.PathMS=0}
+   if n.pathSeq==seq{n.pathStop=nil;n.pathWake=nil;n.info.PathMS=0;n.info.ProbeRegion=""}
    n.mu.Unlock()
   }()
-  attempts:=0
+  var health pathHealth
   for ctx.Err()==nil{
    limit,cancel:=context.WithTimeout(ctx,2500*time.Millisecond)
    sample,e:=ping(limit,ap.Addr(),tailcfg.PingDisco)
@@ -56,16 +58,20 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
    if ctx.Err()!=nil||n.pathSeq!=seq||epoch!=n.epoch||n.info.Selected!=id{
     n.mu.Unlock();return
    }
-   n.info.PathMS=0
+   n.info.PathMS=0;n.info.ProbeRegion=""
    if e==nil&&sample!=nil&&sample.Err==""&&sample.LatencySeconds>0&&sample.LatencySeconds<=2.5{
+    n.info.ProbeRegion=regionLabel(sample)
     n.info.PathMS=max(1,int(sample.LatencySeconds*1000+0.5))
    }
-   direct:=n.info.Route=="Direct"
    n.mu.Unlock()
-   wait:=pathInterval(direct,attempts)
-   if direct{attempts=0}else{attempts++}
+   wait,refresh:=health.observe(time.Now(),sample,e)
+   if refresh{n.refreshNetwork(ctx)}
    timer:=time.NewTimer(wait)
-   select{case <-ctx.Done():timer.Stop();return;case <-timer.C:}
+   select{
+   case <-ctx.Done():timer.Stop();return
+   case <-wake:timer.Stop();health.attempts=0
+   case <-timer.C:
+   }
   }
  }()
  return stop
@@ -83,7 +89,8 @@ func(n *Node)reversePath(peer net.Conn,id string)context.CancelFunc{
  go func(){
   lc,err:=n.server.LocalClient()
   if err!=nil{return}
-  for attempt:=0;ctx.Err()==nil;attempt++{
+  var health pathHealth
+  for ctx.Err()==nil{
    n.mu.Lock()
    addr:=n.activeAddress(peer,id)
    n.mu.Unlock()
@@ -91,9 +98,12 @@ func(n *Node)reversePath(peer net.Conn,id string)context.CancelFunc{
    probe,stop:=context.WithTimeout(ctx,2500*time.Millisecond)
    result,e:=lc.Ping(probe,addr,tailcfg.PingDisco)
    stop()
-   direct:=e==nil&&result!=nil&&result.Err==""&&result.Endpoint!=""
-   delay:=pathInterval(direct,attempt)
-   if direct{attempt=-1}
+   n.mu.Lock()
+   valid:=n.activeAddress(peer,id)==addr
+   n.mu.Unlock()
+   if !valid||ctx.Err()!=nil{return}
+   delay,refresh:=health.observe(time.Now(),result,e)
+   if refresh{n.refreshNetwork(ctx)}
    timer:=time.NewTimer(delay)
    select{case <-ctx.Done():timer.Stop();return;case <-timer.C:}
   }

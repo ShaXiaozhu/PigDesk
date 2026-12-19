@@ -21,7 +21,7 @@ import (
 )
 
 type Peer struct{ ID,Name,IP,OS string; Online bool; Alias string; Removed bool }
-type Info struct{ PathMS int; Channel,Pending int; AllowSound, Protected, Controlling, NeedsPassword bool; Ticket string;  LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
+type Info struct{ ProbeRegion string; PathMS int; Channel,Pending int; AllowSound, Protected, Controlling, NeedsPassword bool; Ticket string;  LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
  configured bool
  pass []byte
@@ -44,6 +44,8 @@ type Node struct{
  stop context.CancelFunc
  pathStop context.CancelFunc
  pathSeq uint64
+ pathWake chan struct{}
+ nextDiscovery time.Time
  selectionChanged chan struct{}
  done chan struct{}
  revoke context.CancelFunc
@@ -87,7 +89,7 @@ func (n *Node) Select(id string)bool{
  if id!="" && n.remember(id)!=nil{return false}
  if n.revoke!=nil{n.revoke();n.revoke=nil}
  n.epoch++;n.dialProbe=nil;n.info.Check=""
- n.info.PathMS=0
+ n.info.PathMS=0;n.info.ProbeRegion=""
  n.info.Selected=id
  n.info.Local=""
  n.info.Route=""
@@ -182,7 +184,7 @@ func (n *Node) run(){
    n.info.Peers=list
    n.prune()
    if id!="" && addr=="" {n.info.Selected="";id=""}
-   n.info.Route=route
+   n.setRouteLocked(route)
    n.mu.Unlock()
    if !enabled || receiving!=self { stopInbound() }
    if enabled && receiving=="" {
