@@ -1,11 +1,11 @@
 ## 简体中文
 
-- 在 JPEG 低延迟自适应模式下，优先发送整帧的第一块，后续分块并行编码并按顺序发送。部分多色界面可使用更小的无损 PNG。分辨率和 JPEG 质量设置保持不变。
-- 两端升级后，连续分块整帧中逐字节相同的区域可以复用，减少重复编码、传输和解码。缺少上一帧或布局改变时仍发送完整内容。等待确认期间，Windows 端会跳过无法立即发送的整帧预览编码。
-- 性能监控新增上次分块整帧的接收时长与传输量。计时从读到首块包头开始，到读完最后一块结束，包含中间分块的处理等待，不包含首包到达前的网络等待。实际效果取决于网络、设备和画面内容。
+- 在 JPEG 低延迟自适应模式下，对多色桌面尝试更紧凑的无损 PNG，保持所选分辨率和 JPEG 质量。节省的流量与实际画面有关。
+- 两端升级后，如果连续整帧中的某个分块只有一小段宽度发生变化，可只回传该区域的无损图像。没有可靠参考帧时仍发送完整内容。
+- 在远控设置中开启性能监控，选择“测试整帧回传”。两端需使用 0.1.148 或更高版本，开启低延迟自适应、使用 JPEG 并停止录像。测试通过当前连接请求一张完整画面，分别显示请求至首块到达、收齐和解码完成的耗时。结果仅在本机显示，不包含屏幕实际显示时间。
 
 ## English
 
-- Adaptive low-latency JPEG mode prioritizes the first band of a full frame, then encodes later bands in parallel and sends them in order. Some multicolor screens can use smaller lossless PNGs. Resolution and JPEG quality settings are unchanged.
-- With both ends updated, consecutive banded frames can reuse byte-identical regions to avoid repeated encoding, transmission and decoding. Missing references or layout changes require a full refresh. Windows skips encoding speculative full frames that cannot be sent while waiting for acknowledgment.
-- The performance monitor shows the last banded frame's receive duration and transfer size. Timing runs from reading the first band header to reading the final byte, including intermediate processing waits and excluding network delay before the first header. Results depend on the connection, devices and screen content.
+- Adaptive low-latency JPEG mode tries denser lossless PNG compression for multicolor desktops while preserving the selected resolution and JPEG quality. Traffic savings vary with screen content.
+- With both ends updated, a narrow change within a band of consecutive full frames can be sent as a lossless image of just that area. The host still sends complete content when a reliable reference is unavailable.
+- Enable the performance monitor in session settings and choose “Test full-frame delivery”. Both ends need 0.1.148 or later. Use adaptive JPEG and stop recording. The test requests a complete frame over the current connection and reports time to the first band, final byte and completed decoding. Results stay on the local device and exclude physical display time.

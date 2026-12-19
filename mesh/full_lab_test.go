@@ -62,7 +62,7 @@ func serveEditor(t *testing.T,l *net.TCPListener){
  conn,err:=l.Accept()
  if err!=nil{t.Fatal(err)}
  defer conn.Close()
- for i:=0;i<13;i++{
+ for i:=0;i<15;i++{
   // Two identical four-frame sequences, first independent, then with
   // reuse. Five bands change (including both edges) and three stay fixed.
   if i>=5{
@@ -76,6 +76,17 @@ func serveEditor(t *testing.T,l *net.TCPListener){
       offset:=(y*1920+x)*4
       p.bands.pixels[offset]^=byte(1<<phase)
      }
+    }
+   }
+  }
+  if i>=13{
+   // Five large changes plus a narrow update in each of three expensive
+   // middle strips. Same geometry, alternate the color to force a refresh.
+   p.bands.narrow=i==14
+   for y:=288;y<720;y++{
+    for x:=32;x<64;x++{
+     off:=(y*1920+x)*4
+     p.bands.pixels[off]=byte(200+i)
     }
    }
   }

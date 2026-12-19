@@ -49,13 +49,17 @@ public class RelayInput {
    }
   }
  }
- static void editor()throws Exception{
+ static void editor(boolean live)throws Exception{
   try(Socket s=new Socket("127.0.0.1",38746)){
    s.setSoTimeout(10000);
    DataInputStream in=new DataInputStream(s.getInputStream());
+   if(live){
+    s.setSoTimeout(34000);
+    if(in.read()!=1){System.out.println("Tokyo relay unavailable");return;}
+   }
    int[] frame=new int[1920*1080];
    int[][] reference=new int[4][];
-   for(int pass=0;pass<13;pass++){
+   for(int pass=0;pass<(live?9:15);pass++){
     int y=0,total=0;
     long start=System.nanoTime(),first=0,last=0,cpu=0;
     s.getOutputStream().write(1);
@@ -79,25 +83,38 @@ public class RelayInput {
       y+=((data[2]&255)*256+(data[3]&255));
       continue;
      }
+     if(kind==17){
+      if(!(pass==14||live&&(pass==6||pass==7))||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("crop order");
+      int x=(data[2]&255)*256+(data[3]&255);
+      Bitmap tile=BitmapFactory.decodeByteArray(data,4,data.length-4);
+      if(tile==null||x!=32||tile.getWidth()!=32||tile.getHeight()!=144)throw new IOException("crop geometry");
+      tile.getPixels(frame,y*1920+x,1920,0,0,32,144);
+      y+=144;
+      tile.recycle();
+      cpu+=System.nanoTime()-last;
+      continue;
+     }
      if(kind!=12||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("band order");
      Bitmap b=BitmapFactory.decodeByteArray(data,2,data.length-2);
      if(b==null||b.getWidth()!=1920)throw new IOException("invalid strip");
-     if(pass>=4)b.getPixels(frame,y*1920,1920,0,0,1920,b.getHeight());
+     if(!live&&pass>=4)b.getPixels(frame,y*1920,1920,0,0,1920,b.getHeight());
      y+=b.getHeight();
      b.recycle();
      cpu+=System.nanoTime()-last;
     }
     if(y!=1080)throw new IOException("height");
-    if(pass>=5&&pass<9)reference[pass-5]=frame.clone();
-    if(pass>=9&&!Arrays.equals(reference[pass-9],frame))throw new IOException("reconstructed frame changed");
-    System.out.println("Editor ADB 4Mbps+140ms pass="+pass+" bytes="+total+" first="+(first-start)/1000000+" received="+(last-start)/1000000+" ready="+(System.nanoTime()-start)/1000000+" decode="+cpu/1000000);
+    if(!live&&pass>=5&&pass<9)reference[pass-5]=frame.clone();
+    if(pass==14){for(int j=288;j<720;j++)for(int i=32;i<64;i++)if(((frame[j*1920+i]>>16)&255)!=214)throw new IOException("crop pixel");}
+    if(pass>=9&&pass<13&&!Arrays.equals(reference[pass-9],frame))throw new IOException("reconstructed frame changed");
+    System.out.println((live?"Tokyo relay Android pass=":"Editor ADB 4Mbps+140ms pass=")+pass+" bytes="+total+" first="+(first-start)/1000000+" received="+(last-start)/1000000+" ready="+(System.nanoTime()-start)/1000000+" decode="+cpu/1000000);
    }
   }
  }
  public static void main(String[] args)throws Exception{
   long[] times=new long[20];
   for(int i=0;i<times.length;i++)times[i]=sample();
-  editor();
+  editor(false);
+  try{editor(true);}catch(IOException e){System.out.println("Tokyo relay incomplete "+e);}
   Arrays.sort(times);
   if(times[10]>=500000)throw new AssertionError("input waiting for video credit");
   System.out.println("ADB synthetic click-to-decode us, delayed credit 560ms median="+(times[9]+times[10])/2+" p95="+times[18]);
