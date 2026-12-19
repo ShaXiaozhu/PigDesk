@@ -41,6 +41,13 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
  seq:=n.pathSeq
  wake:=make(chan struct{},1)
  n.pathWake=wake
+ if n.server!=nil{
+  n.trial=lineTrial{}
+  n.lineCmd=make(chan int,1)
+  n.info.Lines=nil;n.info.ManualLine=0;n.info.PreferredLine=0
+  n.info.LineBusy=false;n.info.LineError=false
+  go n.lineWorker(ctx,n.lineCmd)
+ }
  n.info.PathMS=0;n.info.ProbeRegion=""
  n.mu.Unlock()
  go func(){
@@ -71,9 +78,10 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
     n.info.ProbeRegion=regionLabel(sample)
     n.info.PathMS=max(1,int(sample.LatencySeconds*1000+0.5))
    }
+   n.checkTrialLocked()
    n.mu.Unlock()
    wait,refresh:=health.observe(time.Now(),sample,e)
-   if refresh{n.refreshNetwork(ctx)}
+   if refresh&&n.refreshNetwork(ctx){n.Line(-3)}
    timer:=time.NewTimer(wait)
   waiting:
    for{
@@ -84,6 +92,7 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
      if !links.changed(mobileLinks()){continue}
      timer.Stop()
      health=pathHealth{}
+     n.Line(-4)
      n.refreshNetwork(ctx)
      break waiting
     case <-timer.C:break waiting

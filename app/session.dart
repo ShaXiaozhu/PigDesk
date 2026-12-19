@@ -52,6 +52,48 @@ class _SessionMenu extends StatefulWidget{
   @override State<_SessionMenu> createState()=>_SessionMenuState();
 }
 class _SessionMenuState extends State<_SessionMenu>{
+  bool lineRejected=false;
+  Widget linesPanel(){
+    final s=_bridge?.read()??<String,dynamic>{};
+    final rows=(s['Lines'] as List?)??const [];
+    final busy=s['LineBusy']==true;
+    final manual=s['ManualLine']??0;
+    final pref=s['PreferredLine']??0;
+    final home=s['HomeDERP']??'';
+    final actual=s['Route']=='Direct'?Msg.direct.text:s['Route']=='Relay'?Msg.relay.text:Msg.pending.text;
+    final path=s['PathMS']??0;
+    void run(int cmd){
+      final ok=_bridge?.line(cmd)==1;
+      setState((){lineRejected=!ok;});
+    }
+    return ExpansionTile(tilePadding:EdgeInsets.zero,leading:const Icon(Icons.alt_route),
+      title:Text(Msg.linesTitle.text),
+      subtitle:Text('$actual · ${manual==0?Msg.linesAuto.text:Msg.linesManual.text}${pref==0?"":" #$pref"}'),
+      expandedCrossAxisAlignment:CrossAxisAlignment.stretch,
+      children:[
+        Text('${Msg.lineHome.text} ${home==""?"–":home} · ${Msg.pathProbe.text} ${path>0?"$path ms":"–"}'),
+        Text(Msg.linesHint.text,style:Theme.of(context).textTheme.bodySmall),
+        Wrap(spacing:8,children:[
+          TextButton(onPressed:busy?null:()=>run(-1),child:Text(Msg.linesFetch.text)),
+          TextButton(onPressed:busy?null:()=>run(-2),child:Text(Msg.linesTest.text)),
+          ActionChip(avatar:manual==0?const Icon(Icons.check,size:16):null,label:Text(Msg.linesAuto.text),
+            onPressed:busy?null:()=>run(0)),
+        ]),
+        if(busy)const LinearProgressIndicator(),
+        if(lineRejected||s['LineError']==true)Text(Msg.linesFailed.text,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+        if(rows.isNotEmpty)SizedBox(height:min(280.0,rows.length*66.0),child:ListView.builder(
+          primary:false,itemCount:rows.length,itemBuilder:(_,i){
+            final r=rows[i];
+            final int ms=r['MS'];
+            return ListTile(contentPadding:EdgeInsets.zero,dense:true,
+              title:Text("${r['Name']} · ${r['Code']} #${r['ID']}"),
+              subtitle:home==r['Code']?Text(Msg.lineHome.text):null,
+              selected:pref==r['ID'],leading:Icon(pref==r['ID']?Icons.radio_button_checked:Icons.radio_button_off),
+              trailing:Text(ms<0?Msg.lineTimeout.text:ms==0?'–':'$ms ms'),
+              onTap:busy?null:()=>run(r['ID'] as int));
+          })),
+      ]);
+  }
   late final Timer timer;
   Future<void> custom()async{
     final h=widget.host,c=h.config;
@@ -90,6 +132,7 @@ class _SessionMenuState extends State<_SessionMenu>{
       child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Row(children:[Expanded(child:Text(Msg.sessionSettings.text,style:Theme.of(context).textTheme.titleLarge)),
           IconButton(icon:const Icon(Icons.close),onPressed:()=>Navigator.pop(context))]),
+        if(_bridge!=null)linesPanel(),
         choices(Msg.operation,[Msg.directTouch.text,Msg.trackpad.text,Msg.scroll.text,Msg.watchOnly.text],h.modeIndex,(v)=>h.modeIndex=v),
         if(h.modeIndex==1)Text(Msg.trackHelp.text),
         if(Platform.isAndroid)...[

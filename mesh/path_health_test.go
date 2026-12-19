@@ -88,6 +88,45 @@ func TestRelayEmbeddedDiscovery(t *testing.T){
  ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second)
  defer cancel()
  if !n.refreshNetwork(ctx){t.Fatal("discovery action unavailable")}
+ lc,err:=s.LocalClient();if err!=nil{t.Fatal(err)}
+ for _,id:=range []int{7,0}{if err:=preferLine(ctx,lc,id);err!=nil{t.Fatal(err)}}
+ t.Log("preference and automatic reset accepted")
  if n.refreshNetwork(ctx){t.Fatal("duplicate refresh")}
  t.Log("embedded tsnet accepted restun and suppressed duplicate")
+}
+
+func TestRelayLineChoice(t *testing.T){
+ dm:=&tailcfg.DERPMap{Regions:map[int]*tailcfg.DERPRegion{}}
+ for i,h:=range []string{"derp7e.tailscale.com","derp1f.tailscale.com","derp7e.tailscale.com.invalid","localhost","derp1.tailscale.com"}{
+  dm.Regions[i+1]=&tailcfg.DERPRegion{RegionID:i+1,NoMeasureNoHome:i==4,Nodes:[]*tailcfg.DERPNode{{HostName:h}}}
+ }
+ rows:=relayLines(dm)
+ if len(rows)!=2{t.Fatal(rows)}
+ rows[0].Code="tok";rows[1].Code="nyc"
+ rows[0].MS=70;rows[1].MS=200
+ if betterLine(rows,"nyc")!=1||betterLine(rows,"tok")!=0||betterLine(rows,"")!=0{t.Fatal(rows)}
+ rows[1].MS=90
+ if betterLine(rows,"nyc")!=0{t.Fatal("jitter")}
+ n:=Node{lineCmd:make(chan int,1),info:Info{Route:"Relay",ManualLine:1}}
+ if n.Line(-3)||!n.Line(0)||n.Line(0){t.Fatal("manual override or busy")}
+ if os.Getenv("PIGDESK_LAB")=="1"{
+  testLines(context.Background(),rows)
+  for _,r:=range rows{t.Logf("public line %s warm ms=%d",r.Code,r.MS)}
+ }
+}
+
+func TestRelayTrial(t *testing.T){
+ now:=time.Now()
+ for _,tc:=range []struct{samples []int;keep bool}{
+  {[]int{120,450,190},true},{[]int{399,398,360},false},{[]int{0,0,1},false},
+ }{
+  trial:=lineTrial{start:now,baseline:400,code:"tok"}
+  if done,_:=trial.done(now,"tok",50);done||trial.count!=0{t.Fatal("early")}
+  for i,ms:=range tc.samples{
+   done,keep:=trial.done(now.Add(time.Duration(7+i)*time.Second),"tok",ms)
+   if done!=(i==2)||done&&keep!=tc.keep{t.Fatal(tc)}
+  }
+ }
+ trial:=lineTrial{start:now,baseline:400,code:"tok"}
+ if done,keep:=trial.done(now.Add(time.Minute),"sin",60);!done||keep{t.Fatal("no switch")}
 }

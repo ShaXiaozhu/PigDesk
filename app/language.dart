@@ -87,6 +87,15 @@ String sessionText(String line){
   return [fields.first,direction,reason,Msg.bytes.fmt(fields.last)].join(' · ');
 }
 enum Msg {
+  linesTitle('中继线路','中繼線路','Relay routes'),
+  linesAuto('自动择优','自動擇優','Automatic'),
+  linesManual('手动首选','手動首選','Manual preference'),
+  lineHome('本机中继节点','本機中繼節點','Local home relay'),
+  linesFetch('获取线路','取得線路','Get routes'),
+  linesTest('测试线路','測試線路','Test routes'),
+  lineTimeout('未测通','未測通','Unavailable'),
+  linesFailed('线路操作未完成，请稍后重试。','線路操作未完成，請稍後重試。','Route action incomplete. Try again shortly.'),
+  linesHint('点击地区可设为本次连接的首选接收节点。直连优先，实际节点可能不同。测速仅反映本机到节点的 HTTPS 往返，整帧回传请在性能监控中测试。','點選地區可設為本次連線的首選接收節點。直連優先，實際節點可能不同。測速僅反映本機到節點的 HTTPS 往返，整幀回傳請在效能監控中測試。','Tap a region to prefer it for incoming traffic on this connection. Direct paths take priority. The actual relay may differ. Tests show local HTTPS round trips only. Use performance monitoring for full frames.'),
 
   scanCode("扫描电脑上的 PigDesk 二维码", "掃描電腦上的 PigDesk QR Code", "Scan the PigDesk QR code on your PC"),
   myDevices("Tailscale · 我的设备", "Tailscale · 我的裝置", "Tailscale · My devices"),
