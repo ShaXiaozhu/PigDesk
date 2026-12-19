@@ -40,6 +40,21 @@ bool completeJpegAhead(Uint8List bytes,int start){
   return n>=4&&n<=bytes.length-start-4&&bytes[start+4]==255&&bytes[start+5]==216
     &&bytes[start+2+n]==255&&bytes[start+3+n]==217;
 }
+class RelayStrips {
+  final _slots=List<Uint8List?>.filled(24,null);
+  (int,Uint8List) read(Uint8List packet){
+    if(packet.isEmpty||packet.length>131074||packet[0]>=_slots.length)throw const FormatException('strip index');
+    final i=packet[0];
+    if(packet.length!=1){
+      if(packet.length<130||!const [12,13,20].contains(packet[1]))throw const FormatException('strip envelope');
+      _slots[i]=Uint8List.fromList(Uint8List.sublistView(packet,1));
+    }
+    final stored=_slots[i];
+    if(stored==null)throw const FormatException('unknown strip');
+    return (stored[0],Uint8List.sublistView(stored,1));
+  }
+}
+
 class _BoundedInflate implements Sink<List<int>>{
   _BoundedInflate(int length):bytes=Uint8List(length);
   final Uint8List bytes;
@@ -528,16 +543,21 @@ class _RemoteState extends State<_Remote>{
   Timer? probeTimeout;
   int lineTicket=0,lineQuality=0,lineScreen=0,slowFrames=0,slowReplies=0;
   bool get frameCapable=>ready&&reuseSupported&&adaptive&&!config.hardware&&clip==null;
-  int pendingRouteUntil=0,lateFirst=0;
+  int pendingRouteUntil=0,lateFirst=0,retryRouteAt=0;
   void scheduleRouteCheck(){
     pendingRouteUntil=clock.elapsedMilliseconds+30000;
   }
+  int lastPair=0,lastPairAt=-4000;
   void lineTick(Map<String,dynamic> s){
     final now=clock.elapsedMilliseconds;
+    final int pair=s['Route']=='Relay'?(s['PairRegion']??0):0;
+    if(ready&&reuseSupported&&pair>=0&&pair<=999&&(pair!=lastPair||pair!=0&&now-lastPairAt>=3000)){
+      writeOp(12,0xfb00|(pair>>8),((pair&255)<<8)|25);
+      lastPair=pair;lastPairAt=now;
+    }
     if(s['Route']=='Direct'||s['Comparing']==true||(s['ManualLine']??0)!=0)pendingRouteUntil=0;
-    if(now<pendingRouteUntil&&now-lastLineInput>=3250&&s['Route']=='Relay'&&s['LineBusy']!=true&&frameCapable&&probeStart<0){
-      pendingRouteUntil=0;
-      _bridge?.line(-3);
+    if(now>=retryRouteAt&&now<pendingRouteUntil&&now-lastLineInput>=3250&&s['Route']=='Relay'&&s['LineBusy']!=true&&frameCapable&&probeStart<0){
+      if(_bridge?.line(-3)==1){pendingRouteUntil=0;}else{retryRouteAt=now+3000;}
     }
     final int ticket=s['FrameTicket']??0;
     if(lineTicket!=0&&lineTicket!=ticket)endProbe(Msg.probeFail.text);
@@ -722,7 +742,7 @@ class _RemoteState extends State<_Remote>{
         (clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|
         ((monitor||lineTicket!=0)?8192:0)|(path=='Relay'?16384:0);
     writeOp(12,screen,flags|(reuseSupported?63:pngSupported?31:bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
-    if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);writeOp(12,0xfe03,25);writeOp(12,0xfe04,25);}
+    if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);writeOp(12,0xfe03,25);writeOp(12,0xfe04,25);writeOp(12,0xfe05,25);}
     if(proof!=null){
       if(path!='Direct')writeOp(12,screen,flags|25);
       writeOp(12,screen,flags|9);
@@ -802,6 +822,7 @@ class _RemoteState extends State<_Remote>{
       socket=s;s.setOption(SocketOption.tcpNoDelay,true);
       s.add(base64Decode(widget.ticket));
       final reader=_Reader(s);
+      final strips=RelayStrips();
       final mode=(await reader.take(1))[0];
       final challenge=await reader.take(48);
       if(!mounted)return;
@@ -823,7 +844,7 @@ class _RemoteState extends State<_Remote>{
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         var kind=header>>24;
         final length=header&0xffffff;
-        if(kind>20||kind==20&&(!reuseSupported||length<11||length>2097152)||kind==19&&(!reuseSupported||length!=1)||kind==18&&(!reuseSupported||length<10||length>2097152)||kind==17&&(!reuseSupported||length<12||length>8192)||kind==16&&length!=1||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+        if(kind>21||kind==21&&(!reuseSupported||length>131074)||kind==20&&(!reuseSupported||length<11||length>2097152)||kind==19&&(!reuseSupported||length!=1)||kind==18&&(!reuseSupported||length<10||length>2097152)||kind==17&&(!reuseSupported||length<12||length>8192)||kind==16&&length!=1||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
         // Count from the first band header, never from the previous
         // frame (which would include an idle desktop or a credit wait).
         final headerUs=clock.elapsedMicroseconds;
@@ -831,6 +852,10 @@ class _RemoteState extends State<_Remote>{
         final receivedUs=clock.elapsedMicroseconds;
         if(!mounted)return;
         meter.bytes+=length+4;
+        if(kind==21){
+          (kind,data)=strips.read(data);
+          if(kind==13&&data[0]!=12)throw const FormatException('cached non-strip');
+        }
         if(kind==13){(kind,data)=unpackRelay(data);}
         if(kind==19){
           if(data[0]!=1)throw const FormatException('discard');

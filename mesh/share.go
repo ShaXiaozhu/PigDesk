@@ -76,6 +76,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  n.mu.Unlock()
  alert:=pathAlert{wake:make(chan struct{},1)}
  defer n.reversePath(peer,id,alert.wake)()
+ pairs,endPairs:=n.pairedSession(peer,id)
+ defer endPairs()
  defer func(){n.mu.Lock();n.active=false;n.info.Channel=0;n.info.Pending=0;n.inbox=nil;n.outbox=nil;n.mu.Unlock()}()
  if _,e:=c.Write([]byte{1});e!=nil{return}
  c.SetDeadline(time.Time{})
@@ -83,7 +85,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  initial:=make(chan struct{},1)
  preset:=1
  var stamp uint16
- var allowNarrow,allowPatchBase,allowSparse,allowInk bool
+ var allowNarrow,allowPatchBase,allowSparse,allowInk,allowRevisit bool
  var refreshToken byte
  var refreshAfter time.Time
  var requested options
@@ -158,6 +160,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // The existing PNG prelude is a no-op for v147 once negotiated.
     // Reserve display 255 (not a valid index) for one tagged full refresh.
     if b[4]==25{
+     if b[1]==251&&valid&&wantReuse{offerPair(pairs,int(binary.BigEndian.Uint16(b[2:]))) }
+     if b[1]==254&&b[2]==5&&b[3]==0&&wantReuse{allowRevisit=true}
      if b[1]==254&&b[2]==4&&b[3]==0&&wantReuse{allowInk=true}
      if b[1]==254&&b[2]==3&&b[3]==0&&wantReuse{allowSparse=true}
      if b[1]==254&&b[2]==2&&b[3]==0&&wantReuse{allowPatchBase=true}
@@ -358,6 +362,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   timing,relay,atlas,separate,scroll:=wantTiming,relayed,wantAtlas,wantArrow,wantScroll
   patchBase:=allowPatchBase&&wantReuse
   ink:=allowInk&&wantReuse&&relayed
+  revisit:=ink&&allowRevisit
   sparse:=allowSparse&&patchBase&&relayed
   bands,lossless,reuse,narrow:=wantBands,wantPNG,wantReuse,allowNarrow
   var probe byte
@@ -428,7 +433,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if preview&&p.scroll{p.deferred=&deferred}
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
   p.screenPNG=compact&&lossless&&(ink||guard.level>0||frame==0)
-  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{lead:ink,ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
+  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{revisit:revisit,lead:ink,ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
   if probe!=0{
    p.bands=&bandFrame{lead:ink,ink:ink,force:true}
   }

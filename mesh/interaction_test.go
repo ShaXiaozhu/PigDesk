@@ -47,5 +47,5 @@ func TestAndroidInteraction(t *testing.T){
  serveEditor(t,l)
  liveFrameProbe(t,l,"Tokyo")
  liveFrameProbe(t,l,"NYC")
- liveFrameProbe(t,l,"HKG")
+ for _,region:=range []string{"HKG1","HKG2","HKG3"}{liveFrameProbe(t,l,region)}
 }

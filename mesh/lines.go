@@ -16,7 +16,7 @@ import (
  "tailscale.com/tailcfg"
 )
 
-// A preference is local to this embedded node, not a command to the peer.
+// Each endpoint applies its own local preference.
 // Only accept public TLS endpoints advertised in the current network map.
 type relayEndpoint struct{ host string; addrs []string }
 type RelayLine struct{
@@ -41,12 +41,20 @@ func asia(code string)bool{
  switch code{case "tok","sin","osa","sel","bkk","tyo","syd","bom":return true}
  return nearby(code)
 }
-func prioritizeRegional(rows []RelayLine,home string){
- if !asia(home){return}
+func prioritizeRegional(rows []RelayLine,home string){prioritizeForPath(rows,home,false)}
+func prioritizeForPath(rows []RelayLine,home string,longPath bool){
+ // The current reception region may itself be a detour (e.g. London).
+ // Reserve regional trials even if the existing home is outside Asia.
+ if !asia(home)&&!longPath{
+  found:=false
+  for _,l:=range rows{if nearby(l.Code)&&l.MS>0&&l.MS<=180{found=true;break}}
+  if !found{return}
+ }
  // Preserve the best local candidate, then give untested nearby regions
  // an opportunity even when they have no public HTTPS probe.
  at:=0
  for i,l:=range rows{if l.Code!=home&&l.MS>0{at=i+1;break}}
+ if longPath{at=0}
  placed:=0
  for j:=at;j<len(rows)&&placed<3;j++{
   l:=rows[j]
@@ -297,12 +305,22 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
   return worst,cost
  }
  if home==""||len(rows)<2{return "unsupported"}
+ n.mu.Lock()
+ // The phone can already be on Hong Kong while the PC still uses
+ // London. Compare the paired home against the original asymmetric path.
+ pairHome:=previous==0&&nearby(home)&&n.info.ProbeRegion!=""&&n.info.ProbeRegion!=home
+ n.mu.Unlock()
+ if pairHome{
+  for i,l:=range rows{if l.Code==home{
+   copy(rows[1:i+1],rows[:i]);rows[0]=l;break
+  }}
+ }
  baseline,best:=score(home,0)
  if baseline==0{return "unsupported"}
  winner,current,tried,valid:=previous,previous,0,0
  for index,l:=range rows{
   if ctx.Err()!=nil||tried>=limit{break}
-  if l.Code==home||l.ID==previous{continue}
+  if l.Code==home&&!pairHome||l.ID==previous{continue}
   n.mu.Lock()
   relay:=n.info.Route=="Relay"&&n.lineCmd==ch
   if relay{n.info.LineTried=tried+1}
@@ -333,18 +351,27 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
  lc,err:=n.server.LocalClient()
  history:=routeHistory{}
  pinned:=0
+ var currentMap *tailcfg.DERPMap
+ publishPair:=func(region int){
+  if !allowedPair(currentMap,region){region=0}
+  n.mu.Lock()
+  if n.lineCmd==ch{n.info.PairRegion=region}
+  n.mu.Unlock()
+ }
  defer func(){
   if lc!=nil&&pinned!=0{preferLine(context.Background(),lc,0)}
   n.mu.Lock()
-  if n.lineCmd==ch{n.lineCmd=nil;n.info.LineBusy=false;n.info.Comparing=false;n.info.ManualLine=0;n.info.PreferredLine=0;n.info.FrameTicket=0}
+  if n.lineCmd==ch{n.lineCmd=nil;n.info.PairRegion=0;n.info.LineBusy=false;n.info.Comparing=false;n.info.ManualLine=0;n.info.PreferredLine=0;n.info.FrameTicket=0}
   n.mu.Unlock()
  }()
  apply:=func(id int)bool{
   if lc==nil||ctx.Err()!=nil{return false}
   if preferLine(ctx,lc,id)!=nil{
    if preferLine(context.Background(),lc,0)==nil{pinned=0}else{pinned=id}
+   publishPair(0)
    return false
   }
+  publishPair(id)
   pinned=id
   return true
  }
@@ -366,6 +393,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
    limit,cancel:=context.WithTimeout(ctx,2500*time.Millisecond)
    dm,e:=lc.CurrentDERPMap(limit)
    cancel()
+   currentMap=dm
    rows:=relayLines(dm)
    if e!=nil||len(rows)==0{notice="map"}else if cmd>0{
     notice="switch"
@@ -389,7 +417,17 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       return 2
      }
      sort.SliceStable(rows,func(i,j int)bool{return priority(rows[i])<priority(rows[j])})
-     limit,cancel=context.WithTimeout(ctx,6500*time.Millisecond)
+     // On a long relay path let nearby regions enter the real frame
+     // test promptly. Manual scans still cover the entire published map.
+     scanBudget:=6500*time.Millisecond
+     n.mu.Lock()
+     detour:=n.info.PathMS>=300
+     n.mu.Unlock()
+     if cmd== -3&&detour{
+      prioritizeForPath(rows,home,true)
+      scanBudget=2400*time.Millisecond
+     }
+     limit,cancel=context.WithTimeout(ctx,scanBudget)
      scanLines(limit,rows,measureEndpoint,publish)
      cancel()
      rankLines(rows)
@@ -407,14 +445,19 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       n.info.LineBusy=false;n.info.Comparing=true
       n.info.LineNotice=notice
       home=n.info.HomeDERP
+      longPath:=detour||n.info.PathMS>=300
       n.mu.Unlock()
-      prioritizeRegional(rows,home)
+      prioritizeForPath(rows,home,longPath)
       history.order(rows,home,time.Now())
       notice=n.compareRoutes(cmp,ch,rows,home,pinned,apply,count)
       history.record(rows,time.Now())
+      interrupted:=cmp.Err()==context.Canceled
       stop()
       n.mu.Lock()
       n.cancelCompare=nil
+      if cmd== -3&&interrupted&&notice!="compared"{n.nextCompare=time.Now().Add(20*time.Second)}
+     }else if cmd== -3&&time.Since(n.lastInput)<3*time.Second{
+      n.nextCompare=time.Now().Add(20*time.Second)
      }
      n.mu.Unlock()
     }
