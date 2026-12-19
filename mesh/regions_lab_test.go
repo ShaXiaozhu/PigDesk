@@ -6,7 +6,6 @@ import(
  "encoding/json"
  "encoding/binary"
  "io"
- "compress/zlib"
  "net/http"
  "testing"
  "time"
@@ -74,11 +73,7 @@ func regionalLab(t *testing.T){
  var frames [][]byte
  for _,old:=range []bool{true,false}{
   w:=relayWriter{spare:&relayWriter{}}
-  if old{
-   for _,lane:=range []*relayWriter{&w,w.spare}{
-    lane.ink.tail,_=zlib.NewWriterLevel(&lane.ink.out,3)
-   }
-  }
+  p.bands.planar=!old
   sink:=&wireSink{}
   if _,e:=w.bands(sink,&videoWriter{},p);e!=nil{t.Fatal(e)}
   frames=append(frames,sink.payload.Bytes())

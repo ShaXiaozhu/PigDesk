@@ -13,7 +13,8 @@ import (
 // paper pixels from the remaining colour stream. A second bitmap marks
 // colour changes in that stream. Byte differences wrap modulo 256.
 type inkWriter struct{
- dense bool
+ dense,planar bool
+ planes []byte
  raw []byte
  out bytes.Buffer
  z,tail *zlib.Writer
@@ -64,7 +65,20 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  binary.BigEndian.PutUint16(hdr[:],uint16(y))
  binary.BigEndian.PutUint16(hdr[2:],uint16(w))
  binary.BigEndian.PutUint16(hdr[4:],uint16(h))
- binary.BigEndian.PutUint32(hdr[6:],uint32(len(b)))
+ size:=uint32(len(b))
+ // Keep the first strip and sparse text unchanged. For long runs of
+ // changing colors, separate the three delta streams before DEFLATE.
+ count:=(len(b)-start)/3
+ if f.planar&&y>0&&count>=16384{
+  size|=1<<31
+  if cap(f.planes)<3*count{f.planes=make([]byte,3*count)}
+  planes:=f.planes[:3*count]
+  for i:=0;i<count;i++{
+   planes[i],planes[i+count],planes[i+count*2]=b[start+3*i],b[start+3*i+1],b[start+3*i+2]
+  }
+  copy(b[start:],planes)
+ }
+ binary.BigEndian.PutUint32(hdr[6:],size)
  f.out.Write(hdr[:])
  // Keep the first block fast. Compress later RGB blocks more densely
  // while the preceding block is already crossing the relay.
@@ -87,7 +101,9 @@ func DecodeInk(data,dst []byte)bool{
  if w<2||w>3840||h<2||h>3840||n>1500000||len(dst)!=4*n{return false}
  mask:=(n+7)/8
  at:=3+2*mask
- size:=int(binary.BigEndian.Uint32(data[6:]))
+ header:=binary.BigEndian.Uint32(data[6:])
+ planar:=header>>31!=0
+ size:=int(header&0x7fffffff)
  if size<at||size>at+2*n||(size-at)%3!=0{return false}
  input:=bytes.NewReader(data[10:])
  z,e:=zlib.NewReader(input)
@@ -97,6 +113,16 @@ func DecodeInk(data,dst []byte)bool{
  if _,e=io.ReadFull(z,b);e!=nil{return false}
  var extra [1]byte
  if m,e:=z.Read(extra[:]);m!=0||e!=io.EOF||input.Len()!=0{return false}
+ if planar{
+  count:=(size-at)/3
+  if count<16384||binary.BigEndian.Uint16(data)==0{return false}
+  // dst is at least 4*n bytes. Use it as temporary storage before
+  // constructing RGBA to avoid a second allocation in the decoder.
+  for i:=0;i<count;i++{
+   dst[i*3],dst[i*3+1],dst[i*3+2]=b[at+i],b[at+count+i],b[at+2*count+i]
+  }
+  copy(b[at:],dst[:3*count])
+ }
  var r,g,blue byte
  k:=0
  for j:=0;j<n;j++{
@@ -118,6 +144,7 @@ func DecodeInk(data,dst []byte)bool{
 
 func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
  f:=p.bands
+ r.ink.planar=f.planar
  if !f.ink{return r.legacyBand(img,p,y,rows)}
  if f.revisit&&!f.force&&p.screenPNG{
   start:=time.Now()
