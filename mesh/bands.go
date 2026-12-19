@@ -17,9 +17,10 @@ type bandFrame struct{
  stale func()bool
  rollback func()
  aborted bool
- sparse bool; dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
+ ink,sparse bool; dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
  sparse sparseWriter
+ ink inkWriter
  packet []byte
  spare *relayWriter
  flat,legacy,predict flatPNG

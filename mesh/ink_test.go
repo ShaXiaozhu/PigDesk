@@ -1,0 +1,35 @@
+package mesh
+import(
+ "bytes"
+ "image"
+ "testing"
+ "time"
+)
+
+func TestRelayInk(t *testing.T){
+ p:=editorVideo()
+ img:=&image.RGBA{Pix:p.bands.pixels,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
+ var r relayWriter
+ for phase:=0;phase<2;phase++{
+  if phase==1{for i:=0;i<len(img.Pix);i+=4{img.Pix[i]^=255;img.Pix[i+1]^=255;img.Pix[i+2]^=255}}
+  p.bands.force=true
+  p.bands.ink=false
+  start:=time.Now()
+  old,e:=r.bands(&wireSink{},&videoWriter{},p)
+  if e!=nil{t.Fatal(e)}
+  before:=time.Since(start)
+  p.bands.ink=true
+  start=time.Now()
+  size,e:=r.bands(&wireSink{},&videoWriter{},p)
+  if e!=nil||size>=old{t.Fatal("full frame",size,old,e)}
+  t.Logf("independent full phase=%d legacy=%d ink=%d encode=%v -> %v",phase,old,size,before,time.Since(start))
+  for y:=0;y<p.height;y+=144{
+   b:=r.encodeBand(img,p,y,144)
+   if b.kind!=20{continue}
+   pixels:=img.Pix[y*img.Stride:b.end*img.Stride]
+   dst:=make([]byte,len(pixels))
+   if !DecodeInk(b.data,dst)||!bytes.Equal(pixels,dst){t.Fatal("RGB mismatch",y)}
+   if DecodeInk(b.data[:len(b.data)-1],dst)||DecodeInk(b.data,dst[:len(dst)-1])||DecodeInk(append(b.data,1),dst){t.Fatal("malformed input")}
+  }
+ }
+}
