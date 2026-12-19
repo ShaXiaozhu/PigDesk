@@ -8,7 +8,8 @@ import (
  "sort"
  "strconv"
  "strings"
- "sync"
+ "net"
+ "net/netip"
  "time"
 
  "tailscale.com/client/local"
@@ -17,34 +18,74 @@ import (
 
 // A preference is local to this embedded node, not a command to the peer.
 // Only accept public TLS endpoints advertised in the current network map.
-type RelayLine struct {
- ID, MS int
- Code, Name string
- host string
+type relayEndpoint struct{ host string; addrs []string }
+type RelayLine struct{
+ ID,MS int
+ Code,Name string
+ Nodes,FrameMS int
+ endpoints []relayEndpoint
 }
-var publicDERP=regexp.MustCompile(`^derp[0-9]+[a-z]*\.tailscale\.com$`)
+var publicDERP=regexp.MustCompile(`^derp[a-z0-9-]+\.tailscale\.com$`)
+
 func relayLines(dm *tailcfg.DERPMap)[]RelayLine{
  var out []RelayLine
  if dm==nil{return nil}
  for id,r:=range dm.Regions{
   if r==nil||id<=0||r.RegionID!=id||r.Avoid||r.NoMeasureNoHome{continue}
+  l:=RelayLine{ID:id,Code:r.RegionCode,Name:r.RegionName}
   for _,d:=range r.Nodes{
-   if d!=nil&&!d.STUNOnly&&(d.DERPPort==0||d.DERPPort==443)&&publicDERP.MatchString(d.HostName){
-    out=append(out,RelayLine{id,0,r.RegionCode,r.RegionName,d.HostName})
-    break
+   if d==nil||d.STUNOnly||d.DERPPort!=0&&d.DERPPort!=443||!publicDERP.MatchString(d.HostName){continue}
+   ep:=relayEndpoint{host:d.HostName}
+   for _,raw:=range []string{d.IPv4,d.IPv6}{
+    ip,err:=netip.ParseAddr(raw)
+    if err==nil&&ip.IsGlobalUnicast()&&!ip.Unmap().IsPrivate()&&ip.Zone()==""{
+     ep.addrs=append(ep.addrs,net.JoinHostPort(ip.String(),"443"))
+    }
    }
+   l.endpoints=append(l.endpoints,ep)
   }
+  l.Nodes=len(l.endpoints)
+  if l.Nodes>0{out=append(out,l)}
  }
  sort.Slice(out,func(i,j int)bool{return out[i].ID<out[j].ID})
  return out
 }
 
+// Race the official map addresses with system DNS. The URL and TLS server
+// name always remain the advertised hostname, including on IPv6-only links.
+func(ep relayEndpoint)dial(ctx context.Context,network,addr string)(net.Conn,error){
+ if addr!=ep.host+":443"{return nil,net.InvalidAddrError(addr)}
+ ctx,stop:=context.WithCancel(ctx)
+ defer stop()
+ type result struct{c net.Conn;e error}
+ done:=make(chan result)
+ for _,a:=range append([]string{addr},ep.addrs...){
+  go func(){
+   c,e:=(&net.Dialer{}).DialContext(ctx,network,a)
+   select{case done<-result{c,e}:case <-ctx.Done():if c!=nil{c.Close()}}
+  }()
+ }
+ for i:=0;i<=len(ep.addrs);i++{
+  select{
+  case <-ctx.Done():return nil,ctx.Err()
+  case r:=<-done:if r.e==nil||i==len(ep.addrs){return r.c,r.e}
+  }
+ }
+ return nil,context.Canceled
+}
+
+func measureEndpoint(ctx context.Context,ep relayEndpoint)int{
+ tr:=&http.Transport{DialContext:ep.dial,ForceAttemptHTTP2:true}
+ defer tr.CloseIdleConnections()
+ client:=&http.Client{Transport:tr,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ return sampleLine(ctx,client,ep.host)
+}
 func sampleLine(ctx context.Context,c *http.Client,host string)int{
- ctx,cancel:=context.WithTimeout(ctx,3500*time.Millisecond)
+ ctx,cancel:=context.WithTimeout(ctx,1900*time.Millisecond)
  defer cancel()
- // Warm TLS, then penalize jitter by taking the slower of two warm samples.
+ // Warm TLS, then measure one warm round trip.
  score:=1
- for i:=0;i<3;i++{
+ for i:=0;i<2;i++{
   req,err:=http.NewRequestWithContext(ctx,"GET","https://"+host+"/derp/latency-check",nil)
   if err!=nil{return -1}
   start:=time.Now()
@@ -57,36 +98,51 @@ func sampleLine(ctx context.Context,c *http.Client,host string)int{
  }
  return score
 }
-func testLines(ctx context.Context,lines []RelayLine){
- tr:=&http.Transport{MaxIdleConns:6,ForceAttemptHTTP2:true}
- defer tr.CloseIdleConnections()
- client:=&http.Client{Transport:tr,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
- jobs:=make(chan int,len(lines))
- for i:=range lines{jobs<-i}
+func testLines(ctx context.Context,rows []RelayLine){
+ scanLines(ctx,rows,measureEndpoint,func(){})
+}
+func scanLines(ctx context.Context,rows []RelayLine,measure func(context.Context,relayEndpoint)int,progress func()){
+ // Only the collector owns rows. Publish immutable snapshots while workers run.
+ type task struct{i int;ep relayEndpoint}
+ type result struct{i,ms int}
+ var todo []task
+ for j:=0;;j++{
+  before:=len(todo)
+  for i,l:=range rows{if j<len(l.endpoints){todo=append(todo,task{i,l.endpoints[j]})}}
+  if len(todo)==before{break}
+ }
+ jobs:=make(chan task,len(todo))
+ results:=make(chan result,len(todo))
+ for _,t:=range todo{jobs<-t}
  close(jobs)
- var wg sync.WaitGroup
- for range 5{
-  wg.Add(1)
+ for range min(8,len(todo)){
   go func(){
-   defer wg.Done()
-   for i:=range jobs{if ctx.Err()!=nil{return};lines[i].MS=sampleLine(ctx,client,lines[i].host)}
+   for t:=range jobs{
+    if ctx.Err()!=nil{return}
+    results<-result{t.i,measure(ctx,t.ep)}
+   }
   }()
  }
- wg.Wait()
- sort.SliceStable(lines,func(i,j int)bool{
-  a,b:=lines[i].MS,lines[j].MS
+ pending:=make([]int,len(rows))
+ for _,t:=range todo{pending[t.i]++}
+ for range todo{
+  select{
+  case <-ctx.Done():return
+  case r:=<-results:
+   pending[r.i]--
+   l:=&rows[r.i]
+   if r.ms>0&&(l.MS<=0||l.MS>r.ms){l.MS=r.ms}
+   if pending[r.i]==0&&l.MS==0{l.MS= -1}
+   progress()
+  }
+ }
+}
+func rankLines(rows []RelayLine){
+ sort.SliceStable(rows,func(i,j int)bool{
+  a,b:=rows[i].MS,rows[j].MS
   return a>0&&(b<=0||a<b)
  })
 }
-func betterLine(lines []RelayLine,home string)int{
- if len(lines)==0||lines[0].MS<=0{return 0}
- best:=lines[0]
- for _,v:=range lines{
-  if v.Code==home&&v.ID!=best.ID&&v.MS>0&&v.MS-best.MS>=30&&best.MS*5<=v.MS*4{return best.ID}
- }
- return 0
-}
-
 func preferLine(ctx context.Context,lc *local.Client,id int)error{
  ctx,stop:=context.WithTimeout(ctx,3*time.Second)
  defer stop()
@@ -94,141 +150,215 @@ func preferLine(ctx context.Context,lc *local.Client,id int)error{
  return lc.DebugAction(ctx,"restun")
 }
 
-// -1 refresh, -2 measure, 0 native automatic, positive = map ID.
-// -3 is an internal request after sustained slow probes, -4 a handoff.
+
+// Manual commands supersede an automatic comparison. Never interrupt the
+// desktop stream or apply a provisional preference to the following session.
 func(n *Node)Line(cmd int)bool{
  n.mu.Lock()
  defer n.mu.Unlock()
- if n.lineCmd==nil||n.info.LineBusy||cmd< -4{return false}
- if cmd< -2&&(n.info.ManualLine!=0||cmd== -3&&n.info.Route!="Relay"){return false}
+ if n.lineCmd==nil||cmd< -4{return false}
+ if n.info.LineBusy&&cmd== -2&&n.info.LineNotice=="scan"{return true}
+ if cmd< -2&&n.info.ManualLine!=0{return false}
+ if cmd== -3&&(n.info.Route!="Relay"||n.info.LineBusy||n.info.Comparing||time.Now().Before(n.nextCompare)){return false}
+ if n.info.LineBusy&&cmd!= -4{return false}
  select{
- case n.lineCmd<-cmd:n.info.LineBusy=true;n.info.LineError=false;return true
+ case n.lineCmd<-cmd:
+  if n.cancelCompare!=nil{n.cancelCompare()}
+  n.info.LineBusy=true;n.info.LineError=false;n.info.LineNotice=""
+  if cmd== -2||cmd== -3{n.info.LineNotice="scan"}
+  return true
  default:return false
  }
 }
+
+type frameReply struct{ms,size,w,h,q int}
+func(n *Node)ReportFrame(ticket,ms,size,w,h,q int){
+ n.mu.Lock();defer n.mu.Unlock()
+ if ticket==0||ticket!=n.info.FrameTicket||n.frameResult==nil{return}
+ select{case n.frameResult<-frameReply{ms,size,w,h,q}:default:}
+ n.info.FrameTicket=0
+}
+func(n *Node)frameSample(ctx context.Context,ch chan int,home string)(frameReply,bool){
+ n.mu.Lock()
+ if ctx.Err()!=nil||n.lineCmd!=ch||n.info.Route!="Relay"||n.info.HomeDERP!=home{n.mu.Unlock();return frameReply{},false}
+ result:=make(chan frameReply,1)
+ n.frameResult=result
+ n.frameSeq=n.frameSeq%1000000000+1
+ n.info.FrameTicket=n.frameSeq
+ n.mu.Unlock()
+ defer func(){
+  n.mu.Lock()
+  if n.frameResult==result{n.info.FrameTicket=0;n.frameResult=nil}
+  n.mu.Unlock()
+ }()
+ select{
+ case <-ctx.Done():
+ case <-time.After(12*time.Second):
+ case v:=<-result:
+  n.mu.Lock();defer n.mu.Unlock()
+  return v,v.ms>0&&v.size>0&&n.lineCmd==ch&&n.info.Route=="Relay"&&n.info.HomeDERP==home
+ }
+ return frameReply{},false
+}
+func comparableFrame(a,b frameReply)bool{
+ return a.w==b.w&&a.h==b.h&&a.q==b.q&&a.size>0&&b.size>0&&max(a.size,b.size)<=min(a.size,b.size)*5/4
+}
+func frameWins(old,next int)bool{return next>0&&next+25<=old&&next*10<=old*9}
+func(n *Node)stableHome(ctx context.Context,code string)bool{
+ ticks:=time.NewTicker(400*time.Millisecond);defer ticks.Stop()
+ limit:=time.NewTimer(8*time.Second);defer limit.Stop()
+ matches:=0
+ for{
+  select{
+  case <-ctx.Done():return false
+  case <-limit.C:return false
+  case <-ticks.C:
+   n.mu.Lock();home,route:=n.info.HomeDERP,n.info.Route;n.mu.Unlock()
+   if route=="Direct"{return false}
+   if route=="Relay"&&home==code{matches++}else{matches=0}
+   if matches>=5{return true}
+  }
+ }
+}
+
+func(n *Node)compareFrames(ctx context.Context,ch chan int,rows []RelayLine,home string,previous int,apply func(int)bool)string{
+ var ref frameReply
+ publish:=func(code string,ms int){
+  for i:=range rows{if rows[i].Code==code{rows[i].FrameMS=ms}}
+  n.mu.Lock()
+  if n.lineCmd==ch{n.info.Lines=append([]RelayLine(nil),rows...)}
+  n.mu.Unlock()
+ }
+ score:=func(code string)int{
+  worst:=0
+  for range 2{
+   v,ok:=n.frameSample(ctx,ch,code)
+   if !ok{return 0}
+   if ref.size==0{ref=v}
+   if !comparableFrame(ref,v){return 0}
+   worst=max(worst,v.ms)
+  }
+  publish(code,worst)
+  return worst
+ }
+ if home==""||len(rows)<2{return "unsupported"}
+ best:=score(home)
+ if best==0{return "unsupported"}
+ baseline:=best
+ winner,current,tried,valid:=previous,previous,0,0
+ for _,l:=range rows{
+  if ctx.Err()!=nil||tried>=2{break}
+  if l.Code==home||l.ID==previous{continue}
+  n.mu.Lock();relay:=n.info.Route=="Relay";n.mu.Unlock()
+  if !relay{break}
+  tried++
+  current=l.ID
+  if !apply(current)||!n.stableHome(ctx,l.Code){continue}
+  ms:=score(l.Code)
+  if ms>0{valid++}
+  if frameWins(baseline,ms)&&ms<best{best=ms;winner=current}
+ }
+ if ctx.Err()!=nil{winner=previous}
+ if current!=winner&&!apply(winner){return "switch"}
+ if valid==0{return "unchanged"}
+ return "compared"
+}
+
 func(n *Node)lineWorker(ctx context.Context,ch chan int){
  n.lineLock.Lock()
  defer n.lineLock.Unlock()
- var lc *local.Client
- var last time.Time
+ lc,err:=n.server.LocalClient()
  pinned:=0
  defer func(){
   if lc!=nil&&pinned!=0{preferLine(context.Background(),lc,0)}
   n.mu.Lock()
-  if n.lineCmd==ch{n.lineCmd=nil;n.info.LineBusy=false;n.info.ManualLine=0;n.info.PreferredLine=0}
+  if n.lineCmd==ch{n.lineCmd=nil;n.info.LineBusy=false;n.info.Comparing=false;n.info.ManualLine=0;n.info.PreferredLine=0;n.info.FrameTicket=0}
   n.mu.Unlock()
  }()
+ apply:=func(id int)bool{
+  if lc==nil||ctx.Err()!=nil{return false}
+  if preferLine(ctx,lc,id)!=nil{
+   if preferLine(context.Background(),lc,0)==nil{pinned=0}else{pinned=id}
+   return false
+  }
+  pinned=id
+  return true
+ }
  for{
   var cmd int
   select{case <-ctx.Done():return;case cmd=<-ch:}
   if ctx.Err()!=nil{return}
   n.mu.Lock()
-  manual,home:=n.info.ManualLine,n.info.HomeDERP
+  if cmd== -3{n.nextCompare=time.Now().Add(4*time.Minute)}
+  manual:=n.info.ManualLine
   n.mu.Unlock()
-  var rows []RelayLine
-  var trial lineTrial
-  ok:=func()bool{
-   var err error
-   lc,err=n.server.LocalClient()
-   if err!=nil{return false}
-   apply:=func(id int)bool{
-    if id>0{pinned=id}
-    if preferLine(ctx,lc,id)!=nil{
-     if preferLine(context.Background(),lc,0)==nil{pinned=0;manual=0}
-     return false
-    }
-    pinned=id
-    return true
-   }
-   if cmd==0||cmd== -4{
-    if cmd==0{last=time.Now()}
-    if !apply(0){return false}
-    manual=0
-    return true
-   }
-   if cmd== -3{
-    if pinned!=0&&time.Since(last)>=time.Minute{return apply(0)}
-    if time.Since(last)<3*time.Minute{return true}
-    last=time.Now()
-   }
-   limit,cancel:=context.WithTimeout(ctx,3*time.Second)
-   dm,err:=lc.CurrentDERPMap(limit)
+  notice:=""
+  if err!=nil{lc,err=n.server.LocalClient()}
+  if err!=nil{notice="map"}else if cmd==0||cmd== -4{
+   if !apply(0){notice="switch"}
+   manual=0
+  }else{
+   limit,cancel:=context.WithTimeout(ctx,2500*time.Millisecond)
+   dm,e:=lc.CurrentDERPMap(limit)
    cancel()
-   list:=relayLines(dm)
-   if err!=nil||len(list)==0{return false}
-   if cmd>0{
-    for _,l:=range list{if l.ID==cmd{
-     if !apply(cmd){return false}
-     manual=cmd
-     return true
-    }}
-    return false
-   }
-   // Limit automatic traffic on mobile networks. Manual tests include the entire list.
-   if cmd== -3{
-    switch home{
-    case "hkg","tok","sin","osa","tpe","sel","syd","blr","bkk":
-     shortlist:=make([]RelayLine,0,8)
-     for _,v:=range list{
-      if v.Code==home||v.Code=="hkg"||v.Code=="tok"||v.Code=="sin"||v.Code=="osa"||v.Code=="tpe"||v.Code=="sel"{shortlist=append(shortlist,v)}
+   rows:=relayLines(dm)
+   if e!=nil||len(rows)==0{notice="map"}else if cmd>0{
+    notice="switch"
+    for _,l:=range rows{if l.ID==cmd&&apply(cmd){manual=cmd;notice="";break}}
+    if pinned==0{manual=0}
+   }else{
+    publish:=func(){
+     n.mu.Lock()
+     if n.lineCmd==ch{n.info.Lines=append([]RelayLine(nil),rows...)}
+     n.mu.Unlock()
+    }
+    publish()
+    if cmd!= -1{
+     n.mu.Lock()
+     home:=n.info.HomeDERP
+     n.mu.Unlock()
+     // Probe the home and nearby public regions first, still include other regions.
+     priority:=func(l RelayLine)int{
+      if l.Code==home{return 0}
+      switch home{
+      case "hkg","tok","sin","osa","tpe","sel","bkk":
+       switch l.Code{case "hkg","tok","sin","osa","tpe","sel","bkk":return 1}
+      }
+      return 2
      }
-     if len(shortlist)>=2{list=shortlist}
+     sort.SliceStable(rows,func(i,j int)bool{return priority(rows[i])<priority(rows[j])})
+     limit,cancel=context.WithTimeout(ctx,6500*time.Millisecond)
+     scanLines(limit,rows,measureEndpoint,publish)
+     cancel()
+     rankLines(rows)
+     publish()
+     if rows[0].MS<=0{notice="https"}
+     n.mu.Lock()
+     if n.lineCmd!=ch||ctx.Err()!=nil{n.mu.Unlock();return}
+     n.nextCompare=time.Now().Add(4*time.Minute)
+     if manual==0&&n.info.Route=="Relay"&&len(ch)==0{
+      cmp,stop:=context.WithTimeout(ctx,65*time.Second)
+      n.cancelCompare=stop
+      n.info.LineBusy=false;n.info.Comparing=true
+      n.info.LineNotice=notice
+      home=n.info.HomeDERP
+      n.mu.Unlock()
+      notice=n.compareFrames(cmp,ch,rows,home,pinned,apply)
+      stop()
+      n.mu.Lock()
+      n.cancelCompare=nil
+     }
+     n.mu.Unlock()
     }
    }
-   rows=list
-   if cmd== -1{return true}
-   limit,stop:=context.WithTimeout(ctx,24*time.Second)
-   defer stop()
-   testLines(limit,rows)
-   n.mu.Lock()
-   baseline:=n.info.PathMS
-   eligible:=n.info.Route=="Relay"&&n.info.HomeDERP==home&&n.info.PathMS>=180
-   n.mu.Unlock()
-   if eligible&&manual==0&&ctx.Err()==nil{
-    if id:=betterLine(rows,home);id!=0{
-     if !apply(id){return false}
-     last=time.Now()
-     trial=lineTrial{start:last,baseline:baseline,code:rows[0].Code}
-     return true
-    }
-   }
-   return rows[0].MS>0
-  }()
+  }
   n.mu.Lock()
   if n.lineCmd==ch{
-   if rows!=nil{n.info.Lines=rows}
-   if manual!=0||pinned==0||!trial.start.IsZero(){n.trial=trial}
-   n.info.ManualLine=manual
-   n.info.PreferredLine=pinned
-   n.info.LineBusy=false
-   n.info.LineError=!ok
+   n.info.ManualLine=manual;n.info.PreferredLine=pinned
+   n.info.Comparing=false;n.info.LineBusy=len(ch)>0
+   if !n.info.LineBusy{n.info.LineNotice=notice;n.info.LineError=notice=="map"||notice=="switch"}
+   if cmd== -4{n.nextCompare=time.Time{};n.info.Lines=nil}
   }
   n.mu.Unlock()
- }
-}
-
-// A good local HTTPS score can still hide a poor cross-carrier path.
-// Check three subsequent peer probes, allowing time for the new home
-// to be announced. Never undo an explicit manual preference.
-type lineTrial struct{
- start time.Time
- baseline, count, wins int
- code string
-}
-func(t *lineTrial)done(now time.Time,home string,ms int)(bool,bool){
- if t.start.IsZero()||now.Sub(t.start)<5*time.Second{return false,false}
- if now.Sub(t.start)>=50*time.Second{return true,false}
- if home!=t.code{return false,false}
- t.count++
- if ms>0&&ms+20<=t.baseline&&ms*10<=9*t.baseline{t.wins++}
- return t.count>=3,t.wins>=2
-}
-func(n *Node)checkTrialLocked(){
- if n.info.LineBusy||n.lineCmd==nil||n.info.ManualLine!=0{return}
- if done,keep:=n.trial.done(time.Now(),n.info.HomeDERP,n.info.PathMS);done{
-  if !keep{
-   select{case n.lineCmd<- -4:n.info.LineBusy=true;default:return}
-  }
-  n.trial=lineTrial{}
  }
 }

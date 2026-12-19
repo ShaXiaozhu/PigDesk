@@ -118,6 +118,12 @@ func PigExchange(id C.int,value *C.char)*C.char{
 //export PigLine
 func PigLine(action C.int) C.int{
  lock.Lock();defer lock.Unlock()
- if node!=nil&&action>=-2&&node.Line(int(action)){return 1}
+ if node!=nil&&action>=-3&&node.Line(int(action)){return 1}
  return 0
+}
+
+//export PigFrame
+func PigFrame(ticket,ms,size,w,h,q C.int){
+ lock.Lock();defer lock.Unlock()
+ if node!=nil{node.ReportFrame(int(ticket),int(ms),int(size),int(w),int(h),int(q))}
 }

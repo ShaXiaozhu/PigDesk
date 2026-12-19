@@ -502,23 +502,51 @@ class _RemoteState extends State<_Remote>{
   int probeId=0,probeStart=-1,probeFirst=0,probeNext=0;
   bool measuring=false;
   Timer? probeTimeout;
-  bool get canMeasure=>ready&&reuseSupported&&adaptive&&!config.hardware&&clip==null&&
-      monitor&&probeStart<0&&clock.elapsedMilliseconds>=probeNext;
+  int lineTicket=0,lineQuality=0,lineScreen=0,slowFrames=0,slowReplies=0;
+  bool get frameCapable=>ready&&reuseSupported&&adaptive&&!config.hardware&&clip==null;
+  void lineTick(Map<String,dynamic> s){
+    final int ticket=s['FrameTicket']??0;
+    if(lineTicket!=0&&lineTicket!=ticket)endProbe(Msg.probeFail.text);
+    if(ticket==0||probeStart>=0)return;
+    if(!frameCapable||s['Route']!='Relay'){
+      _bridge?.frame(ticket,0,0,0,0,0);
+      return;
+    }
+    if(clock.elapsedMilliseconds<probeNext)return;
+    lineTicket=ticket;lineQuality=quality;lineScreen=config.screen;
+    beginFull();
+  }
+  void noteTransfer(int ms){
+    if(!frameCapable||lineTicket!=0||ms<280){slowFrames=0;return;}
+    if(++slowFrames>=2){
+      slowFrames=0;
+      _bridge?.line(-3);
+    }
+  }
+  bool get canMeasure=>frameCapable&&monitor&&probeStart<0&&clock.elapsedMilliseconds>=probeNext;
   void requestFull(){
-    if(!canMeasure)return;
+    if(canMeasure)beginFull();
+  }
+  void beginFull(){
     syncOptions();
     probeId=probeId%255+1;
     probeRoute=route;
-    fullResult=Msg.probeWait.text;
+    if(lineTicket==0)fullResult=Msg.probeWait.text;
     probeStart=clock.elapsedMicroseconds;
     probeNext=clock.elapsedMilliseconds+4000;
     writeOp(12,0xff00|probeId,25);
-    probeTimeout=Timer(const Duration(seconds:20),()=>endProbe(Msg.probeFail.text));
+    probeTimeout=Timer(Duration(seconds:lineTicket==0?20:8),()=>endProbe(Msg.probeFail.text));
   }
-  void endProbe(String result){
+  void endProbe(String result,{int ms=0,int bytes=0}){
     probeTimeout?.cancel();
     probeStart=-1;measuring=false;
-    fullResult=result;
+    if(lineTicket!=0){
+      final valid=frameCapable&&lineQuality==quality&&lineScreen==config.screen;
+      _bridge?.frame(lineTicket,valid?ms:0,bytes,config.width,config.height,lineQuality);
+      lineTicket=0;
+    }else{
+      fullResult=result;
+    }
   }
   Offset cursor=const Offset(.5,.5),origin=Offset.zero;
   final touches=<int>{};
@@ -632,7 +660,7 @@ class _RemoteState extends State<_Remote>{
     if(proof!=null)burst!.add(proof);
     final status=_bridge?.read();
     final path=status?['Route'];
-    final key=monitor&&!config.hardware?pathKey(status):'';
+    final key=pathKey(status);
     if(key!=samplePath){
       if(probeStart>=0)endProbe(Msg.probeFail.text);
       routeEpoch++;samplePath=key;lastFullFrame='';
@@ -652,7 +680,7 @@ class _RemoteState extends State<_Remote>{
     final screen=config.screen<<8|(config.custom?config.fps:0);
     final flags=(config.hardware?256:0)|(config.hide?512:0)|1024|
         (clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|
-        (monitor?8192:0)|(path=='Relay'?16384:0);
+        ((monitor||lineTicket!=0)?8192:0)|(path=='Relay'?16384:0);
     writeOp(12,screen,flags|(reuseSupported?63:pngSupported?31:bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
     if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);}
     if(proof!=null){
@@ -730,7 +758,11 @@ class _RemoteState extends State<_Remote>{
       if((await reader.take(1))[0]!=1){status=Msg.refused.text;return;}
       if(!mounted)return;
       ready=true;
-      ping=Timer.periodic(const Duration(seconds:2),(_)=>syncOptions());
+      ping=Timer.periodic(const Duration(milliseconds:500),(t){
+        final s=_bridge?.read();
+        if(s!=null)lineTick(s);
+        if(t.tick%4==0)syncOptions();
+      });
       while(mounted){
         final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
         var kind=header>>24;
@@ -803,12 +835,13 @@ class _RemoteState extends State<_Remote>{
               final now=pathKey(_bridge?.read());
               endProbe(now==samplePath
                 ? '$probeRoute · ${w}×$h · ${(bandBytes/1024).toStringAsFixed(1)} KiB\n${Msg.probeStages.text}\n$probeFirst / $received / $done ms'
-                : Msg.probeFail.text);
+                : Msg.probeFail.text,ms:now==samplePath?done:0,bytes:bandBytes);
             }
             if(monitor){
               final span=(receivedUs-bandHeaderUs)/1000;
               lastFullFrame='${Msg.bandSpan.text} ${span.toStringAsFixed(1)} ms · ${(bandBytes/1024).toStringAsFixed(1)} KiB';
             }
+            if(!manual)noteTransfer((receivedUs-bandHeaderUs)~/1000);
             frameSubmitted(firstMs:firstPieceMs,receivedMs:receivedUs~/1000,
               series:manual||!monitor?null:'$samplePath · ${w}×$h · JPEG #$quality');
             meter.frame(bandCost/1000);
@@ -870,6 +903,10 @@ class _RemoteState extends State<_Remote>{
           }
           if(rtt!=null){
             meter.rtt=rtt;
+            // Detect queueing even when the first byte is late but the remaining bands arrive quickly.
+            if(frameCapable&&lineTicket==0&&rtt>=180){
+              if(++slowReplies>=3){slowReplies=0;_bridge?.line(-3);}
+            }else{slowReplies=0;}
             if(listen&&data[1]<=3)soundStatus=data[1];
           }
           continue;

@@ -2,6 +2,8 @@ package mesh
 
 import (
  "context"
+ "encoding/json"
+ "io"
  "net/netip"
  "net/http/httptest"
  "net/http"
@@ -102,11 +104,6 @@ func TestRelayLineChoice(t *testing.T){
  }
  rows:=relayLines(dm)
  if len(rows)!=2{t.Fatal(rows)}
- rows[0].Code="tok";rows[1].Code="nyc"
- rows[0].MS=70;rows[1].MS=200
- if betterLine(rows,"nyc")!=1||betterLine(rows,"tok")!=0||betterLine(rows,"")!=0{t.Fatal(rows)}
- rows[1].MS=90
- if betterLine(rows,"nyc")!=0{t.Fatal("jitter")}
  n:=Node{lineCmd:make(chan int,1),info:Info{Route:"Relay",ManualLine:1}}
  if n.Line(-3)||!n.Line(0)||n.Line(0){t.Fatal("manual override or busy")}
  if os.Getenv("PIGDESK_LAB")=="1"{
@@ -116,17 +113,66 @@ func TestRelayLineChoice(t *testing.T){
 }
 
 func TestRelayTrial(t *testing.T){
- now:=time.Now()
- for _,tc:=range []struct{samples []int;keep bool}{
-  {[]int{120,450,190},true},{[]int{399,398,360},false},{[]int{0,0,1},false},
- }{
-  trial:=lineTrial{start:now,baseline:400,code:"tok"}
-  if done,_:=trial.done(now,"tok",50);done||trial.count!=0{t.Fatal("early")}
-  for i,ms:=range tc.samples{
-   done,keep:=trial.done(now.Add(time.Duration(7+i)*time.Second),"tok",ms)
-   if done!=(i==2)||done&&keep!=tc.keep{t.Fatal(tc)}
+ if !frameWins(500,340)||frameWins(500,480)||frameWins(1000,940)||frameWins(500,0){t.Fatal("margin")}
+ a:=frameReply{300,100000,1920,1080,2}
+ b:=a;b.size=70000
+ if comparableFrame(a,b){t.Fatal("smaller payload")}
+ b=a;b.q++
+ if comparableFrame(a,b){t.Fatal("quality")}
+ // The fastest HTTPS region loses to a slower local region on complete frames.
+ rows:=[]RelayLine{{ID:1,Code:"a",MS:5},{ID:2,Code:"b",MS:75},{ID:3,Code:"c",MS:120}}
+ ch:=make(chan int,1)
+ n:=Node{lineCmd:ch,info:Info{HomeDERP:"c",Route:"Relay"}}
+ ctx,stop:=context.WithTimeout(context.Background(),9*time.Second);defer stop()
+ go func(){
+  ticker:=time.NewTicker(5*time.Millisecond);defer ticker.Stop()
+  for{
+   select{case <-ctx.Done():return;case <-ticker.C:}
+   n.mu.Lock();id,home:=n.info.FrameTicket,n.info.HomeDERP;n.mu.Unlock()
+   if id==0{continue}
+   n.ReportFrame(id+1,1,100000,1920,1080,2)
+   n.ReportFrame(id,map[string]int{"a":800,"b":250,"c":550}[home],100000,1920,1080,2)
   }
+ }()
+ picked:=0
+ apply:=func(id int)bool{
+  n.mu.Lock();defer n.mu.Unlock()
+  picked=id
+  n.info.HomeDERP=map[int]string{0:"c",1:"a",2:"b"}[id]
+  return true
  }
- trial:=lineTrial{start:now,baseline:400,code:"tok"}
- if done,keep:=trial.done(now.Add(time.Minute),"sin",60);!done||keep{t.Fatal("no switch")}
+ if n.compareFrames(ctx,ch,rows,"c",0,apply)!="compared"||picked!=2||rows[0].FrameMS!=800||rows[1].FrameMS!=250{t.Fatal(picked,rows)}
+ t.Log("full-frame winner b, local HTTPS winner a")
+}
+func TestRelayPartialScan(t *testing.T){
+ rows:=[]RelayLine{{ID:1,endpoints:[]relayEndpoint{{host:"dead"},{host:"alternate"}}},{ID:2,endpoints:[]relayEndpoint{{host:"slow"}}}}
+ ctx,cancel:=context.WithTimeout(context.Background(),200*time.Millisecond);defer cancel()
+ progress:=0
+ scanLines(ctx,rows,func(ctx context.Context,ep relayEndpoint)int{
+  switch ep.host{case "dead":return -1;case "alternate":return 20}
+  <-ctx.Done();return -1
+ },func(){progress++})
+ if rows[0].MS!=20||progress<2{t.Fatal(rows,progress)}
+}
+
+func TestRelayOfficialMap(t *testing.T){
+ if os.Getenv("PIGDESK_LAB")!="1"{t.Skip()}
+ c:=http.Client{Timeout:6*time.Second}
+ res,err:=c.Get("https://login.tailscale.com/derpmap/default")
+ if err!=nil{t.Skip("official map unavailable")}
+ defer res.Body.Close()
+ if res.StatusCode!=200{t.Skip("map unavailable")}
+ var dm tailcfg.DERPMap
+ if err:=json.NewDecoder(io.LimitReader(res.Body,2<<20)).Decode(&dm);err!=nil{t.Fatal(err)}
+ rows:=relayLines(&dm)
+ if len(rows)==0{t.Fatal("no public regions")}
+ ctx,stop:=context.WithTimeout(context.Background(),6500*time.Millisecond);defer stop()
+ start:=time.Now()
+ first:=time.Duration(0)
+ scanLines(ctx,rows,measureEndpoint,func(){
+  if first==0{for _,l:=range rows{if l.MS>0{first=time.Since(start);break}}}
+ })
+ good,total:=0,0
+ for _,l:=range rows{if l.MS>0{good++};total+=l.Nodes}
+ t.Logf("official map regions=%d endpoints=%d reached=%d first=%v scan=%v",len(rows),total,good,first,time.Since(start))
 }
