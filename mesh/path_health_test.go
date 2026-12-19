@@ -248,3 +248,17 @@ func TestRelayAsymmetricHome(t *testing.T){
  defer n.mu.Unlock()
  if result!="compared"||n.info.PairRegion!=20||rows[0].FrameMS!=280{t.Fatal("missed paired home",result,rows)}
 }
+
+func TestRelayPacificCandidates(t *testing.T){
+ rows:=[]RelayLine{{Code:"lhr",MS:12},{Code:"par",MS:20},{Code:"mad",MS:25},{Code:"fra",MS:30},{Code:"sea",MS:120},{Code:"lax",MS:140},{Code:"sin",MS:145},{Code:"tok",MS:167},{Code:"hkg",MS:185}}
+ prioritizeForPath(rows,"lhr",true)
+ if rows[0].Code!="hkg"||rows[1].Code!="sin"||rows[2].Code!="sea"||rows[3].Code!="lhr"{t.Fatal(rows)}
+ dm:=&tailcfg.DERPMap{Regions:map[int]*tailcfg.DERPRegion{}}
+ for i,code:=range []string{"tok","sin","lax","sea","lhr"}{
+  id:=i+1
+  dm.Regions[id]=&tailcfg.DERPRegion{RegionID:id,RegionCode:code,Nodes:[]*tailcfg.DERPNode{{RegionID:id,HostName:"derp7e.tailscale.com"}}}
+  if allowedPair(dm,id)!=(i<4){t.Fatal(code)}
+  dm.Regions[id].Nodes[0].HostName="untrusted.invalid"
+  if allowedPair(dm,id){t.Fatal("unlisted endpoint")}
+ }
+}

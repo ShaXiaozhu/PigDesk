@@ -6,6 +6,7 @@ import(
  "encoding/json"
  "encoding/binary"
  "io"
+ "image"
  "net/http"
  "testing"
  "time"
@@ -20,8 +21,8 @@ import(
 // Called once by the opt-in public relay lab. No device identity, real
 // screen or production connection is used. Measure two complete 1080p
 // images after a warm echo on each selected official endpoint.
-func sampleRelay(ctx context.Context,ep relayEndpoint,frames [][]byte)([2]time.Duration,error){
- var times [2]time.Duration
+func sampleRelay(ctx context.Context,ep relayEndpoint,frames [][]byte)([4]time.Duration,error){
+ var times [4]time.Duration
  mon:=netmon.NewStatic()
  defer mon.Close()
  a,b:=labPeer{k:key.NewNode()},labPeer{k:key.NewNode()}
@@ -35,7 +36,7 @@ func sampleRelay(ctx context.Context,ep relayEndpoint,frames [][]byte)([2]time.D
  }
  stop:=context.AfterFunc(ctx,func(){a.client.Close();b.client.Close()})
  defer stop()
- for i:=-1;i<2;i++{
+ for i:=-1;i<len(frames);i++{
   start:=time.Now()
   q:=[]byte{byte(i+1)}
   if e:=a.send(q);e!=nil{return times,e}
@@ -73,14 +74,30 @@ func regionalLab(t *testing.T){
   frames=append(frames,sink.payload.Bytes())
   for j:=0;j<len(p.bands.pixels);j+=4{p.bands.pixels[j]^=255}
  }
+ // Alternate old and new payloads on one warm connection per region.
+ // Both use the same 48 px scroll, quality, framing and compression.
+ var pans [][]byte
+ before,after:=panSurface(0),panSurface(1)
+ for _,compact:=range []bool{false,true}{
+  var out bytes.Buffer
+  a:=tileAtlas{compact:compact}
+  if !a.scroll(&out,after,before,1920,1080,86,image.Rect(0,0,1920,1080),1920*1080){t.Fatal("pan")}
+  kind,packet:=w.pack(11,out.Bytes()[2:])
+  sink:=&wireSink{}
+  if e:=(&videoWriter{}).send(sink,kind,packet);e!=nil{t.Fatal(e)}
+  pans=append(pans,sink.payload.Bytes())
+ }
  for _,r:=range relayLines(&dm){
   if r.Code!="sin"&&r.Code!="tok"&&r.Code!="lax"&&r.Code!="sea"{continue}
-  for _,ep:=range r.endpoints[:min(2,len(r.endpoints))]{
+  for k,ep:=range r.endpoints[:min(2,len(r.endpoints))]{
    if ctx.Err()!=nil{return}
    limit,stop:=context.WithTimeout(ctx,6500*time.Millisecond)
-   pair,e:=sampleRelay(limit,ep,frames)
+   samples:=frames
+   if k==0{samples=append(samples,pans...)}
+   pair,e:=sampleRelay(limit,ep,samples)
    stop()
    if e!=nil{t.Log("regional sample unavailable",ep.host,e);continue}
+   if k==0{t.Logf("regional sample scroll %s bytes=%d -> %d ms=%d -> %d",r.Code,len(pans[0]),len(pans[1]),pair[2].Milliseconds(),pair[3].Milliseconds())}
    t.Logf("regional sample %s %s verified=%d+%d ms=%d,%d",r.Code,ep.host,len(frames[0]),len(frames[1]),pair[0].Milliseconds(),pair[1].Milliseconds())
   }
  }

@@ -104,7 +104,7 @@ enum Msg {
   noFrame('无法取得可比整帧。请确认两端已升级，开启低延迟自适应，使用软件解码并停止录屏。','無法取得可比整幀。請確認兩端已升級，開啟低延遲自適應，使用軟體解碼並停止錄影。','No comparable full frame. Update both apps, enable low-latency adaptive mode, use software decoding and stop recording.'),
   noSwitch('未确认候选节点切换或未取得可比整帧，已请求恢复原首选。','未確認候選節點切換或未取得可比整幀，已要求恢復原首選。','No confirmed switch or comparable frames. Requested the previous preference.'),
   frameCompared('首块和整帧均显示两次中较慢的一次，Δ 为整帧差值。综合整帧、首块及波动排序，整帧明显改善才切换。','首塊和整幀均顯示兩次中較慢的一次，Δ 為整幀差值。綜合整幀、首塊及波動排序，整幀明顯改善才切換。','First band and full frame show the slower of two results each. Δ is the full-frame gap. Ranking considers both times and jitter. Switching requires a clear full-frame improvement.'),
-  linesHint('HTTPS 只测本机到节点。自动模式比较实际整帧，直连优先。选择地区可指定接收首选，香港、台湾及大陆支持的区域会请求对端同步试用。实际路径可能不同。','HTTPS 只測本機到節點。自動模式比較實際整幀，直連優先。選擇地區可指定接收首選，香港、台灣及大陸支援的區域會請求對端同步試用。實際路徑可能不同。','HTTPS measures the local leg. Automatic mode compares complete frames and favors direct connections. Select a preferred receiving region. Supported Hong Kong, Taiwan and mainland China routes also request a peer trial. Actual paths may differ.'),
+  linesHint('HTTPS 只测本机到节点。自动模式比较实际整帧，直连优先。选择地区可指定接收首选，香港、东京、新加坡、洛杉矶、西雅图及受支持的大陆和台湾地区可请求对端同步试用。实际路径可能不同。','HTTPS 只測本機到節點。自動模式比較實際整幀，直連優先。選擇地區可指定接收首選，香港、東京、新加坡、洛杉磯、西雅圖及支援的大陸和台灣地區可請求對端同步試用。實際路徑可能不同。','HTTPS measures the local leg. Automatic mode compares complete frames and favors direct connections. Select a preferred receiving region. Hong Kong, Tokyo, Singapore, Los Angeles, Seattle and supported Taiwan and mainland China regions can request a matching peer trial. Actual paths may differ.'),
 
 
   scanCode("扫描电脑上的 PigDesk 二维码", "掃描電腦上的 PigDesk QR Code", "Scan the PigDesk QR code on your PC"),

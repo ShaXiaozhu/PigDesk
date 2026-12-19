@@ -62,6 +62,20 @@ func prioritizeForPath(rows []RelayLine,home string,longPath bool){
   copy(rows[at+1:j+1],rows[at:j])
   rows[at]=l;at++;placed++
  }
+ if !longPath{return}
+ // A local RTT ranking can hide the best cross-carrier return path.
+ // Reserve one slot per coast, keeping the faster region within each
+ // group first. Do not select a winner from these local samples.
+ for _,group:=range [][]string{{"tok","sin"},{"lax","sea"}}{
+  for j:=at;j<len(rows);j++{
+   l:=rows[j]
+   if l.Code==home||l.Code!=group[0]&&l.Code!=group[1]{continue}
+   if l.MS<0||l.MS>280{continue}
+   copy(rows[at+1:j+1],rows[at:j])
+   rows[at]=l;at++
+   break
+  }
+ }
 }
 func relayLines(dm *tailcfg.DERPMap)[]RelayLine{
  var out []RelayLine
@@ -308,7 +322,7 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
  n.mu.Lock()
  // The phone can already be on Hong Kong while the PC still uses
  // London. Compare the paired home against the original asymmetric path.
- pairHome:=previous==0&&nearby(home)&&n.info.ProbeRegion!=""&&n.info.ProbeRegion!=home
+ pairHome:=previous==0&&(nearby(home)||pacific(home))&&n.info.ProbeRegion!=""&&n.info.ProbeRegion!=home
  n.mu.Unlock()
  if pairHome{
   for i,l:=range rows{if l.Code==home{

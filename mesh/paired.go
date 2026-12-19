@@ -9,9 +9,13 @@ import(
 
 // The authenticated controller can suggest only a regional ID, never a
 // hostname. Each host independently checks its own current network map.
+func pacific(code string)bool{
+ switch code{case "tok","sin","lax","sea":return true}
+ return false
+}
 func allowedPair(dm *tailcfg.DERPMap,id int)bool{
  if id<=0||id>999{return false}
- for _,l:=range relayLines(dm){if l.ID==id&&nearby(l.Code){return true}}
+ for _,l:=range relayLines(dm){if l.ID==id&&(nearby(l.Code)||pacific(l.Code)&&len(l.endpoints)>0){return true}}
  return false
 }
 
