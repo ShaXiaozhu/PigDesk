@@ -13,8 +13,9 @@ import (
 
 // The raw surface stays owned by captureState until the synchronous writer
 // finishes. Every band starts on a JPEG MCU boundary. One ACK per image.
-type bandFrame struct{ dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
+type bandFrame struct{ sparse bool; dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
+ sparse sparseWriter
  packet []byte
  spare *relayWriter
  flat,legacy,predict flatPNG
@@ -87,7 +88,7 @@ type encodedBand struct{
  err error
 }
 
-func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
+func(r *relayWriter)standardBand(img *image.RGBA,p video,y,rows int)encodedBand{
   end:=min(p.height,y+rows)
   if p.height-end<16{end=p.height}
   start:=time.Now()

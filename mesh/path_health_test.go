@@ -113,6 +113,7 @@ func TestRelayLineChoice(t *testing.T){
 }
 
 func TestRelayTrial(t *testing.T){
+ if routeCost(50,190)<=routeCost(195,200){t.Fatal("unstable result won")}
  if !frameWins(500,340)||frameWins(500,480)||frameWins(1000,940)||frameWins(500,0){t.Fatal("margin")}
  a:=frameReply{300,100000,1920,1080,2}
  b:=a;b.size=70000
@@ -120,10 +121,10 @@ func TestRelayTrial(t *testing.T){
  b=a;b.q++
  if comparableFrame(a,b){t.Fatal("quality")}
  // The fastest HTTPS region loses to a slower local region on complete frames.
- rows:=[]RelayLine{{ID:1,Code:"a",MS:5},{ID:2,Code:"b",MS:75},{ID:3,Code:"c",MS:120}}
+ rows:=[]RelayLine{{ID:1,Code:"a",MS:5},{ID:2,Code:"b",MS:75},{ID:3,Code:"c",MS:120},{ID:4,Code:"d",MS:130},{ID:5,Code:"e",MS:140}}
  ch:=make(chan int,1)
  n:=Node{lineCmd:ch,info:Info{HomeDERP:"c",Route:"Relay"}}
- ctx,stop:=context.WithTimeout(context.Background(),9*time.Second);defer stop()
+ ctx,stop:=context.WithTimeout(context.Background(),16*time.Second);defer stop()
  go func(){
   ticker:=time.NewTicker(5*time.Millisecond);defer ticker.Stop()
   for{
@@ -131,18 +132,18 @@ func TestRelayTrial(t *testing.T){
    n.mu.Lock();id,home:=n.info.FrameTicket,n.info.HomeDERP;n.mu.Unlock()
    if id==0{continue}
    n.ReportFrame(id+1,1,100000,1920,1080,2)
-   n.ReportFrame(id,map[string]int{"a":800,"b":250,"c":550}[home],100000,1920,1080,2)
+   n.ReportFrame(id,map[string]int{"a":800,"b":250,"c":550,"d":210,"e":180}[home],100000,1920,1080,2)
   }
  }()
  picked:=0
  apply:=func(id int)bool{
   n.mu.Lock();defer n.mu.Unlock()
   picked=id
-  n.info.HomeDERP=map[int]string{0:"c",1:"a",2:"b"}[id]
+  n.info.HomeDERP=map[int]string{0:"c",1:"a",2:"b",4:"d",5:"e"}[id]
   return true
  }
- if n.compareFrames(ctx,ch,rows,"c",0,apply)!="compared"||picked!=2||rows[0].FrameMS!=800||rows[1].FrameMS!=250{t.Fatal(picked,rows)}
- t.Log("full-frame winner b, local HTTPS winner a")
+ if n.compareFrames(ctx,ch,rows,"c",0,apply)!="compared"||picked!=5||rows[0].FrameMS!=800||rows[1].FrameMS!=250{t.Fatal(picked,rows)}
+ t.Log("full-frame winner e (fourth candidate), local HTTPS winner a")
 }
 func TestRelayPartialScan(t *testing.T){
  rows:=[]RelayLine{{ID:1,endpoints:[]relayEndpoint{{host:"dead"},{host:"alternate"}}},{ID:2,endpoints:[]relayEndpoint{{host:"slow"}}}}

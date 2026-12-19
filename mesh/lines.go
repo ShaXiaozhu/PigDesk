@@ -22,7 +22,7 @@ type relayEndpoint struct{ host string; addrs []string }
 type RelayLine struct{
  ID,MS int
  Code,Name string
- Nodes,FrameMS int
+ Nodes,FrameMS,Jitter int
  endpoints []relayEndpoint
 }
 var publicDERP=regexp.MustCompile(`^derp[a-z0-9-]+\.tailscale\.com$`)
@@ -156,10 +156,15 @@ func preferLine(ctx context.Context,lc *local.Client,id int)error{
 func(n *Node)Line(cmd int)bool{
  n.mu.Lock()
  defer n.mu.Unlock()
+ if cmd== -5{
+  n.lastInput=time.Now()
+  if n.cancelCompare!=nil{n.cancelCompare()}
+  return true
+ }
  if n.lineCmd==nil||cmd< -4{return false}
  if n.info.LineBusy&&cmd== -2&&n.info.LineNotice=="scan"{return true}
  if cmd< -2&&n.info.ManualLine!=0{return false}
- if cmd== -3&&(n.info.Route!="Relay"||n.info.LineBusy||n.info.Comparing||time.Now().Before(n.nextCompare)){return false}
+ if cmd== -3&&(time.Since(n.lastInput)<3*time.Second||n.info.Route!="Relay"||n.info.LineBusy||n.info.Comparing||time.Now().Before(n.nextCompare)){return false}
  if n.info.LineBusy&&cmd!= -4{return false}
  select{
  case n.lineCmd<-cmd:
@@ -193,7 +198,7 @@ func(n *Node)frameSample(ctx context.Context,ch chan int,home string)(frameReply
  }()
  select{
  case <-ctx.Done():
- case <-time.After(12*time.Second):
+ case <-time.After(24*time.Second):
  case v:=<-result:
   n.mu.Lock();defer n.mu.Unlock()
   return v,v.ms>0&&v.size>0&&n.lineCmd==ch&&n.info.Route=="Relay"&&n.info.HomeDERP==home
@@ -222,48 +227,57 @@ func(n *Node)stableHome(ctx context.Context,code string)bool{
 }
 
 func(n *Node)compareFrames(ctx context.Context,ch chan int,rows []RelayLine,home string,previous int,apply func(int)bool)string{
+ return n.compareRoutes(ctx,ch,rows,home,previous,apply,len(rows))
+}
+
+// Compare actual decode-ready times. Penalize jitter as well as slow tails.
+// A region that misses either complete frame cannot displace a measured winner.
+func routeCost(a,b int)int{return max(a,b)+(max(a,b)-min(a,b))/2}
+func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home string,previous int,apply func(int)bool,limit int)string{
  var ref frameReply
- publish:=func(code string,ms int){
-  for i:=range rows{if rows[i].Code==code{rows[i].FrameMS=ms}}
+ score:=func(code string)(int,int){
+  var times [2]int
+  for i:=range times{
+   v,ok:=n.frameSample(ctx,ch,code)
+   if !ok{return 0,0}
+   if ref.size==0{ref=v}
+   if !comparableFrame(ref,v){return 0,0}
+   times[i]=v.ms
+  }
+  worst:=max(times[0],times[1])
+  for i:=range rows{if rows[i].Code==code{
+   rows[i].FrameMS=worst;rows[i].Jitter=worst-min(times[0],times[1])
+  }}
   n.mu.Lock()
   if n.lineCmd==ch{n.info.Lines=append([]RelayLine(nil),rows...)}
   n.mu.Unlock()
- }
- score:=func(code string)int{
-  worst:=0
-  for range 2{
-   v,ok:=n.frameSample(ctx,ch,code)
-   if !ok{return 0}
-   if ref.size==0{ref=v}
-   if !comparableFrame(ref,v){return 0}
-   worst=max(worst,v.ms)
-  }
-  publish(code,worst)
-  return worst
+  return worst,routeCost(times[0],times[1])
  }
  if home==""||len(rows)<2{return "unsupported"}
- best:=score(home)
- if best==0{return "unsupported"}
- baseline:=best
+ baseline,best:=score(home)
+ if baseline==0{return "unsupported"}
  winner,current,tried,valid:=previous,previous,0,0
  for _,l:=range rows{
-  if ctx.Err()!=nil||tried>=2{break}
+  if ctx.Err()!=nil||tried>=limit{break}
   if l.Code==home||l.ID==previous{continue}
-  n.mu.Lock();relay:=n.info.Route=="Relay";n.mu.Unlock()
+  n.mu.Lock()
+  relay:=n.info.Route=="Relay"&&n.lineCmd==ch
+  if relay{n.info.LineTried=tried+1}
+  n.mu.Unlock()
   if !relay{break}
   tried++
   current=l.ID
   if !apply(current)||!n.stableHome(ctx,l.Code){continue}
-  ms:=score(l.Code)
+  ms,cost:=score(l.Code)
   if ms>0{valid++}
-  if frameWins(baseline,ms)&&ms<best{best=ms;winner=current}
+  if frameWins(baseline,ms)&&cost<best{best=cost;winner=current}
  }
- if ctx.Err()!=nil{winner=previous}
+ // A budget or an interaction should preserve completed wins. No
+ // incomplete sample is allowed to count, even if it arrived quickly.
  if current!=winner&&!apply(winner){return "switch"}
  if valid==0{return "unchanged"}
  return "compared"
 }
-
 func(n *Node)lineWorker(ctx context.Context,ch chan int){
  n.lineLock.Lock()
  defer n.lineLock.Unlock()
@@ -336,14 +350,17 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
      n.mu.Lock()
      if n.lineCmd!=ch||ctx.Err()!=nil{n.mu.Unlock();return}
      n.nextCompare=time.Now().Add(4*time.Minute)
-     if manual==0&&n.info.Route=="Relay"&&len(ch)==0{
-      cmp,stop:=context.WithTimeout(ctx,65*time.Second)
+     if manual==0&&n.info.Route=="Relay"&&len(ch)==0&&(cmd== -2||time.Since(n.lastInput)>=3*time.Second){
+      budget,count:=4*time.Minute,len(rows)-1
+      if cmd== -3{budget,count=100*time.Second,min(6,count)}
+      n.info.LineTried,n.info.LineTotal=0,count
+      cmp,stop:=context.WithTimeout(ctx,budget)
       n.cancelCompare=stop
       n.info.LineBusy=false;n.info.Comparing=true
       n.info.LineNotice=notice
       home=n.info.HomeDERP
       n.mu.Unlock()
-      notice=n.compareFrames(cmp,ch,rows,home,pinned,apply)
+      notice=n.compareRoutes(cmp,ch,rows,home,pinned,apply,count)
       stop()
       n.mu.Lock()
       n.cancelCompare=nil
