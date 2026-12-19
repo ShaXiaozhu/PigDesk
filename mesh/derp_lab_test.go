@@ -19,7 +19,7 @@ import (
 )
 
 // Test-only pair with fresh node identities, no user tailnet, no real
-// desktop. Bound the relay workload to five synthetic 1080p frames.
+// desktop. Bound the relay workload to nine synthetic 1080p frames.
 type labPeer struct{
  k key.NodePrivate
  remote key.NodePublic
@@ -80,9 +80,19 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
  p:=editorVideo()
  var w,old relayWriter
  if _,err=conn.Write([]byte{1});err!=nil{return}
- for i:=0;i<5;i++{
+ for i:=0;i<9;i++{
   var req [1]byte
   if _,err=io.ReadFull(conn,req[:]);err!=nil{return}
+  if i>=5{
+   p.bands.prior=append([]byte(nil),p.bands.pixels...)
+   p.bands.reuse,p.bands.narrow=true,true
+   // Alternate the same two surfaces. Each revision sees both transitions.
+   for y:=0;y<1080;y++{
+    left,right:=0,1920
+    if y>=288&&y<720{left,right=32,64}
+    for x:=left;x<right;x++{p.bands.pixels[(y*1920+x)*4]^=32}
+   }
+  }
   stamp:=time.Now()
   if err=a.send([]byte{byte(i)});err!=nil{t.Log("Tokyo relay send",err);return}
   incoming,e:=b.read()
@@ -91,7 +101,7 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
   sink:=&labStream{peer:b}
   encode:=w.bands
   label:="148"
-  if i==1||i==4{encode=old.baselineBands;label="147"}
+  if i==1||i==4||i==5||i==8{encode=old.baselineBands;label="147"}
   if i==0{label="warmup"}
   var received bytes.Buffer
   result:=make(chan error,1)

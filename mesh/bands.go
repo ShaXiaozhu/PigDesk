@@ -16,7 +16,7 @@ import (
 type bandFrame struct{ pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
  spare *relayWriter
- flat flatPNG
+ flat,legacy flatPNG
  lossless screenPNG
  jpeg,packed bytes.Buffer
  compressor *zlib.Writer
@@ -152,8 +152,14 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   if flat!=nil{raw=<-flat}else if y!=0&&p.screenPNG&&!r.lossless.indexed&&flatScreen(strip){
    raw=r.flat.encode(strip,r.jpeg.Bytes()[:2])
   }
-  if raw!=nil{
-   if len(raw)*100<=len(data)*94{kind,data=12,raw}
+  if raw!=nil&&len(raw)*100<=len(data)*94{
+   kind,data=12,raw
+  }else if raw!=nil&&!r.lossless.indexed&&(kind!=12||data[2]!=0x89){
+   // Deflate levels are not monotonic. Never displace a lossless
+   // v147 result with JPEG just because a denser search missed it.
+   if r.legacy.z==nil{r.legacy.z,_=zlib.NewWriterLevel(&r.legacy.out,3)}
+   prev:=r.legacy.encode(strip,r.jpeg.Bytes()[:2])
+   if prev!=nil&&len(prev)*100<=len(data)*94{kind,data=12,prev}
   }
   return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
 }

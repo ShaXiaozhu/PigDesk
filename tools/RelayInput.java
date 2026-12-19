@@ -59,7 +59,7 @@ public class RelayInput {
    }
    int[] frame=new int[1920*1080];
    int[][] reference=new int[4][];
-   for(int pass=0;pass<(live?5:15);pass++){
+   for(int pass=0;pass<(live?9:15);pass++){
     int y=0,total=0;
     long start=System.nanoTime(),first=0,last=0,cpu=0;
     s.getOutputStream().write(1);
@@ -84,7 +84,7 @@ public class RelayInput {
       continue;
      }
      if(kind==17){
-      if(pass!=14||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("crop order");
+      if(!(pass==14||live&&(pass==6||pass==7))||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("crop order");
       int x=(data[2]&255)*256+(data[3]&255);
       Bitmap tile=BitmapFactory.decodeByteArray(data,4,data.length-4);
       if(tile==null||x!=32||tile.getWidth()!=32||tile.getHeight()!=144)throw new IOException("crop geometry");
@@ -103,7 +103,7 @@ public class RelayInput {
      cpu+=System.nanoTime()-last;
     }
     if(y!=1080)throw new IOException("height");
-    if(pass>=5&&pass<9)reference[pass-5]=frame.clone();
+    if(!live&&pass>=5&&pass<9)reference[pass-5]=frame.clone();
     if(pass==14){for(int j=288;j<720;j++)for(int i=32;i<64;i++)if(((frame[j*1920+i]>>16)&255)!=214)throw new IOException("crop pixel");}
     if(pass>=9&&pass<13&&!Arrays.equals(reference[pass-9],frame))throw new IOException("reconstructed frame changed");
     System.out.println((live?"Tokyo relay Android pass=":"Editor ADB 4Mbps+140ms pass=")+pass+" bytes="+total+" first="+(first-start)/1000000+" received="+(last-start)/1000000+" ready="+(System.nanoTime()-start)/1000000+" decode="+cpu/1000000);
