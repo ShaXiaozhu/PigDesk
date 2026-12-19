@@ -624,7 +624,11 @@ class _RemoteState extends State<_Remote>{
     if(monitor){
       route=path=='Direct'?Msg.direct.text:path=='Relay'?Msg.relay.text:Msg.pending.text;
       final ms=status?['PathMS'];
-      if(ms is int&&ms>0)route+=' · ${Msg.pathProbe.text} $ms ms';
+      if(ms is int&&ms>0){
+        final region=status?['ProbeRegion'];
+        final label=path=='Relay'&&region is String&&region.isNotEmpty?' DERP $region':'';
+        route+=' · ${Msg.pathProbe.text}$label $ms ms';
+      }
     }
     final stamp=probes.start(clock.elapsedMilliseconds);
     writeOp(11,config.w,config.h);
