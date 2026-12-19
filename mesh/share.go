@@ -428,9 +428,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if preview&&p.scroll{p.deferred=&deferred}
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
   p.screenPNG=compact&&lossless&&(ink||guard.level>0||frame==0)
-  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
+  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{lead:ink,ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
   if probe!=0{
-   p.bands=&bandFrame{ink:ink,force:true}
+   p.bands=&bandFrame{lead:ink,ink:ink,force:true}
   }
   if sparse&&p.bands!=nil&&!mustFinish&&prev!=""&&window.count==0&&p.deferred==nil{
    p.bands.stale=func()bool{

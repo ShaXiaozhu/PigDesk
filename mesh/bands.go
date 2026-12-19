@@ -57,7 +57,9 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
  // A smaller first packet can leave while the second lane encodes
  // the remainder of the first two strips. Keep later boundaries intact.
  first:=rows
- if p.bands.lead&&rows>96&&rows<=240&&(!p.bands.reuse||p.bands.force){
+ // The rebalanced second strip can overlap both original damage bits.
+ // Retain canonical boundaries whenever either carries a patch.
+ if p.bands.lead&&rows>96&&rows<=240&&(!p.bands.reuse||p.bands.force||p.bands.dirty&3==0){
   first=96
  }
  launch:=func(i,y int){

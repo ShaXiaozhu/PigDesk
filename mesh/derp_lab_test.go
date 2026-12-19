@@ -5,6 +5,9 @@ import (
  "context"
  "encoding/binary"
  "fmt"
+ "net/http"
+ "encoding/json"
+ "tailscale.com/tailcfg"
  "io"
  "net"
  "os"
@@ -19,7 +22,7 @@ import (
 )
 
 // Test-only pair with fresh node identities, no user tailnet, no real
-// desktop. Bound the relay workload to 34 synthetic 1080p frames.
+// desktop. Bound the relay workload to 41 synthetic 1080p frames.
 type labPeer struct{
  k key.NodePrivate
  remote key.NodePublic
@@ -67,6 +70,20 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
  if os.Getenv("PIGDESK_LIVE_LAB")!="1"{return}
  ctx,cancel:=context.WithTimeout(context.Background(),25*time.Second)
  defer cancel()
+ if region=="HKG"{
+  count=7
+  url=""
+  client:=http.Client{Timeout:4*time.Second}
+  res,e:=client.Get("https://login.tailscale.com/derpmap/default")
+  if e!=nil{t.Log("HKG relay unavailable");return}
+  defer res.Body.Close()
+  var dm tailcfg.DERPMap
+  if json.NewDecoder(io.LimitReader(res.Body,2<<20)).Decode(&dm)!=nil{return}
+  for _,l:=range relayLines(&dm){
+   if l.Code=="hkg"&&len(l.endpoints)>0{url="https://"+l.endpoints[0].host+"/derp";break}
+  }
+  if url==""{t.Log("HKG relay unavailable");return}
+ }
  mon:=netmon.NewStatic()
  defer mon.Close()
  a,b:=labPeer{k:key.NewNode()},labPeer{k:key.NewNode()}
