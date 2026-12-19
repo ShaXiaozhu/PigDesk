@@ -59,8 +59,8 @@ public class RelayInput {
    }
    int[] frame=new int[1920*1080];
    int[][] reference=new int[4][];
-   for(int pass=0;pass<(live?13:15);pass++){
-    if(live&&pass>=9)frame[0]&=0xff00ffff;
+   for(int pass=0;pass<(live?17:15);pass++){
+    if(live&&pass>=9&&pass<=12)frame[0]&=0xff00ffff;
     int y=0,total=0;
     long start=System.nanoTime(),first=0,last=0,cpu=0;
     s.getOutputStream().write(1);
@@ -98,15 +98,15 @@ public class RelayInput {
      if(kind!=12||((data[0]&255)*256+(data[1]&255))!=y)throw new IOException("band order");
      Bitmap b=BitmapFactory.decodeByteArray(data,2,data.length-2);
      if(b==null||b.getWidth()!=1920)throw new IOException("invalid strip");
-     if(pass>=4&&(!live||pass>=9))b.getPixels(frame,y*1920,1920,0,0,1920,b.getHeight());
+     if(pass>=4&&(!live||pass>=9&&pass<=12))b.getPixels(frame,y*1920,1920,0,0,1920,b.getHeight());
      y+=b.getHeight();
      b.recycle();
      cpu+=System.nanoTime()-last;
     }
     if(y!=1080)throw new IOException("height");
     if(!live&&pass>=5&&pass<9)reference[pass-5]=frame.clone();
-    if(pass==14){for(int j=288;j<720;j++)for(int i=32;i<64;i++)if(((frame[j*1920+i]>>16)&255)!=214)throw new IOException("crop pixel");}
-    if(live&&pass>=9){
+    if(!live&&pass==14){for(int j=288;j<720;j++)for(int i=32;i<64;i++)if(((frame[j*1920+i]>>16)&255)!=214)throw new IOException("crop pixel");}
+    if(live&&pass>=9&&pass<=12){
      if(pass<=10)reference[pass-9]=frame.clone();
      else if(!Arrays.equals(reference[pass-11],frame))throw new AssertionError("post-patch mismatch");
     }
