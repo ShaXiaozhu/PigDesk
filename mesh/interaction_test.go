@@ -45,5 +45,6 @@ func TestAndroidInteraction(t *testing.T){
   },func(op byte,x,y uint16){if op==3{clicked.Store(true)}})
  }
  serveEditor(t,l)
- liveFrameProbe(t,l)
+ liveFrameProbe(t,l,"Tokyo")
+ liveFrameProbe(t,l,"NYC")
 }

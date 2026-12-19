@@ -49,18 +49,20 @@ public class RelayInput {
    }
   }
  }
- static void editor(boolean live)throws Exception{
+ static void editor(String region)throws Exception{
+  boolean live=!region.isEmpty();
   try(Socket s=new Socket("127.0.0.1",38746)){
    s.setSoTimeout(10000);
    DataInputStream in=new DataInputStream(s.getInputStream());
    if(live){
     s.setSoTimeout(34000);
-    if(in.read()!=1){System.out.println("Tokyo relay unavailable");return;}
+    if(in.read()!=1){System.out.println(region+" relay unavailable");return;}
    }
    int[] frame=new int[1920*1080];
    int[][] reference=new int[4][];
-   for(int pass=0;pass<(live?17:15);pass++){
+   for(int pass=0;pass<(live?(region.equals("NYC")?5:17):15);pass++){
     if(live&&pass>=9&&pass<=12)frame[0]&=0xff00ffff;
+    if(live&&in.read()!=2)throw new EOFException();
     int y=0,total=0;
     long start=System.nanoTime(),first=0,last=0,cpu=0;
     s.getOutputStream().write(1);
@@ -111,15 +113,15 @@ public class RelayInput {
      else if(!Arrays.equals(reference[pass-11],frame))throw new AssertionError("post-patch mismatch");
     }
     if(!live&&pass>=9&&pass<13&&!Arrays.equals(reference[pass-9],frame))throw new IOException("reconstructed frame changed");
-    System.out.println((live?"Tokyo relay Android pass=":"Editor ADB 4Mbps+140ms pass=")+pass+" bytes="+total+" first="+(first-start)/1000000+" received="+(last-start)/1000000+" ready="+(System.nanoTime()-start)/1000000+" decode="+cpu/1000000);
+    System.out.println((live?region+" relay Android pass=":"Editor ADB 4Mbps+140ms pass=")+pass+" bytes="+total+" first="+(first-start)/1000000+" received="+(last-start)/1000000+" ready="+(System.nanoTime()-start)/1000000+" decode="+cpu/1000000);
    }
   }
  }
  public static void main(String[] args)throws Exception{
   long[] times=new long[20];
   for(int i=0;i<times.length;i++)times[i]=sample();
-  editor(false);
-  try{editor(true);}catch(IOException e){System.out.println("Tokyo relay incomplete "+e);}
+  editor("");
+  for(String region:new String[]{"Tokyo","NYC"})try{editor(region);}catch(IOException e){System.out.println(region+" relay incomplete "+e);}
   Arrays.sort(times);
   if(times[10]>=500000)throw new AssertionError("input waiting for video credit");
   System.out.println("ADB synthetic click-to-decode us, delayed credit 560ms median="+(times[9]+times[10])/2+" p95="+times[18]);

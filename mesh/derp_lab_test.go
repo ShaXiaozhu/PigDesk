@@ -19,7 +19,7 @@ import (
 )
 
 // Test-only pair with fresh node identities, no user tailnet, no real
-// desktop. Bound the relay workload to seventeen synthetic 1080p frames.
+// desktop. Bound the relay workload to 22 synthetic 1080p frames.
 type labPeer struct{
  k key.NodePrivate
  remote key.NodePublic
@@ -56,7 +56,9 @@ func(s *labStream)Write(data []byte)(int,error){
  }
  return len(data),nil
 }
-func liveFrameProbe(t *testing.T,l *net.TCPListener){
+func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
+ url,count:="https://derp7e.tailscale.com/derp",17
+ if region=="NYC"{url,count="https://derp1f.tailscale.com/derp",5}
  l.SetDeadline(time.Now().Add(10*time.Second))
  conn,err:=l.Accept()
  if err!=nil{t.Fatal(err)}
@@ -70,10 +72,10 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
  a,b:=labPeer{k:key.NewNode()},labPeer{k:key.NewNode()}
  a.remote,b.remote=b.k.Public(),a.k.Public()
  for _,peer:=range []*labPeer{&a,&b}{
-  peer.client,err=derphttp.NewClient(peer.k,"https://derp7e.tailscale.com/derp",logger.Discard,mon)
-  if err!=nil{t.Log("Tokyo relay unavailable",err);return}
+  peer.client,err=derphttp.NewClient(peer.k,url,logger.Discard,mon)
+  if err!=nil{t.Log(region,"relay unavailable",err);return}
   defer peer.client.Close()
-  if err=peer.client.Connect(ctx);err!=nil{t.Log("Tokyo relay unavailable",err);return}
+  if err=peer.client.Connect(ctx);err!=nil{t.Log(region,"relay unavailable",err);return}
  }
  stop:=context.AfterFunc(ctx,func(){a.client.Close();b.client.Close()})
  defer stop()
@@ -86,7 +88,19 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
  }
  var warm relayWriter
  if _,err=conn.Write([]byte{1});err!=nil{return}
- for i:=0;i<17;i++{
+ for i:=0;i<count;i++{
+  // Time a small request and echo separately from encoding and ADB.
+  // The mobile timer only starts after the ready byte.
+  probe:=[]byte{0xea,byte(i)}
+  begin:=time.Now()
+  if e:=a.send(probe);e!=nil{return}
+  got,e:=b.read()
+  if e!=nil||!bytes.Equal(got,probe){return}
+  if e=b.send(got);e!=nil{return}
+  echo,e:=a.read()
+  if e!=nil||!bytes.Equal(echo,probe){return}
+  rtt:=time.Since(begin)
+  if _,e=conn.Write([]byte{2});e!=nil{return}
   var req [1]byte
   if _,err=io.ReadFull(conn,req[:]);err!=nil{return}
   if i>=5&&i<=12{
@@ -108,14 +122,15 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
   }
   if i==13{p=editorVideo()}
   stamp:=time.Now()
-  if err=a.send([]byte{byte(i)});err!=nil{t.Log("Tokyo relay send",err);return}
+  if err=a.send([]byte{byte(i)});err!=nil{t.Log(region,"relay send",err);return}
   incoming,e:=b.read()
-  if e!=nil||!bytes.Equal(incoming,[]byte{byte(i)}){t.Log("Tokyo relay request",e);return}
+  if e!=nil||!bytes.Equal(incoming,[]byte{byte(i)}){t.Log(region,"relay request",e);return}
   requestTime:=time.Since(stamp)
   sink:=&labStream{peer:b}
   encode:=w.bands
   label:="150"
   if i==1||i==4||i==5||i==8||i==9||i==12||i==14||i==15{encode=old.baselineBands;label="149"}
+  if region=="NYC"{encode=w.bands;label="150"}
   if i==0{label="warmup";encode=warm.bands}
   var received bytes.Buffer
   result:=make(chan error,1)
@@ -135,9 +150,9 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
   var end [4]byte
   binary.BigEndian.PutUint32(end[:],uint32(n))
   if e==nil{e=b.send(end[:])}
-  if e!=nil{a.client.Close();<-result;t.Log("Tokyo relay write",e);return}
-  if e=<-result;e!=nil{t.Log("Tokyo relay interrupted",e);return}
+  if e!=nil{a.client.Close();<-result;t.Log(region,"relay write",e);return}
+  if e=<-result;e!=nil{t.Log(region,"relay interrupted",e);return}
   if n!=received.Len()||!bytes.Equal(sink.payload.Bytes(),received.Bytes()){t.Fatal("relay mismatch")}
-  t.Logf("Tokyo relay version=%s request=%v frame=%d verified=%d elapsed=%v",label,requestTime,i,n,time.Since(stamp))
+  t.Logf("%s relay codec=%s rtt=%d request=%d frame=%d verified=%d elapsed=%d",region,label,rtt.Milliseconds(),requestTime.Milliseconds(),i,n,time.Since(stamp).Milliseconds())
  }
 }
