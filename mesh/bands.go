@@ -13,7 +13,7 @@ import (
 
 // The raw surface stays owned by captureState until the synchronous writer
 // finishes. Every band starts on a JPEG MCU boundary. One ACK per image.
-type bandFrame struct{ pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
+type bandFrame struct{ dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
  packet []byte
  spare *relayWriter
@@ -42,7 +42,7 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
  img:=&image.RGBA{Pix:p.bands.pixels,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
  // Bound decoder work on tall displays. Avoid a one-row final image.
  rows:=max(96,((p.height+127)/128)*16)
- // Give the first strip the CPU to itself, then overlap the remaining
+ // Start the first pair together on multi-core hosts. The remaining
  // pair of workers. Each lane owns its buffers through its ordered write.
  // On every error join the other lane before the GDI surface is reused.
  if r.spare==nil{r.spare=&relayWriter{}}
@@ -51,8 +51,10 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
  launch:=func(i,y int){
   go func(){ready[i]<-lanes[i].encodeBand(img,p,y,rows)}()
  }
+ parallel:=p.screenPNG&&runtime.GOMAXPROCS(0)>=4&&rows+16<=p.height
+ if parallel{launch(1,rows)}
  band:=r.encodeBand(img,p,0,rows)
- if band.end<p.height{launch(1,band.end)}
+ if !parallel&&band.end<p.height{launch(1,band.end)}
  total:=0
  var encodedUntil time.Time
  for i:=0;;i=1-i{
@@ -94,7 +96,7 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   strip:=img.SubImage(image.Rect(0,y,p.width,end)).(*image.RGBA)
   // The previous capture stays pinned until all workers have joined.
   // Compare every raw byte, including edge rows, before referencing it.
-  if p.bands.reuse&&!p.bands.force&&len(p.bands.prior)==len(img.Pix){
+  if p.bands.reuse&&!p.bands.force&&p.bands.dirty&(1<<uint(y/rows))==0&&len(p.bands.prior)==len(img.Pix){
    h:=end-y
    now,prior:=img.Pix[y*img.Stride:end*img.Stride],p.bands.prior[y*img.Stride:end*img.Stride]
    if bytes.Equal(now,prior){
@@ -125,11 +127,20 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
     return encodedBand{end:end,kind:12,data:predicted,started:start,finished:time.Now()}
    }
   }
+  // On multi-colour text a compact exact result can finish before
+  // a full JPEG plus a second PNG. Keep the palette path for icons.
+  var tried []byte
+  if p.screenPNG&&predicted==nil&&flatScreen(strip)&&r.lossless.exactPalette(strip)==nil{
+   tried=r.flat.encode(strip,[]byte{byte(y>>8),byte(y)})
+   if tried!=nil&&len(tried)*10<=p.width*(end-y){
+    return encodedBand{end:end,kind:12,data:tried,started:start,finished:time.Now()}
+   }
+  }
   // Race read-only encoders, never two frames. Each candidate must
   // finish before the capture buffer can be reused, including on error.
   var candidate,flat chan []byte
   if p.screenPNG&&runtime.GOMAXPROCS(0)>1&&flatScreen(strip){
-   if y!=0&&runtime.GOMAXPROCS(0)>=4{
+   if tried==nil&&y!=0&&runtime.GOMAXPROCS(0)>=4{
     flat=make(chan []byte,1)
     go func(){flat<-r.flat.encode(strip,[]byte{byte(y>>8),byte(y)})}()
    }
@@ -161,7 +172,7 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
    kind,data=12,better
   }
   var raw []byte
-  if flat!=nil{raw=<-flat}else if y!=0&&p.screenPNG&&!r.lossless.indexed&&flatScreen(strip){
+  if tried!=nil{raw=tried}else if flat!=nil{raw=<-flat}else if y!=0&&p.screenPNG&&!r.lossless.indexed&&flatScreen(strip){
    raw=r.flat.encode(strip,r.jpeg.Bytes()[:2])
   }
   if raw!=nil&&len(raw)*100<=len(data)*94{
@@ -190,4 +201,20 @@ func(r *relayWriter)sendBand(c net.Conn,wire *videoWriter,kind byte,data []byte)
  c.SetWriteDeadline(time.Now().Add(10*time.Second))
  _,err:=c.Write(b)
  return err
+}
+
+// A patch may have used JPEG or copied a scroll tile. Refresh every
+// intersected band before allowing that part of the image to be reused.
+// Mirror the sender's short final strip merge. The layout has <=8 bands.
+func touchedBands(height,top,bottom int)uint16{
+ if top<0||bottom<=top||bottom>height{return 0xffff}
+ rows:=max(96,((height+127)/128)*16)
+ var mask uint16
+ for y:=0;y<height;y+=rows{
+  end:=min(height,y+rows)
+  if height-end<16{end=height}
+  if y<bottom&&end>top{mask|=1<<uint(y/rows)}
+  if end==height{break}
+ }
+ return mask
 }

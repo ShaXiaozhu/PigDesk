@@ -13,10 +13,10 @@ func TestRelayProgressLimits(t *testing.T){
  var w frameWindow
  w.push(0,240*1024,true,now)
  g:=linkGuard{enabled:true,relay:true,level:2}
- n:=deliveryNotice{now.Add(400*time.Millisecond),65}
+ n:=deliveryNotice{now.Add(400*time.Millisecond),0,65}
  if g.advance(&w,n){t.Fatal("unbanded")}
  w.slots[0].banded=true
- for _,bad:=range []deliveryNotice{{now,65},{now.Add(time.Second),65},{n.at,200},{n.at,10},{n.at,0}}{
+ for _,bad:=range []deliveryNotice{{now,0,65},{now.Add(time.Second),0,65},{n.at,0,200},{n.at,0,10},{n.at,0,0}}{
   if g.advance(&w,bad){t.Fatal("accepted unsafe sample",bad)}
  }
  w.congested=true
@@ -34,6 +34,10 @@ func TestRelayProgressLimits(t *testing.T){
 // Keep the final ACK withheld. The identical stream must permit a second
 // real capture after progress but must not open an unbounded video window.
 func TestRelayProgressStream(t *testing.T){
+ t.Run("legacy",func(t *testing.T){progressStream(t,false)})
+ t.Run("long_path",func(t *testing.T){progressStream(t,true)})
+}
+func progressStream(t *testing.T,long bool){
  d,_:=screens()
  if len(d)>0&&(d[0].w!=1920||d[0].h!=1080){t.Skip("fixed 1080p fixture")}
  img:=editorFixture()
@@ -64,7 +68,12 @@ func TestRelayProgressStream(t *testing.T){
   if header>>24!=12&&header>>24!=13{continue}
   pieces++
   size+=len(data)+4
-  if pieces==5{
+  if long&&pieces==3{
+   time.Sleep(1718*time.Millisecond)
+   sent=time.Now()
+   if _,err:=b.Write([]byte{12,252,byte(size/2048),20,25});err!=nil{t.Fatal(err)}
+  }
+  if !long&&pieces==5{
    sent=time.Now()
    if _,err:=b.Write([]byte{12,253,byte(size/2048),0,25});err!=nil{t.Fatal(err)}
   }
@@ -74,4 +83,22 @@ func TestRelayProgressStream(t *testing.T){
   }
  }
  t.Fatal("no second frame")
+}
+
+func TestRelayLongPath(t *testing.T){
+ start:=time.Now()
+ g:=linkGuard{enabled:true,relay:true,level:3}
+ var w frameWindow
+ w.push(0,190870,true,start)
+ w.slots[0].banded=true
+ at:=start.Add(1718*time.Millisecond)
+ for _,bad:=range []deliveryNotice{{at,0,51},{at,90,51},{at,20,14},{at,10,120},{start.Add(7*time.Second),10,51}}{
+  if g.advance(&w,bad){t.Fatal("unsafe progress",bad)}
+ }
+ n:=deliveryNotice{at,30,51}
+ w.motion.cool=1
+ if g.advance(&w,n){t.Fatal("cooldown")}
+ w.motion.cool=0
+ if !g.advance(&w,n)||w.count!=1||g.advance(&w,n){t.Fatal("long path overlap")}
+ t.Log("1718 ms simulated progress, 120 ms receive span: one overlap, original ACK outstanding")
 }

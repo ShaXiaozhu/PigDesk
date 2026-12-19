@@ -5,6 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main(){
  test('one bounded progress report before the real ACK',(){
+   expect(timedBandProgress(288,432,1080,86016,119999),(42<<8)|30);
+   expect(timedBandProgress(432,576,1080,86016,120000),0);
+   expect(timedBandProgress(288,432,1080,86016,240001),0);
    expect(bandProgress(576,720,1080,113000),55);
    expect(bandProgress(720,864,1080,180000),0);
    expect(bandProgress(432,0,1080,113000),0);

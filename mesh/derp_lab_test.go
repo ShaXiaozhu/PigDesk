@@ -19,7 +19,7 @@ import (
 )
 
 // Test-only pair with fresh node identities, no user tailnet, no real
-// desktop. Bound the relay workload to nine synthetic 1080p frames.
+// desktop. Bound the relay workload to seventeen synthetic 1080p frames.
 type labPeer struct{
  k key.NodePrivate
  remote key.NodePublic
@@ -79,20 +79,34 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
  defer stop()
  p:=editorVideo()
  var w,old relayWriter
+ // Prime both encoders off-network. The relay warmup below uses a third
+ // writer so neither measured writer starts with a cold compression pool.
+ for _,encode:=range []func(net.Conn,*videoWriter,video)(int,error){old.baselineBands,w.bands}{
+  if _,e:=encode(&wireSink{},&videoWriter{},p);e!=nil{t.Fatal(e)}
+ }
+ var warm relayWriter
  if _,err=conn.Write([]byte{1});err!=nil{return}
- for i:=0;i<9;i++{
+ for i:=0;i<17;i++{
   var req [1]byte
   if _,err=io.ReadFull(conn,req[:]);err!=nil{return}
-  if i>=5{
+  if i>=5&&i<=12{
    p.bands.prior=append([]byte(nil),p.bands.pixels...)
    p.bands.reuse,p.bands.narrow=true,true
+   if i>=9{
+    // Model a small intervening patch to the first band. The patch is
+    // local test setup, excluded from the subsequent refresh measurement.
+    p.bands.prior[0]=0
+    p.bands.dirty=touchedBands(1080,0,16)
+    p.bands.reuse=i==10||i==11
+   }
    // Alternate the same two surfaces. Each revision sees both transitions.
    for y:=0;y<1080;y++{
     left,right:=0,1920
-    if y>=288&&y<720{left,right=32,64}
+    if y>=288&&y<720{if i>=9{continue};left,right=32,64}
     for x:=left;x<right;x++{p.bands.pixels[(y*1920+x)*4]^=32}
    }
   }
+  if i==13{p=editorVideo()}
   stamp:=time.Now()
   if err=a.send([]byte{byte(i)});err!=nil{t.Log("Tokyo relay send",err);return}
   incoming,e:=b.read()
@@ -100,9 +114,9 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener){
   requestTime:=time.Since(stamp)
   sink:=&labStream{peer:b}
   encode:=w.bands
-  label:="149"
-  if i==1||i==4||i==5||i==8{encode=old.baselineBands;label="148"}
-  if i==0{label="warmup"}
+  label:="150"
+  if i==1||i==4||i==5||i==8||i==9||i==12||i==14||i==15{encode=old.baselineBands;label="149"}
+  if i==0{label="warmup";encode=warm.bands}
   var received bytes.Buffer
   result:=make(chan error,1)
   go func(){
