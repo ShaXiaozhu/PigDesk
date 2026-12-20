@@ -17,6 +17,13 @@ def edit(p,old,new):
     s=p.read_text(encoding='utf8')
     assert old in s,old
     save(p,s.replace(old,new,1))
+def replace_fixture_once(s,old,new):
+    # A stale test seam must fail before a real session/Socket can start.
+    # Check the exact number of occurrences, not merely membership.
+    count=s.count(old)
+    if count!=1:
+        raise RuntimeError(f'Expected exactly one gesture fixture seam, found {count}: {old!r}')
+    return s.replace(old,new,1)
 root=Path('client')
 out=Path('bundle')
 out.mkdir(exist_ok=True)
@@ -82,13 +89,18 @@ Uint8List decodeFixture(Uint8List data)=>_jpegPixels(data);
 Widget prefsFixture()=>const _Preferences(true);
 Widget fixture()=>const _Remote('test','','PC','');
 """)
-    save(root/'lib/remote.dart',remote.replace("get desktopIme=>Platform.isWindows","get desktopIme=>windowsInputTest").replace("get mobileIme=>Platform.isAndroid","get mobileIme=>!windowsInputTest").replace("super.initState();run();","""super.initState();
+    fixture=replace_fixture_once(remote,"get desktopIme=>Platform.isWindows","get desktopIme=>windowsInputTest")
+    fixture=replace_fixture_once(fixture,"get mobileIme=>Platform.isAndroid","get mobileIme=>!windowsInputTest")
+    fixture=replace_fixture_once(fixture,"super.initState();WidgetsBinding.instance.addObserver(this);run();","""super.initState();WidgetsBinding.instance.addObserver(this);
       final rec=ui.PictureRecorder();
       ui.Canvas(rec).drawColor(const Color(0xff112233),ui.BlendMode.src);
-      picture=rec.endRecording().toImageSync(640,360);
+      final frame=rec.endRecording();
+      try{picture=frame.toImageSync(640,360);}finally{frame.dispose();}
       ready=true; enhanced=true;
       config.displays=['1 · 640×360','2 · 1920×1080'];
-    """).replace("void emitOps(Uint8List data){socket?.add(data);}","void emitOps(Uint8List data){captureOps(data);}"))
+    """)
+    fixture=replace_fixture_once(fixture,"void emitOps(Uint8List data){socket?.add(data);}","void emitOps(Uint8List data){captureOps(data);}")
+    save(root/'lib/remote.dart',fixture)
     shutil.copy2('tools/gesture_test.dart',root/'test/gesture_test.dart')
     run('flutter','test','test/gesture_test.dart',cwd=root)
 finally:

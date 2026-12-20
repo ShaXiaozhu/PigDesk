@@ -94,6 +94,7 @@ void main(){
    expect(bandProgress(576,720,1080,500000),0);
  });
  testWidgets('route frame request works without overlay and rejects stale tickets',(tester)async{
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
    final screen=fixture();
    await tester.pumpWidget(MaterialApp(home:screen));
    final dynamic state=tester.state(find.byWidget(screen));
@@ -110,7 +111,39 @@ void main(){
    await tester.pumpWidget(const SizedBox());
    sentOps.clear();writeSizes.clear();
  });
+ testWidgets('route probe cancels on actual lifecycle transition and resumes only in foreground',(tester)async{
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+   addTearDown(()=>tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+   final screen=fixture();
+   await tester.pumpWidget(MaterialApp(home:screen));
+   final dynamic state=tester.state(find.byWidget(screen));
+   state.monitor=false;state.reuseSupported=true;state.adaptive=true;state.config.hardware=false;
+   state.config.width=640;state.config.height=360;
+   state.lineTick(<String,dynamic>{'FrameTicket':5,'Route':'Relay'});
+   expect(state.lineTicket,5);expect(state.probeStart,greaterThanOrEqualTo(0));
+   expect(state.probeTimeout.isActive,isTrue);
+   for(int i=0;i<3;i++){
+     expect(state.targetWatch.note(1000+i*100,30,56,65),isFalse);
+   }
+   // Notify the binding rather than invoking the state callback directly;
+   // this also checks that the fixture keeps the real observer registered.
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+   expect(state.lineTicket,0);expect(state.probeStart,-1);
+   expect(state.probeTimeout.isActive,isFalse);
+   expect(state.targetWatch.note(1300,30,56,65),isFalse); // old watch reset
+   state.probeNext=0; // isolate the foreground check from ordinary cooldown
+   state.lineTick(<String,dynamic>{'FrameTicket':6,'Route':'Relay'});
+   expect(state.lineTicket,0);expect(state.probeStart,-1);
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+   state.lineTick(<String,dynamic>{'FrameTicket':6,'Route':'Relay'});
+   expect(state.lineTicket,6);expect(state.probeStart,greaterThanOrEqualTo(0));
+   state.lineTick(<String,dynamic>{'FrameTicket':0,'Route':'Direct'});
+   expect(state.probeStart,-1);expect(state.probeTimeout.isActive,isFalse);
+   await tester.pumpWidget(const SizedBox());
+   sentOps.clear();writeSizes.clear();
+ });
  testWidgets('full frame test is bounded and cannot run twice', (tester)async{
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
    final screen=fixture();
    await tester.pumpWidget(MaterialApp(home:screen));
    final dynamic state=tester.state(find.byWidget(screen));
