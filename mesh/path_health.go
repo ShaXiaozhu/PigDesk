@@ -79,10 +79,17 @@ func(n *Node)setRouteLocked(route string){
  n.info.PathMS=0
  n.info.ProbeRegion=""
  if route=="Direct"&&n.cancelCompare!=nil{n.cancelCompare()}
- if before=="Direct"&&route!="Direct"{
-  n.nextCompare=time.Time{}
+ if before=="Direct"&&route!="Direct"{n.nextCompare=time.Time{}}
+ if before=="Direct"||route=="Direct"{
   if n.pathWake!=nil{select{case n.pathWake<-struct{}{}:default:}}
  }
+}
+
+// An automatic preference is provisional. Once a direct route has
+// recovered, keeping its DERP pin would force a stale fallback on the
+// next handoff and may keep the other endpoint's home pinned as well.
+func(n *Node)releaseDirectPreferenceLocked()bool{
+ return n.info.Route=="Direct"&&n.info.ManualLine==0&&(n.info.PreferredLine!=0||n.info.PairRegion!=0||n.info.Comparing)
 }
 
 // Caller holds n.mu. Do not let an automatic DERP pin survive a

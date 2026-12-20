@@ -50,3 +50,49 @@ func TestHostedDesktop(t *testing.T){
  p.bands=&bandFrame{force:true}
  if cap.capture(p)==nil||len(p.bands.pixels)!=p.width*p.height*4||p.bands.prior!=nil{t.Fatal("explicit refresh requires all pixels")}
 }
+
+// Capture only a hosted, disposable desktop. Never mark a VM result as
+// proof of physical-GPU performance, and never save captured screen pixels.
+func TestHostedDup163(t *testing.T){
+ if os.Getenv("PIGDESK_LAB")!="1"||os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted"{t.Skip("hosted only")}
+ runtime.LockOSThread();defer runtime.UnlockOSThread()
+ list,_:=screens();if len(list)==0{t.Skip("no interactive display")}
+ d:=list[0]
+ p:=video{display:d,width:d.w,height:d.h,hide:true,fast:true}
+ if !desktopDupEligible(p){t.Skip("not an eligible native capture size")}
+ raw:=make([]byte,p.width*p.height*4)
+ var baseline,attempt captureState
+ defer baseline.releaseSurface();defer attempt.releaseSurface()
+ gdi:=p;gdi.fast=false
+ var samplesGDI,samplesDXGI,samplesFallback []time.Duration
+ for i:=0;i<8;i++{
+  start:=time.Now();if !baseline.readPixels(gdi,raw){t.Fatal("GDI unavailable")}
+  samplesGDI=append(samplesGDI,time.Since(start))
+ }
+ // Allow asynchronous setup, but ensure it never prevents ordinary capture.
+ // Unsupported virtual GPU, hidden/baked cursor, no fresh compositor frame,
+ // and uncertain pixel parity all correctly take the GDI fallback.
+ for i:=0;i<24;i++{
+  start:=time.Now();if !attempt.readPixels(p,raw){t.Fatal("fast path lost the GDI fallback")}
+  took:=time.Since(start)
+  if attempt.lastFast{
+   if !attempt.dupChecked{t.Fatal("DXGI accepted without exact GDI pixel parity")}
+   samplesDXGI=append(samplesDXGI,took)
+  }else{samplesFallback=append(samplesFallback,took)}
+  time.Sleep(10*time.Millisecond)
+ }
+ t.Logf("CAPTURE163 GH-hosted-VM native=%dx%d GDI_only=%v DXGI_verified_fresh=%v GDI_fallback=%v DXGI_available=%t exact_parity=%t",p.width,p.height,samplesGDI,samplesDXGI,samplesFallback,attempt.dup!=nil,attempt.dupChecked)
+}
+
+func TestRelayDupEligible163(t *testing.T){
+ p:=video{display:display{0,0,1920,1080},width:1920,height:1080,fast:true,hide:true}
+ if !desktopDupEligible(p){t.Fatal("native capture should be eligible")}
+ scaled:=p;scaled.width=1280;scaled.height=720
+ if desktopDupEligible(scaled){t.Fatal("scaled capture must remain GDI")}
+ legacy:=p;legacy.hide=false
+ if desktopDupEligible(legacy){t.Fatal("legacy cursor rendering must remain GDI")}
+ legacy.cursor=&[5]byte{}
+ if !desktopDupEligible(legacy){t.Fatal("negotiated arrow should support duplication")}
+ p.fast=false
+ if desktopDupEligible(p){t.Fatal("ordinary capture should retain GDI")}
+}

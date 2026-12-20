@@ -210,18 +210,56 @@ String? committedEdit(TextEditingValue v){
 class DesktopLayers extends ChangeNotifier {
   // Pending bands are invisible to repaint, snapshots and atlas references.
   // Even an unrelated pointer repaint must see the last complete desktop.
-  final _pending=<(ui.Image,Offset)>[];
-  void stageBand(ui.Image piece,int x,int y){
-    _pending.add((piece,Offset(x.toDouble(),y.toDouble())));
+  final _pending=<(ui.Image,Offset,bool)>[];
+  void stageBand(ui.Image piece,int x,int y,{bool opaque=false}){
+    _pending.add((piece,Offset(x.toDouble(),y.toDouble()),opaque));
   }
   void discardBands(){
     for(final piece in _pending){piece.$1.dispose();}
     _pending.clear();
   }
-  void commitBands(int w,int h,{required bool reuse}){
+  int revision=0, paintedRevision=-1, paintCount=0;
+  void _changed(){revision++;notifyListeners();}
+  void markPainted(){paintedRevision=revision;paintCount++;}
+  bool paintedAfter(int expected,int before)=>paintedRevision==expected&&paintCount>before;
+
+  // A reused frame already has a complete desktop. Commit sparse changes
+  // as one ordered overlay list, avoiding a second full-screen offscreen
+  // render for every caret/typing refresh. Bounded residency: at most one
+  // screen of overlays and eleven draw calls in addition to the base.
+  // Only proven opaque pixels may replace covered layers; a PNG can have
+  // alpha and must retain every underlying pixel until flattened.
+  bool _commitOverlay(int w,int h){
+    final next=List<(ui.Image,Offset)>.of(_tiles);
+    final removed=<ui.Image>[];
+    int area=_area;
+    for(final (piece,at,opaque) in _pending){
+      if(opaque){
+        final right=at.dx+piece.width,bottom=at.dy+piece.height;
+        next.removeWhere((p){
+          if(p.$2.dx<at.dx||p.$2.dy<at.dy||p.$2.dx+p.$1.width>right||p.$2.dy+p.$1.height>bottom)return false;
+          removed.add(p.$1);
+          area-=p.$1.width*p.$1.height;
+          return true;
+        });
+      }
+      next.add((piece,at));area+=piece.width*piece.height;
+    }
+    if(next.length>=12||area>w*h)return false;
+    _tiles..clear()..addAll(next);_area=area;
+    _pending.clear(); // ownership now belongs to _tiles and removed
+    for(final old in removed){old.dispose();}
+    _changed();
+    return true;
+  }
+  void commitBands(int w,int h,{required bool reuse,bool flatten=false}){
     if(_pending.isEmpty&&reuse)return;
     try{
       if(reuse&&(base?.width!=w||base?.height!=h))throw const FormatException('missing frame');
+      for(final (piece,at,_) in _pending){
+        if(at.dx<0||at.dy<0||at.dx+piece.width>w||at.dy+piece.height>h)throw const FormatException('band bounds');
+      }
+      if(reuse&&!flatten&&_commitOverlay(w,h))return;
       final rec=ui.PictureRecorder();
       final canvas=ui.Canvas(rec);
       if(reuse)draw(canvas,ui.Size(w.toDouble(),h.toDouble()),exact:true);
@@ -241,16 +279,16 @@ class DesktopLayers extends ChangeNotifier {
     for(final t in _tiles){t.$1.dispose();}
     _tiles.clear();_area=0;
     old?.dispose();
-    notifyListeners();
+    _changed();
   }
-  void append(ui.Image tile,int x,int y,{bool band=false}){
+  void append(ui.Image tile,int x,int y,{bool band=false,bool opaque=true}){
     final img=base;
     if(img==null||x<0||y<0||x+tile.width>img.width||y+tile.height>img.height){
       tile.dispose();throw const FormatException('tile');
     }
     final at=Offset(x.toDouble(),y.toDouble());
     final region=at & ui.Size(tile.width.toDouble(),tile.height.toDouble());
-    _tiles.removeWhere((t){
+    if(opaque)_tiles.removeWhere((t){
       if(t.$2.dx<x||t.$2.dy<y||t.$2.dx+t.$1.width>region.right||t.$2.dy+t.$1.height>region.bottom)return false;
       _area-=t.$1.width*t.$1.height;t.$1.dispose();return true;
     });
@@ -259,7 +297,7 @@ class DesktopLayers extends ChangeNotifier {
     // Keep one screen of them instead of flattening halfway through it.
     if(count>=12||(band?_area>img.width*img.height:_area*2>=img.width*img.height)){
       replace(snapshot());
-    }else{notifyListeners();}
+    }else{_changed();}
   }
   void draw(ui.Canvas canvas,ui.Size size,{bool exact=false}){
     final img=base;
@@ -338,7 +376,10 @@ class DesktopLayers extends ChangeNotifier {
 class _DesktopPainter extends CustomPainter {
   final DesktopLayers layers;
   _DesktopPainter(this.layers):super(repaint:layers);
-  @override void paint(Canvas canvas,ui.Size size)=>layers.draw(canvas,size);
+  @override void paint(Canvas canvas,ui.Size size){
+    layers.draw(canvas,size);
+    layers.markPainted();
+  }
   @override bool shouldRepaint(_DesktopPainter old)=>old.layers!=layers;
 }
 class SessionProbes {
@@ -462,6 +503,7 @@ class _RemoteState extends State<_Remote>{
   bool software=false,listen=false,monitor=false,zoom=false,enhanced=false,rightNext=false;
   final config=_SessionConfig();
   final hw=_Accelerator();
+  SoftwareFrameDecoder softwareDecoder=SoftwareFrameDecoder();
   final messages=<Map<String,dynamic>>[];
   _Clip? clip;
   Uint8List? lastJpeg;
@@ -482,9 +524,10 @@ class _RemoteState extends State<_Remote>{
     if(base==null||base.width!=config.width||base.height!=config.height)throw const FormatException('base');
     final header=ByteData.sublistView(data);
     final x=header.getUint16(0),y=header.getUint16(2);
-    final tile=await decodeFrame(Uint8List.sublistView(data,4));
+    final payload=Uint8List.sublistView(data,4);
+    final tile=await decodeFrame(payload);
     if(!mounted||base!=picture){tile.dispose();return;}
-    layers.append(tile,x,y);
+    layers.append(tile,x,y,opaque:payload.length>1&&payload[0]==255&&payload[1]==216);
   }
   Future<void> mergeAtlas(Uint8List data,{bool scroll=false})async{
     final img=picture;
@@ -514,9 +557,9 @@ class _RemoteState extends State<_Remote>{
       if(mounted&&img==picture)layers.applyAtlas(tile,ids,dy:dy,runs:runs);
     }finally{tile.dispose();}
   }
-  void present(Stopwatch watch,{bool rebuild=false,bool credited=false}){
+  void present(Stopwatch watch,{required int priorRevision,bool rebuild=false,bool credited=false}){
     final sampled=meter.elapsed.elapsedMilliseconds>=1000;
-    frameSubmitted();
+    frameSubmitted(priorRevision:priorRevision);
     meter.frame(watch.elapsedMicroseconds/1000);
     if(!credited)send(0);
     if(rebuild||layoutChanged||unread!=shownUnread||sampled&&(monitor||clip!=null)){
@@ -584,7 +627,7 @@ class _RemoteState extends State<_Remote>{
   bool reuseSupported=false,hasBandReference=false;
   bool usesPrior=false;
   int bandRow=0,bandCost=0;
-  int bandHeaderUs=0,bandBytes=0;
+  int bandHeaderUs=0,bandBytes=0,bandBaseRevision=0;
   String lastFullFrame='';
   int firstPieceMs=0;
   final fullTimings=<(int,int,int)>[];
@@ -746,13 +789,14 @@ class _RemoteState extends State<_Remote>{
   }
   final inputTimes=<int,int>{};
   final feedbackMs=<int>[];
+  int missedPaints=0;
   String feedbackLabel(){
     final sorted=feedbackMs.toList()..sort();
     final n=sorted.length;
     final mid=(sorted[(n-1)~/2]+sorted[n~/2])/2;
     return '${Msg.inputFrame.text} P50 ${mid.round()} / P95 ${sorted[(n*95+99)~/100-1]} ms (n=$n)';
   }
-  void frameSubmitted({int? firstMs,int? receivedMs,String? series}){
+  void frameSubmitted({required int priorRevision,int? firstMs,int? receivedMs,String? series,bool manual=false}){
     final start=inputTimes.remove(frameTag);
     frameTag=0;
     if(start==null)return;
@@ -761,17 +805,25 @@ class _RemoteState extends State<_Remote>{
       lateFirst=firstMs!=null&&firstMs-start>=120&&firstMs<=receivedMs?lateFirst+1:0;
       if(receivedMs-start>=500||lateFirst>=3||lateFirst>=2&&firstMs!=null&&firstMs-start>=300){lateFirst=0;scheduleRouteCheck();}
     }
-    if(!monitor)return;
-    final epoch=routeEpoch;
+    if(!monitor||manual)return;
+    final epoch=routeEpoch,revision=layers.revision,before=layers.paintCount;
     WidgetsBinding.instance.addPostFrameCallback((_){
       if(!mounted||!monitor||epoch!=routeEpoch)return;
+      // A post-frame callback alone may correspond to the cursor/toolbar
+      // or a newer frame. Require this particular committed desktop to
+      // have been painted. It measures Flutter command submission, not
+      // GPU completion or the physical panel's scan-out.
+      if(revision==priorRevision||!layers.paintedAfter(revision,before)||pathKey(_bridge?.read())!=samplePath){
+        missedPaints++;
+        if(missedPaints==1)setState((){});
+        return;
+      }
       final elapsed=clock.elapsedMilliseconds-start;
       if(series!=null&&firstMs!=null&&receivedMs!=null&&firstMs>=start&&receivedMs>=firstMs&&elapsed>=receivedMs-start){
         if(timingKey!=series){fullTimings.clear();timingKey=series;}
         if(fullTimings.length==64)fullTimings.removeAt(0);
         fullTimings.add((firstMs-start,receivedMs-start,elapsed));
       }
-      if(elapsed>12000)return;
       // Refresh with the regular monitor sample instead of rebuilding
       // the remote screen on every key stroke.
       if(feedbackMs.length==64)feedbackMs.removeAt(0);
@@ -791,7 +843,7 @@ class _RemoteState extends State<_Remote>{
     if(key!=samplePath){
       if(probeStart>=0)endProbe(Msg.probeFail.text);
       routeEpoch++;lateFirst=0;samplePath=key;lastFullFrame='';
-      inputTimes.clear();feedbackMs.clear();fullTimings.clear();
+      inputTimes.clear();feedbackMs.clear();fullTimings.clear();missedPaints=0;
     }
     if(monitor){
       route=path=='Direct'?Msg.direct.text:path=='Relay'?Msg.relay.text:Msg.pending.text;
@@ -867,7 +919,10 @@ class _RemoteState extends State<_Remote>{
       try{
         if(!validSize(meta.width,meta.height))throw StateError('dimensions');
         if(software){
-          try{return await _pixels(meta,data);}catch(_){
+          try{return await _pixels(meta,data,softwareDecoder);}catch(_){
+            softwareDecoder.close();
+            if(!mounted)rethrow;
+            softwareDecoder=SoftwareFrameDecoder();
             software=false;
             if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(Msg.fallbackDecoder.text)));
           }
@@ -886,12 +941,13 @@ class _RemoteState extends State<_Remote>{
     modeIndex=_prefs['mode']!;quality=_prefs['quality']!;
     monitor=_prefs['monitor']==1;listen=_prefs['listen']==1;
     software=_prefs['decode']==1;config.hardware=_prefs['decode']==2;
+    if(software)unawaited(softwareDecoder.warm());
     config.speed=_prefs['speed']!/10;
     if(_prefs['fps']!=0){
       config.custom=true;config.w=_prefs['width']!;config.h=_prefs['height']!;config.fps=_prefs['fps']!;
     }
   }
-  @override void dispose(){probeTimeout?.cancel();if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();arrow.dispose();hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
+  @override void dispose(){probeTimeout?.cancel();if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();arrow.dispose();hw.close();softwareDecoder.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
   Future<void> run()async{
     final strips=RelayStrips();
     RelayRgbaFrame? fused;
@@ -964,7 +1020,7 @@ class _RemoteState extends State<_Remote>{
         if(kind==12||kind==15||kind==17||kind==18||kind==20){
           if(bandRow==0){
             usesPrior=false;
-            bandHeaderUs=headerUs;bandBytes=0;firstPieceMs=receivedUs~/1000;
+            bandHeaderUs=headerUs;bandBytes=0;bandBaseRevision=layers.revision;firstPieceMs=receivedUs~/1000;
             if(measuring)probeFirst=(receivedUs-probeStart+999)~/1000;
           }
           bandBytes+=length+4;
@@ -980,7 +1036,7 @@ class _RemoteState extends State<_Remote>{
             try{
               final piece=await prefix.image();
               if(!mounted){piece.dispose();return;}
-              layers.stageBand(piece,0,0);
+              layers.stageBand(piece,0,0,opaque:true);
             }finally{prefix.dispose();}
           }
           if(kind==20&&freshStrip&&(fused!=null||bandRow==0)){
@@ -1006,7 +1062,7 @@ class _RemoteState extends State<_Remote>{
               bandRow=nextBandRow(bandRow,y,w,h,narrow?w:piece.width,piece.height);
             }catch(_){piece.dispose();rethrow;}
             if(stripSlot!=null&&cached==null)strips.remember(stripSlot,piece);
-            layers.stageBand(piece,x,y);
+            layers.stageBand(piece,x,y,opaque:kind==20||kind==12&&data[2]==255&&data[3]==216);
           }
           if(reuseSupported&&adaptive&&!measuring&&bandRow!=0){
             final early=timedBandProgress(y,bandRow,h,bandBytes,clock.elapsedMicroseconds-bandHeaderUs);
@@ -1037,14 +1093,14 @@ class _RemoteState extends State<_Remote>{
               final start=probeStart,id=probeId,epoch=routeEpoch,bytes=bandBytes;
               final done=(clock.elapsedMicroseconds-start+999)~/1000;
               final received=(receivedUs-start+999)~/1000;
-              final image=picture;
+              final revision=layers.revision,before=layers.paintCount,prior=bandBaseRevision;
               measuring=false;
               // Leave the reader and ACK path free while waiting for Flutter.
               // Do not award a fast result to a discarded or superseded image.
               WidgetsBinding.instance.addPostFrameCallback((_){
                 if(!mounted||!ready||start!=probeStart||id!=probeId)return;
                 final submitted=(clock.elapsedMicroseconds-start+999)~/1000;
-                final valid=epoch==routeEpoch&&image!=null&&image==picture&&
+                final valid=epoch==routeEpoch&&revision!=prior&&layers.paintedAfter(revision,before)&&
                     pathKey(_bridge?.read())==samplePath;
                 endProbe(valid
                   ? '$probeRoute · ${w}×$h · ${(bytes/1024).toStringAsFixed(1)} KiB\n${Msg.probeStages.text}\n$probeFirst / $received / $done / $submitted ms'
@@ -1053,18 +1109,20 @@ class _RemoteState extends State<_Remote>{
               });
               WidgetsBinding.instance.ensureVisualUpdate();
             }
+            final sampled=meter.elapsed.elapsedMilliseconds>=1000;
             if(monitor){
               final span=(receivedUs-bandHeaderUs)/1000;
               lastFullFrame='${Msg.bandSpan.text} ${span.toStringAsFixed(1)} ms · ${(bandBytes/1024).toStringAsFixed(1)} KiB';
             }
             if(!manual)noteTransfer((receivedUs-bandHeaderUs)~/1000);
-            frameSubmitted(firstMs:firstPieceMs,receivedMs:receivedUs~/1000,
+            frameSubmitted(priorRevision:bandBaseRevision,firstMs:firstPieceMs,receivedMs:receivedUs~/1000,manual:manual,
               series:manual||!monitor?null:'$samplePath · ${w}×$h · JPEG #$quality');
             bandCost+=watch.elapsedMicroseconds;
             meter.frame(bandCost/1000);
             bandCost=0;
+            if(monitor&&sampled&&!rebuild&&!layoutChanged&&unread==shownUnread)setState((){});
           }else{bandCost+=watch.elapsedMicroseconds;}
-          if(bandRow==0&&(rebuild||monitor||unread!=shownUnread)){
+          if(bandRow==0&&(rebuild||layoutChanged||unread!=shownUnread)){
             setState((){layoutChanged=false;shownUnread=unread;});
           }
           continue;
@@ -1138,6 +1196,7 @@ class _RemoteState extends State<_Remote>{
           frameTag=0;send(0);continue;
         }
         final watch=Stopwatch()..start();
+        final priorRevision=layers.revision;
         ui.Image? image;
         if(kind==8||kind==9||kind==11){
           // Return transport credit as soon as all bytes arrive. The
@@ -1146,7 +1205,7 @@ class _RemoteState extends State<_Remote>{
           if(kind!=8){await mergeAtlas(data,scroll:kind==11);}else{await mergePatch(data);}
           if(!mounted)return;
           lastJpeg=null;
-          present(watch,credited:scrollSupported);
+          present(watch,priorRevision:priorRevision,credited:scrollSupported);
           continue;
         }else if(kind==4){
           frameTag=0;
@@ -1172,12 +1231,12 @@ class _RemoteState extends State<_Remote>{
         final rebuild=textureShown||picture?.width!=image.width||picture?.height!=image.height;
         textureShown=false;
         picture=image;
-        present(watch,rebuild:rebuild);
+        present(watch,priorRevision:priorRevision,rebuild:rebuild);
       }
     }catch(_){status=ready?Msg.disconnected.text:Msg.networkError.text;}
     finally{
       fused?.dispose();
-      strips.dispose();
+      strips.dispose();softwareDecoder.close();
       if(mounted){saveClip();if(full)fullscreen(false);}hw.close();ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;
       if(mounted){layers.discardBands();setState((){picture=null;});}
     }
@@ -1448,6 +1507,7 @@ class _RemoteState extends State<_Remote>{
               if(monitor)'${textureShown&&hw.id!=null?Msg.submitTime.text:Msg.frameTime.text} ${meter.decode} ms   ${Msg.roundTrip.text} ${meter.rtt<0?"–":meter.rtt} ms',
               if(monitor&&lastFullFrame.isNotEmpty)lastFullFrame,
               if(monitor&&feedbackMs.isNotEmpty)feedbackLabel(),
+              if(monitor&&missedPaints>0)'${Msg.frameMissed.text} $missedPaints',
               if(monitor&&capturePeak!=null)'${Msg.capturePeak.text} $capturePeak ms   ${Msg.gatePeak.text} $gatePeak ms',
             ].join('\n'),style:monitor?monitorStyle(panelStyle):monitorStyle(_standard)))))),
         if(Platform.isWindows)sessionBar(),

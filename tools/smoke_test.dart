@@ -1,4 +1,7 @@
 import 'dart:io' show zlib;
+import 'dart:convert' show base64Decode;
+import 'package:flutter/foundation.dart' show compute;
+import 'package:image/image.dart' as raster;
 import 'dart:ffi';
 import 'dart:ui' as ui;
 import 'dart:typed_data';
@@ -7,7 +10,125 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk/main.dart';
 import 'package:pigdesk/pig_update.dart';
+Uint8List _baselineSoftwareDecode(Uint8List packet)=>raster.decodePng(packet)!.getBytes(order:raster.ChannelOrder.rgba);
+ui.Image _testSolid(int w,int h,int color){
+  final recorder=ui.PictureRecorder();
+  ui.Canvas(recorder).drawColor(ui.Color(color),ui.BlendMode.src);
+  final picture=recorder.endRecording();
+  try{return picture.toImageSync(w,h);}finally{picture.dispose();}
+}
 void main(){
+ test('one software decoder worker retains exact pixels across valid and bad frames',()async{
+   final data=base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNg157+5+8/BggFACzgB4HxukQ8AAAAAElFTkSuQmCC');
+   final worker=SoftwareFrameDecoder();
+   try{
+     await worker.warm();
+     final expected=[7,43,151,255,252,253,254,255,7,43,151,255,252,253,254,255];
+     expect(await worker.decode(data),orderedEquals(expected));
+     await expectLater(worker.decode(Uint8List(10)),throwsFormatException);
+     expect(await worker.decode(data),orderedEquals(expected));
+     expect(worker.starts,1);
+   }finally{worker.close();}
+   await expectLater(worker.decode(data),throwsStateError);
+   worker.close();
+ });
+ test('persistent software decoder strip benchmark',()async{
+   final source=raster.Image(width:320,height:96,numChannels:3);
+   for(int y=0;y<96;y++){
+     for(int x=0;x<320;x++){
+       source.setPixelRgb(x,y,(x+y)&255,(x~/8*11)&255,(y*7)&255);
+     }
+   }
+   final packet=raster.encodePng(source),expected=source.getBytes(order:raster.ChannelOrder.rgba);
+   final worker=SoftwareFrameDecoder(),old=<int>[],fresh=<int>[];
+   Future<void> sample(bool persistent,int round)async{
+     final clock=Stopwatch()..start();
+     final result=persistent?await worker.decode(packet):await compute(_baselineSoftwareDecode,packet);
+     final elapsed=clock.elapsedMicroseconds;
+     expect(result,orderedEquals(expected));
+     if(round>0)(persistent?fresh:old).add(elapsed);
+   }
+   try{
+     await worker.warm();
+     for(int i=0;i<6;i++){
+       if(i.isEven){await sample(false,i);await sample(true,i);}
+       else{await sample(true,i);await sample(false,i);}
+     }
+     expect(worker.starts,1);
+     old.sort();fresh.sort();
+     print('SOFT163 synthetic PNG 320x96 median: per-call compute ${old[2]} us -> warmed worker ${fresh[2]} us');
+   }finally{worker.close();}
+ });
+ test('atomic reused-band overlay preserves alpha, bounds and prior patches',()async{
+   final base=_testSolid(16,16,0xff0000ff);
+   final layers=DesktopLayers()..replace(base);
+   int notifications=0;
+   layers.addListener((){notifications++;});
+   try{
+     for(int i=0;i<20;i++){
+       layers.stageBand(_testSolid(16,2,0xff00ff00),0,0,opaque:true);
+       layers.commitBands(16,16,reuse:true);
+       expect(identical(layers.base,base),isTrue);
+       expect(layers.count,1);
+     }
+     layers.stageBand(_testSolid(16,2,0x00000000),0,0);
+     layers.stageBand(_testSolid(16,2,0xffff0000),0,2,opaque:true);
+     final before=layers.snapshot();
+     try{expect((await before.toByteData())!.getUint8(2*16*4+2),255);}finally{before.dispose();}
+     layers.commitBands(16,16,reuse:true);
+     expect(notifications,21);
+     final image=layers.snapshot();
+     try{
+       final raw=(await image.toByteData())!;
+       expect(raw.getUint8(1),255);
+       expect(raw.getUint8(2*16*4),255);
+       expect(raw.getUint8(4*16*4+2),255);
+     }finally{image.dispose();}
+     // Alpha overlays cannot evict older pixels; their residency is
+     // bounded by a full flattened refresh instead.
+     for(int i=0;i<20;i++){
+       layers.stageBand(_testSolid(16,2,0x00000000),0,0);
+       layers.commitBands(16,16,reuse:true);
+       expect(layers.count<12,isTrue);
+     }
+     final after=layers.snapshot();
+     try{expect((await after.toByteData())!.getUint8(1),255);}finally{after.dispose();}
+     layers.stageBand(_testSolid(16,2,0xff000000),1,0,opaque:true);
+     expect(()=>layers.commitBands(16,16,reuse:true),throwsFormatException);
+     expect(notifications,41);
+   }finally{layers.dispose();}
+ });
+ test('sparse 1080p band commit benchmark, excludes raster and display',()async{
+   const w=1920,h=1080;
+   final old=<int>[],fresh=<int>[];
+   Future<void> sample(bool flatten,int round)async{
+     final base=_testSolid(w,h,0xff0000ff);
+     final layers=DesktopLayers()..replace(base);
+     try{
+       // Predecoded narrow office changes with an unchanged desktop.
+       layers.stageBand(_testSolid(128,144,0xff00ff00),80,144,opaque:true);
+       layers.stageBand(_testSolid(96,144,0xffff0000),64,432,opaque:true);
+       final clock=Stopwatch()..start();
+       layers.commitBands(w,h,reuse:true,flatten:flatten);
+       final elapsed=clock.elapsedMicroseconds;
+       expect(identical(layers.base,base),!flatten);
+       final frame=layers.snapshot();
+       try{
+         final pixels=(await frame.toByteData())!;
+         expect(pixels.getUint8((144*w+80)*4+1),255);
+         expect(pixels.getUint8((432*w+64)*4),255);
+         expect(pixels.getUint8(2),255);
+       }finally{frame.dispose();}
+       if(round>0)(flatten?old:fresh).add(elapsed);
+     }finally{layers.dispose();}
+   }
+   for(int i=0;i<6;i++){
+     if(i.isEven){await sample(true,i);await sample(false,i);}
+     else{await sample(false,i);await sample(true,i);}
+   }
+   old.sort();fresh.sort();
+   print('OVERLAY163 synthetic sparse 1080p commit median: flatten ${old[2]} us -> atomic overlays ${fresh[2]} us');
+ });
  test('fresh RGB strips share one image and preserve exact rows',()async{
    final frame=RelayRgbaFrame(16,12);
    try{

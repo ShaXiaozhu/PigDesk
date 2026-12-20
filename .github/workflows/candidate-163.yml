@@ -60,13 +60,14 @@ jobs:
       - name: Build independent network lab for authorized physical test devices
         run: |
           python -X utf8 tools/test_peer_relay.py
+          python -X utf8 tools/test_acceptance163.py
           mkdir -p physical-lab
           if [[ "$RUNNER_OS" == Windows ]]; then
             CGO_ENABLED=1 CC=gcc go test -mod=mod -c -o physical-lab/pigdesk-split-windows.exe ./mesh
           else
             GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" go test -mod=mod -c -o physical-lab/pigdesk-split-android ./mesh
           fi
-          cp tools/split-relay-lab.md physical-lab/
+          cp tools/split-relay-lab.md tools/latency-fixture.html tools/acceptance163.py physical-lab/
       - uses: actions/upload-artifact@v4
         with:
           name: physical-network-lab-${{ runner.os }}

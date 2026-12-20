@@ -6,8 +6,80 @@ Uint8List _jpegPixels(Uint8List data){
   return img.getBytes(order:raster.ChannelOrder.rgba);
 }
 
-Future<ui.Image> _pixels(ui.ImageDescriptor meta,Uint8List data)async{
-  final raw=await compute(_jpegPixels,data);
+// Decode on one warmed session worker rather than creating a Dart
+// isolate for each JPEG/PNG strip. Transfer pixel buffers back without
+// copying the full RGBA image on message delivery. The ordered reader
+// submits at most one decode, and all ports are closed with the session.
+void _softwareWorker(SendPort parent){
+  final requests=ReceivePort();
+  parent.send(requests.sendPort);
+  requests.listen((message){
+    if(message is! TransferableTypedData)return;
+    try{
+      final raw=_jpegPixels(message.materialize().asUint8List());
+      parent.send(TransferableTypedData.fromList([raw]));
+    }catch(_){parent.send('invalid image');}
+  });
+}
+class SoftwareFrameDecoder {
+  Isolate? _worker;
+  ReceivePort? _replies;
+  Completer<SendPort>? _ready;
+  Completer<Uint8List>? _pending;
+  bool _closed=false;
+  int starts=0;
+  Future<SendPort> _start(){
+    if(_closed)return Future.error(StateError('decoder closed'));
+    if(_ready!=null)return _ready!.future;
+    final ready=_ready=Completer<SendPort>();
+    final replies=_replies=ReceivePort();
+    replies.listen((message){
+      if(_closed)return;
+      if(message is SendPort&&!ready.isCompleted){ready.complete(message);return;}
+      if(message is TransferableTypedData||message is String){
+        final pending=_pending;_pending=null;
+        if(pending==null)return;
+        if(message is TransferableTypedData){
+          pending.complete(message.materialize().asUint8List());
+        }else{pending.completeError(const FormatException('invalid image'));}
+        return;
+      }
+      // Isolate exit or an unexpected uncaught worker error.
+      close();
+    });
+    starts++;
+    unawaited(Isolate.spawn(_softwareWorker,replies.sendPort,onError:replies.sendPort,
+      onExit:replies.sendPort,errorsAreFatal:true).then<void>((worker){
+        if(_closed){worker.kill(priority:Isolate.immediate);}else{_worker=worker;}
+      },onError:(Object error,StackTrace stack){close();}));
+    return ready.future;
+  }
+  Future<void> warm()async{
+    try{await _start().timeout(const Duration(seconds:6));}catch(_){close();}
+  }
+  Future<Uint8List> decode(Uint8List data)async{
+    final SendPort worker;
+    try{worker=await _start().timeout(const Duration(seconds:6));}catch(_){close();rethrow;}
+    if(_closed||_pending!=null)throw StateError('decoder unavailable');
+    final transfer=TransferableTypedData.fromList([data]);
+    final pending=_pending=Completer<Uint8List>();
+    try{worker.send(transfer);}catch(_){_pending=null;rethrow;}
+    try{return await pending.future.timeout(const Duration(seconds:20));}
+    on TimeoutException{close();rethrow;}
+  }
+  void close(){
+    if(_closed)return;
+    _closed=true;
+    final ready=_ready;
+    if(ready!=null&&!ready.isCompleted)ready.completeError(StateError('decoder closed'));
+    final pending=_pending;_pending=null;
+    pending?.completeError(StateError('decoder closed'));
+    _replies?.close();_replies=null;
+    _worker?.kill(priority:Isolate.immediate);_worker=null;
+  }
+}
+Future<ui.Image> _pixels(ui.ImageDescriptor meta,Uint8List data,SoftwareFrameDecoder decoder)async{
+  final raw=await decoder.decode(data);
   if(raw.length!=meta.width*meta.height*4)throw FormatException('dimensions');
   final done=Completer<ui.Image>();
   ui.decodeImageFromPixels(raw,meta.width,meta.height,ui.PixelFormat.rgba8888,done.complete);
@@ -188,7 +260,7 @@ class _SessionMenuState extends State<_SessionMenu>{
         if(h.clip==null)choices(Msg.decoding,[Msg.engine.text,Msg.software.text,if(h.config.displays.isNotEmpty)Msg.accel.text],
           h.config.hardware?2:h.software?1:0,(v){
             if(v!=2)h.hw.close();
-            h.config.hardware=v==2;h.software=v==1;h.jpegWait=0;h.syncOptions();
+            h.config.hardware=v==2;h.software=v==1;h.jpegWait=0;if(h.software)unawaited(h.softwareDecoder.warm());h.syncOptions();
           }),
         if(!h.config.hardware)Wrap(spacing:8,children:[
           TextButton.icon(onPressed:h.picture==null?null:h.snapshot,icon:const Icon(Icons.photo_camera),label:Text(Msg.snapshot.text)),

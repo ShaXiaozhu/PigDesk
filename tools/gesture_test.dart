@@ -146,13 +146,13 @@ void main(){
    for(final id in [18,19]){
      state.inputTimes[id]=now-380;
      state.frameTag=id;
-     state.frameSubmitted(firstMs:now-40,receivedMs:now);
+     state.frameSubmitted(priorRevision:state.layers.revision,firstMs:now-40,receivedMs:now);
      expect(state.pendingRouteUntil>now,id==19);
    }
    state.pendingRouteUntil=0;
    state.inputTimes[20]=now-2400;
    state.frameTag=20;
-   state.frameSubmitted(firstMs:now-12,receivedMs:now,series:'Relay');
+   state.frameSubmitted(priorRevision:state.layers.revision,firstMs:now-12,receivedMs:now,series:'Relay');
    expect(state.pendingRouteUntil,greaterThan(now));
    expect(state.feedbackMs,isEmpty);
    state.lineTick(<String,dynamic>{'Route':'Direct'});
@@ -160,39 +160,66 @@ void main(){
    await tester.pumpWidget(const SizedBox());
  });
 
- testWidgets('feedback requires a matching frame and stable path', (tester)async{
+ testWidgets('feedback requires a newly painted matching frame and stable path', (tester)async{
    final screen=fixture();
    await tester.pumpWidget(MaterialApp(home:screen));
    final dynamic state=tester.state(find.byWidget(screen));
+   int nextFrame(){
+     final int prior=state.layers.revision;
+     state.picture=state.picture.clone();
+     return prior;
+   }
    state.monitor=true;
+   state.samplePath=state.pathKey(null);
    state.inputTimes[7]=state.clock.elapsedMilliseconds;
    state.frameTag=8;
-   state.frameSubmitted();
+   state.frameSubmitted(priorRevision:nextFrame());
    await tester.pump();
    expect(state.feedbackMs,isEmpty);
    state.frameTag=7;
-   state.frameSubmitted();
+   state.frameSubmitted(priorRevision:nextFrame());
    state.routeEpoch++;
    await tester.pump();
    expect(state.feedbackMs,isEmpty);
    state.inputTimes[9]=state.clock.elapsedMilliseconds;
    state.frameTag=9;
-   state.frameSubmitted();
+   state.frameSubmitted(priorRevision:nextFrame());
    await tester.pump();
    expect(state.feedbackMs.length,1);
    expect(state.fullTimings,isEmpty);
    final int now=state.clock.elapsedMilliseconds;
    state.inputTimes[10]=now-400;
    state.frameTag=10;
-   state.frameSubmitted(firstMs:now-200,receivedMs:now-20,series:'Relay');
+   state.frameSubmitted(priorRevision:nextFrame(),firstMs:now-200,receivedMs:now-20,series:'Relay');
    await tester.pump();
    expect(state.fullTimingsLabel(),contains('200 / 200 · 380 / 380'));
    state.inputTimes[11]=now;
    state.frameTag=11;
-   state.frameSubmitted(firstMs:now,receivedMs:now,series:'Direct');
+   state.frameSubmitted(priorRevision:nextFrame(),firstMs:now,receivedMs:now,series:'Direct');
    await tester.pump();
    expect(state.fullTimings.length,1);
    expect(state.fullTimingsLabel(),contains('Direct'));
+   // A cursor or other unrelated frame callback cannot credit a desktop
+   // revision that was never submitted to the painter.
+   state.inputTimes[12]=now;
+   state.frameTag=12;
+   state.frameSubmitted(priorRevision:state.layers.revision);
+   await tester.pump();
+   expect(state.missedPaints,1);
+   state.inputTimes[13]=now;
+   state.frameTag=13;
+   state.frameSubmitted(priorRevision:nextFrame());
+   // Supersede this revision before the next vsync.
+   nextFrame();
+   await tester.pump();
+   expect(state.missedPaints,2);
+   expect(state.feedbackMs.length,3);
+   state.inputTimes[14]=now-13000;
+   state.frameTag=14;
+   state.frameSubmitted(priorRevision:nextFrame());
+   await tester.pump();
+   expect(state.feedbackMs.length,4);
+   expect(state.feedbackMs.last,greaterThanOrEqualTo(13000));
    state.feedbackMs.clear();
    state.feedbackMs.addAll(List<int>.generate(20,(i)=>i+1));
    expect(state.feedbackLabel(),contains('P50 11 / P95 19 ms'));

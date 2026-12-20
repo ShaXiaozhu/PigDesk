@@ -1,9 +1,13 @@
 package mesh
 
 /*
-#cgo LDFLAGS: -lgdi32 -luser32
+#cgo LDFLAGS: -lgdi32 -luser32 -ld3d11 -ldxgi -ldxguid
+#define COBJMACROS
 #include <windows.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
 #ifdef __SSE2__
 #include <emmintrin.h>
 #endif
@@ -105,6 +109,135 @@ static int screen(FrameStore* f,unsigned char* pixels,int left,int top,int w,int
  if(!ok)clearStore(f);
  return ok;
 }
+// Desktop Duplication uses the compositor's already-presented texture instead
+// of waiting for a new desktop BitBlt. Only the exact native, unrotated
+// BGRA surface is accepted; GDI remains the authoritative fallback.
+typedef struct {
+ ID3D11Device* dev;
+ ID3D11DeviceContext* ctx;
+ IDXGIOutputDuplication* dup;
+ ID3D11Texture2D* stage;
+ int x,y,w,h,hasPointer,pending;
+ LARGE_INTEGER clock;
+} DupStore;
+static void closeDup(DupStore* f){
+ if(!f)return;
+ if(f->stage)ID3D11Texture2D_Release(f->stage);
+ if(f->dup)IDXGIOutputDuplication_Release(f->dup);
+ if(f->ctx)ID3D11DeviceContext_Release(f->ctx);
+ if(f->dev)ID3D11Device_Release(f->dev);
+ free(f);
+}
+static DupStore* openDup(int x,int y,int w,int h){
+ if(w<2||h<2||w>3840||h>3840||(int64_t)w*h>8294400)return NULL;
+ IDXGIFactory1* factory=NULL;
+ IDXGIAdapter1* adapter=NULL;
+ IDXGIOutput* output=NULL;
+ IDXGIOutput1* ext=NULL;
+ DupStore* f=(DupStore*)calloc(1,sizeof(DupStore));
+ int ok=0;
+ if(!f)return NULL;
+ if(FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1,(void**)&factory)))goto done;
+ for(UINT i=0;IDXGIFactory1_EnumAdapters1(factory,i,&adapter)==S_OK;i++){
+  // Do not substitute WARP/software devices for a hardware capture path.
+  DXGI_ADAPTER_DESC1 ad={0};
+  if(SUCCEEDED(IDXGIAdapter1_GetDesc1(adapter,&ad))&&!(ad.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)){
+   for(UINT j=0;IDXGIAdapter1_EnumOutputs(adapter,j,&output)==S_OK;j++){
+    DXGI_OUTPUT_DESC od={0};
+    if(SUCCEEDED(IDXGIOutput_GetDesc(output,&od))&&od.AttachedToDesktop&&od.Rotation==DXGI_MODE_ROTATION_IDENTITY&&
+       od.DesktopCoordinates.left==x&&od.DesktopCoordinates.top==y&&od.DesktopCoordinates.right==x+w&&od.DesktopCoordinates.bottom==y+h){
+     if(FAILED(IDXGIOutput_QueryInterface(output,&IID_IDXGIOutput1,(void**)&ext)))goto done;
+     if(FAILED(D3D11CreateDevice((IDXGIAdapter*)adapter,D3D_DRIVER_TYPE_UNKNOWN,NULL,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+       NULL,0,D3D11_SDK_VERSION,&f->dev,NULL,&f->ctx)))goto done;
+     if(FAILED(IDXGIOutput1_DuplicateOutput(ext,(IUnknown*)f->dev,&f->dup)))goto done;
+     DXGI_OUTDUPL_DESC d={0};IDXGIOutputDuplication_GetDesc(f->dup,&d);
+     if(d.Rotation!=DXGI_MODE_ROTATION_IDENTITY||d.ModeDesc.Width!=(UINT)w||d.ModeDesc.Height!=(UINT)h||d.ModeDesc.Format!=DXGI_FORMAT_B8G8R8A8_UNORM)goto done;
+     D3D11_TEXTURE2D_DESC desc={0};desc.Width=w;desc.Height=h;desc.MipLevels=1;desc.ArraySize=1;
+     desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
+     desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+     if(FAILED(ID3D11Device_CreateTexture2D(f->dev,&desc,NULL,&f->stage)))goto done;
+     f->x=x;f->y=y;f->w=w;f->h=h;QueryPerformanceFrequency(&f->clock);
+     ok=1;goto done;
+    }
+    IDXGIOutput_Release(output);output=NULL;
+   }
+  }
+  IDXGIAdapter1_Release(adapter);adapter=NULL;
+ }
+ done:
+ if(ext)IDXGIOutput1_Release(ext);
+ if(output)IDXGIOutput_Release(output);
+ if(adapter)IDXGIAdapter1_Release(adapter);
+ if(factory)IDXGIFactory1_Release(factory);
+ if(ok)return f;
+ closeDup(f);return NULL;
+}
+// Return one fresh, independently valid texture; do not wait for the
+// compositor, use an old staging buffer, or queue another copy while the
+// previous GPU transfer is pending. -1 means the duplication must be reset.
+static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* arrow){
+ if(!f)return 0;
+ D3D11_MAPPED_SUBRESOURCE m={0};
+ if(f->pending){
+  HRESULT hr=ID3D11DeviceContext_Map(f->ctx,(ID3D11Resource*)f->stage,0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+  if(hr==DXGI_ERROR_WAS_STILL_DRAWING)return 0;
+  if(FAILED(hr))return -1;
+  ID3D11DeviceContext_Unmap(f->ctx,(ID3D11Resource*)f->stage,0);f->pending=0;
+ }
+ IDXGIResource* resource=NULL;ID3D11Texture2D* frame=NULL;
+ DXGI_OUTDUPL_FRAME_INFO info={0};
+ HRESULT hr=IDXGIOutputDuplication_AcquireNextFrame(f->dup,0,&info,&resource);
+ if(hr==DXGI_ERROR_WAIT_TIMEOUT)return 0;
+ if(FAILED(hr))return -1;
+ int answer=0;
+ if(info.LastMouseUpdateTime.QuadPart)f->hasPointer=info.PointerPosition.Visible!=0;
+ // DXGI can bake the cursor into the desktop on some systems. Accept a
+ // texture only when DXGI has reported a separate hardware pointer. Keep
+ // the existing GDI path for unknown/baked cursors or custom cursor shapes.
+ CURSORINFO ci={0};ci.cbSize=sizeof(ci);
+ if(!f->hasPointer||!info.LastPresentTime.QuadPart||info.ProtectedContentMaskedOut||!GetCursorInfo(&ci)||
+    !(ci.flags&CURSOR_SHOWING)||ci.ptScreenPos.x<f->x||ci.ptScreenPos.x>=f->x+f->w||ci.ptScreenPos.y<f->y||ci.ptScreenPos.y>=f->y+f->h)goto release;
+ if(!hide&&(ci.flags&CURSOR_SHOWING)&&(!arrow||ci.hCursor!=LoadCursorW(NULL,MAKEINTRESOURCEW(32512))))goto release;
+ if(!resource||FAILED(IDXGIResource_QueryInterface(resource,&IID_ID3D11Texture2D,(void**)&frame))){answer=-1;goto release;}
+ D3D11_TEXTURE2D_DESC desc={0};ID3D11Texture2D_GetDesc(frame,&desc);
+ if(desc.Width!=(UINT)f->w||desc.Height!=(UINT)f->h||desc.Format!=DXGI_FORMAT_B8G8R8A8_UNORM||
+    desc.ArraySize!=1||desc.MipLevels!=1||desc.SampleDesc.Count!=1){answer=-1;goto release;}
+ ID3D11DeviceContext_CopyResource(f->ctx,(ID3D11Resource*)f->stage,(ID3D11Resource*)frame);
+ f->pending=1;
+ // Bound GPU read-back polling to one millisecond. A busy GPU must not
+ // make a capture wait for the command queue; GDI takes over this frame.
+ LARGE_INTEGER start,now;QueryPerformanceCounter(&start);
+ ID3D11DeviceContext_Flush(f->ctx);
+ do{
+  hr=ID3D11DeviceContext_Map(f->ctx,(ID3D11Resource*)f->stage,0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+  if(hr!=DXGI_ERROR_WAS_STILL_DRAWING)break;
+  QueryPerformanceCounter(&now);
+ }while(f->clock.QuadPart>0&&now.QuadPart-start.QuadPart<f->clock.QuadPart/1000);
+ if(hr==DXGI_ERROR_WAS_STILL_DRAWING)goto release;
+ if(FAILED(hr)){answer=-1;goto release;}
+ f->pending=0;
+ ci.cbSize=sizeof(ci);
+ if(m.pData&&m.RowPitch>=(UINT)f->w*4&&GetCursorInfo(&ci)&&(ci.flags&CURSOR_SHOWING)&&
+    ci.ptScreenPos.x>=f->x&&ci.ptScreenPos.x<f->x+f->w&&ci.ptScreenPos.y>=f->y&&ci.ptScreenPos.y<f->y+f->h&&
+    (hide||(arrow&&ci.hCursor==LoadCursorW(NULL,MAKEINTRESOURCEW(32512))))){
+  for(int y=0;y<f->h;y++)rgbaCopy(pixels+(size_t)y*f->w*4,(const unsigned char*)m.pData+(size_t)y*m.RowPitch,f->w);
+  if(!hide&&arrow&&(ci.flags&CURSOR_SHOWING)){
+   int x=ci.ptScreenPos.x-f->x,y=ci.ptScreenPos.y-f->y;
+   if(x>=0&&x<f->w&&y>=0&&y<f->h){
+    unsigned int u=(unsigned int)((int64_t)x*65535/(f->w>1?f->w-1:1));
+    unsigned int v=(unsigned int)((int64_t)y*65535/(f->h>1?f->h-1:1));
+    arrow[0]=1;arrow[1]=u>>8;arrow[2]=u;arrow[3]=v>>8;arrow[4]=v;
+   }
+  }
+  answer=1;
+ }
+ ID3D11DeviceContext_Unmap(f->ctx,(ID3D11Resource*)f->stage,0);
+ release:
+ if(frame)ID3D11Texture2D_Release(frame);
+ if(resource)IDXGIResource_Release(resource);
+ if(FAILED(IDXGIOutputDuplication_ReleaseFrame(f->dup)))answer=-1;
+ return answer;
+}
 static void event(int op,int x,int y){
  INPUT e={0};
  if(op==13){
@@ -140,7 +273,7 @@ static int focusedEdit(int x,int y){
 }
 */
 import "C"
-import("bytes";"image";"image/jpeg")
+import("bytes";"image";"image/jpeg";"time")
 
 func init(){
  readLiveArrow=func(d display)(a [5]byte){
@@ -165,6 +298,13 @@ type captureState struct{
  lossless screenPNG
  atlas tileAtlas
  surface C.FrameStore
+ dup *C.DupStore
+ dupSetup *desktopSetup
+ dupDisplay display
+ dupRetry time.Time
+ dupChecked,lastFast bool
+ dupAttempts int
+ dupPixels []byte
  current,previous,encoded []byte
  dirty uint16
  patches int
@@ -175,7 +315,87 @@ func resize(b []byte,n int)[]byte{
  if cap(b)<n{return make([]byte,n)}
  return b[:n]
 }
-func(f *captureState)releaseSurface(){C.clearStore(&f.surface)}
+// D3D device creation can take tens of milliseconds. Never do it in the
+// serial capture/input pipeline; keep at most one native setup in flight
+// across all sessions and let cancellation release any late result.
+type desktopSetup struct{
+ d display
+ ready chan *C.DupStore
+ stop chan struct{}
+}
+var desktopSetupSlot=make(chan struct{},1)
+func startDesktopSetup(d display)*desktopSetup{
+ select{case desktopSetupSlot<-struct{}{}:default:return nil}
+ setup:=&desktopSetup{d:d,ready:make(chan *C.DupStore),stop:make(chan struct{})}
+ go func(){
+  defer func(){<-desktopSetupSlot}()
+  dup:=C.openDup(C.int(d.x),C.int(d.y),C.int(d.w),C.int(d.h))
+  select{case setup.ready<-dup:case <-setup.stop:C.closeDup(dup)}
+ }()
+ return setup
+}
+func(f *captureState)closeDup(){
+ C.closeDup(f.dup);f.dup=nil;f.dupChecked=false;f.dupAttempts=0;f.dupPixels=nil
+}
+func(f *captureState)releaseSurface(){
+ if f.dupSetup!=nil{close(f.dupSetup.stop);f.dupSetup=nil}
+ f.closeDup();C.clearStore(&f.surface)
+}
+func desktopDupEligible(p video)bool{
+ return p.fast&&p.width==p.w&&p.height==p.h&&p.width>=2&&p.height>=2&&p.width<=3840&&p.height<=3840&&p.width*p.height<=8294400&&(p.hide||p.cursor!=nil)
+}
+func(f *captureState)readPixels(p video,raw []byte)bool{
+ f.lastFast=false
+ var hide C.int
+ if p.hide{hide=1}
+ var arrow *C.uchar
+ if p.cursor!=nil{*p.cursor=[5]byte{};arrow=(*C.uchar)(&p.cursor[0])}
+ gdi:=func()bool{
+  // A failed GPU attempt may have filled arrow metadata before returning.
+  if p.cursor!=nil{*p.cursor=[5]byte{}}
+  return C.screen(&f.surface,(*C.uchar)(&raw[0]),C.int(p.x),C.int(p.y),C.int(p.w),C.int(p.h),C.int(p.width),C.int(p.height),hide,arrow)!=0
+ }
+ eligible:=desktopDupEligible(p)
+ if f.dupSetup!=nil{
+  select{
+  case result:=<-f.dupSetup.ready:
+   d:=f.dupSetup.d;f.dupSetup=nil
+   if eligible&&d==p.display{
+    f.closeDup();f.dup=result;f.dupDisplay=d
+    if result==nil{f.dupRetry=time.Now().Add(30*time.Second)}
+   }else{C.closeDup(result)}
+  default:
+  }
+ }
+ if f.dup!=nil&&(!eligible||f.dupDisplay!=p.display){f.closeDup();f.dupRetry=time.Time{}}
+ if !eligible{return gdi()}
+ if f.dup==nil{
+  // Preserve the first frame. Hardware initialization starts only after
+  // the ordinary pixels are already available to this capture.
+  ok:=gdi()
+  if ok&&f.dupSetup==nil&&time.Now().After(f.dupRetry){f.dupSetup=startDesktopSetup(p.display)}
+  return ok
+ }
+ if f.dupChecked{
+  r:=C.dupScreen(f.dup,(*C.uchar)(&raw[0]),hide,arrow)
+  if r==1{f.lastFast=true;return true}
+  if r<0{f.closeDup();f.dupRetry=time.Now().Add(30*time.Second)}
+  return gdi()
+ }
+ // Validate the exact native pixels against existing GDI on this output
+ // before switching, and continue sending GDI until parity is confirmed.
+ // A moving desktop may make two consecutive captures differ; do not lower
+ // the comparison threshold and do not opt in on an ambiguous result.
+ f.dupPixels=resize(f.dupPixels,len(raw))
+ r:=C.dupScreen(f.dup,(*C.uchar)(&f.dupPixels[0]),hide,arrow)
+ ok:=gdi()
+ if r==1&&ok{
+  f.dupAttempts++
+  if bytes.Equal(raw,f.dupPixels){f.dupChecked=true;f.dupPixels=nil
+  }else if f.dupAttempts>=3{f.closeDup();f.dupRetry=time.Now().Add(30*time.Second)}
+ }else if r<0{f.closeDup();f.dupRetry=time.Now().Add(30*time.Second)}
+ return ok
+}
 func(f *captureState)capture(p video)[]byte{
  if p.deferred==nil{
   if p.bands!=nil&&p.bands.stale!=nil{
@@ -207,11 +427,7 @@ func(f *captureState)encodeFrame(p video)[]byte{
  size:=p.width*p.height*4
  f.current=resize(f.current,size)
  raw:=f.current
- var hide C.int
- if p.hide{hide=1}
- var arrow *C.uchar
- if p.cursor!=nil{*p.cursor=[5]byte{};arrow=(*C.uchar)(&p.cursor[0])}
- if C.screen(&f.surface,(*C.uchar)(&raw[0]),C.int(p.x),C.int(p.y),C.int(p.w),C.int(p.h),C.int(p.width),C.int(p.height),hide,arrow)==0{return nil}
+ if !f.readPixels(p,raw){return nil}
  full:=image.Rect(0,0,p.width,p.height)
  rect:=full
  if p.fast&&!p.avc{

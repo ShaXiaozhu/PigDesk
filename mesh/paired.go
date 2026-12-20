@@ -52,7 +52,7 @@ func(n *Node)pairedSession(peer net.Conn,id string)(chan int,func()){
    if ctx.Err()!=nil{return}
    n.mu.Lock()
    valid:=n.active&&n.sessions[peer]==id&&n.allowed(id)
-   local:=n.lineCmd!=nil||n.inboundPathPeer==peer&&n.inboundPeerRelay
+   local:=n.lineCmd!=nil||n.inboundPathPeer==peer&&(n.inboundPeerRelay||n.inboundDirect)
    n.mu.Unlock()
    if !valid{return}
    if local||time.Now().After(expires){target=0}

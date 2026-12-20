@@ -50,7 +50,12 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
   go n.lineWorker(ctx,n.lineCmd)
  }
  n.info.PathMS=0;n.info.ProbeRegion=""
+ // Start rediscovering the authenticated selected peer’s usable NAT
+ // endpoints while the TCP handshake is in flight, not after receiving
+ // two slow relay replies. The shared guard prevents refresh storms.
+ prewarm:=n.server!=nil&&n.info.Route!="Direct"&&!n.info.PeerRelayed
  n.mu.Unlock()
+ if prewarm{go n.refreshNetwork(ctx)}
  go func(){
   defer func(){
    n.mu.Lock()
@@ -123,11 +128,12 @@ func(n *Node)reversePath(peer net.Conn,id string,slowAck <-chan struct{})context
   if err!=nil{return}
   defer func(){
    n.mu.Lock()
-   if n.inboundPathPeer==peer{n.inboundPathPeer=nil;n.inboundPeerRelay=false}
+   if n.inboundPathPeer==peer{n.inboundPathPeer=nil;n.inboundPeerRelay=false;n.inboundDirect=false}
    n.mu.Unlock()
   }()
   var health pathHealth
   var search directSearch
+  prewarm:=true
   for ctx.Err()==nil{
    n.mu.Lock()
    addr:=n.activeAddress(peer,id)
@@ -140,10 +146,17 @@ func(n *Node)reversePath(peer net.Conn,id string,slowAck <-chan struct{})context
    valid:=n.activeAddress(peer,id)==addr
    if valid&&ctx.Err()==nil&&e==nil&&result!=nil&&result.Err==""&&result.LatencySeconds>0{
     n.inboundPathPeer=peer
-    n.inboundPeerRelay=result.PeerRelay!=""&&!directReply(result,e)
+    n.inboundDirect=directReply(result,e)
+    n.inboundPeerRelay=result.PeerRelay!=""&&!n.inboundDirect
    }
    n.mu.Unlock()
    if !valid||ctx.Err()!=nil{return}
+   // The host can begin its reciprocal STUN update on the first confirmed
+   // relay reply, while the controlling peer is already probing the NAT.
+   if prewarm&&e==nil&&result!=nil&&result.Err==""&&result.LatencySeconds>0{
+    prewarm=false
+    if result.DERPRegionID>0&&result.PeerRelay==""{go n.refreshNetwork(ctx)}
+   }
    delay,refresh:=health.observe(time.Now(),result,e)
    delay,renew:=search.step(time.Now(),result,e,delay)
    if refresh||renew{n.refreshLinks(ctx,search.fallBack)}

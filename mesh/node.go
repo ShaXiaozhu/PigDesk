@@ -54,7 +54,7 @@ type Node struct{
  pathWake chan struct{}
  nextDiscovery,nextHandoff time.Time
  inboundPathPeer net.Conn
- inboundPeerRelay bool
+ inboundPeerRelay,inboundDirect bool
  selectionChanged chan struct{}
  done chan struct{}
  revoke context.CancelFunc
@@ -209,7 +209,7 @@ func (n *Node) run(){
    // DERP preferences. PeerRelay describes an existing authenticated
    // UDP relay, independent of the peer's DERP registration.
    peerHome,peerRelayed:=peerRouteInfo(st,id)
-   resetPref:=n.setPeerRouteLocked(peerHome,peerRelayed)
+   resetPref:=n.setPeerRouteLocked(peerHome,peerRelayed)||n.releaseDirectPreferenceLocked()
    n.mu.Unlock()
    if resetPref{n.Line(-4)}
    if !enabled || receiving!=self { stopInbound() }

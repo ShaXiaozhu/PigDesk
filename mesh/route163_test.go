@@ -1,0 +1,91 @@
+package mesh
+
+import (
+ "context"
+ "testing"
+ "time"
+)
+
+// A low input path and a low video-return path can live on different
+// carriers. Compare both ways of using one region and keep the measured
+// winner, without mistaking the paired home for the independent path.
+func TestRelayIndependentReturn163(t *testing.T){
+ rows:=[]RelayLine{{ID:7,Code:"tok"},{ID:20,Code:"hkg"}}
+ ch:=make(chan int,1)
+ n:=Node{lineCmd:ch,info:Info{HomeDERP:"tok",PeerHomeDERP:"tok",Route:"Relay"}}
+ ctx,cancel:=context.WithTimeout(context.Background(),9*time.Second)
+ defer cancel()
+ current:=homeChoice{}
+ attempts:=[]homeChoice{}
+ apply:=func(c homeChoice)bool{
+  current=c
+  attempts=append(attempts,c)
+  n.mu.Lock();defer n.mu.Unlock()
+  n.info.HomeDERP="tok";n.info.PeerHomeDERP="tok";n.info.PairRegion=0
+  if c.id==20{
+   n.info.HomeDERP="hkg"
+   if c.paired{n.info.PairRegion=20;n.info.PeerHomeDERP="hkg"}
+  }
+  return true
+ }
+ stopped:=make(chan struct{})
+ go func(){
+  defer close(stopped)
+  tick:=time.NewTicker(time.Millisecond);defer tick.Stop()
+  for{
+   select{case <-ctx.Done():return;case <-tick.C:}
+   n.mu.Lock();ticket,home,remote:=n.info.FrameTicket,n.info.HomeDERP,n.info.PeerHomeDERP;n.mu.Unlock()
+   if ticket==0{continue}
+   ms:=300
+   if home=="hkg"{
+    if remote=="tok"{ms=75}else{ms=150}
+   }
+   n.ReportTimedFrame(ticket,ms,100000,1920,1080,2,ms-20)
+  }
+ }()
+ result:=n.comparePathModes(ctx,ch,rows,"tok",homeChoice{},apply,1,true)
+ cancel();<-stopped
+ if result!="compared"||current!=(homeChoice{20,false})||len(attempts)!=3||attempts[0]!=(homeChoice{20,false})||attempts[1]!=(homeChoice{20,true})||rows[1].FrameMS!=75{
+  t.Fatal(result,current,attempts,rows)
+ }
+ t.Log("synthetic route choice: independent controller Hong Kong + peer Tokyo beat shared Hong Kong")
+}
+
+func TestRelayRejectMixedPath163(t *testing.T){
+ info:=Info{Route:"Relay",HomeDERP:"hkg",PeerHomeDERP:"tok"}
+ c:=homeChoice{20,false}
+ if !candidateRoute(info,"hkg",c,true)||candidateRoute(info,"hkg",homeChoice{20,true},true){t.Fatal("independent path")}
+ paired:=info;paired.PairRegion=20
+ if candidateRoute(paired,"hkg",homeChoice{20,true},true){t.Fatal("remote still on previous home")}
+ paired.PeerHomeDERP="hkg"
+ if !candidateRoute(paired,"hkg",homeChoice{20,true},true)||candidateRoute(paired,"hkg",c,true)||sameFramePath(info,paired){t.Fatal("paired path")}
+ unknown:=info;unknown.PeerHomeDERP=""
+ if candidateRoute(unknown,"hkg",c,true){t.Fatal("remote route not known")}
+ ch:=make(chan int,1)
+ n:=Node{lineCmd:ch,info:info}
+ ctx,cancel:=context.WithTimeout(context.Background(),time.Second);defer cancel()
+ result:=make(chan bool,1)
+ go func(){_,ok:=n.frameSample(ctx,ch,"hkg",false);result<-ok}()
+ // A real-frame ticket is created under the route lock; deliberately
+ // switch the remote path before the same ticket's completion arrives.
+ for ctx.Err()==nil{
+  n.mu.Lock();ticket:=n.info.FrameTicket
+  if ticket!=0{n.info.PeerHomeDERP="fra"}
+  n.mu.Unlock()
+  if ticket!=0{n.ReportTimedFrame(ticket,40,100000,1920,1080,2,15);break}
+  time.Sleep(time.Millisecond)
+ }
+ select{case ok:=<-result:if ok||ctx.Err()!=nil{t.Fatal("credited a mixed path")};case <-ctx.Done():t.Fatal("route ticket timeout")}
+}
+
+func TestRelayDirectRelease163(t *testing.T){
+ n:=Node{info:Info{Route:"Relay",PreferredLine:20,PairRegion:20},pathWake:make(chan struct{},1)}
+ n.setRouteLocked("Direct")
+ if !n.releaseDirectPreferenceLocked()||len(n.pathWake)!=1{t.Fatal("direct recovery retained automatic pin")}
+ n.info.ManualLine=20
+ if n.releaseDirectPreferenceLocked(){t.Fatal("manual fallback discarded")}
+ n.info.ManualLine=0;n.info.PairRegion=0;n.info.PreferredLine=20
+ if !n.releaseDirectPreferenceLocked(){t.Fatal("independent pin retained")}
+ n.info.PreferredLine=0
+ if n.releaseDirectPreferenceLocked(){t.Fatal("unnecessary reset")}
+}
