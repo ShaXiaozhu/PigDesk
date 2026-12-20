@@ -1,7 +1,7 @@
 name: Relay lab
 on:
   push:
-    branches: ['test/relay-*', '!test/relay-163-build', '!test/relay-163-paired']
+    branches: ['test/relay-*', '!test/relay-163-build', '!test/relay-163-paired', '!test/relay-163-effort']
   workflow_call:
   workflow_dispatch:
 permissions:

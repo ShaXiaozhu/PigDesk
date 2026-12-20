@@ -1,0 +1,25 @@
+name: PigDesk 163 lossless effort experiment
+on:
+  push:
+    branches: ['test/relay-163-effort']
+permissions:
+  contents: read
+jobs:
+  effort:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: go1.25.5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compare identical lossless 1080p images at compression effort levels
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          go test -mod=mod -count=1 -v -run '^TestInk(Effort|Plane)163$' ./mesh
