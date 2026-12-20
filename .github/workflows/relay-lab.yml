@@ -1,106 +1,27 @@
-name: Relay lab
+name: Relay geometry experiment (local codec only)
 on:
   push:
-    branches: ['test/relay-*', '!test/relay-163-build', '!test/relay-163-paired', '!test/relay-163-effort']
+    branches: ['test/relay-163-geometry']
   workflow_call:
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  lab:
+  experiment:
+    if: github.ref_name == 'test/relay-163-geometry'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022]
+        os: [windows-2022, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 18
+    timeout-minutes: 15
     env:
-      PIGDESK_LAB: '1'
-      PIGDESK_SPLIT163_LAB: '1'
       GOTOOLCHAIN: go1.25.5
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Inventory Android devices without collecting identifiers
-        if: runner.os == 'Linux'
-        run: |
-          adb devices | awk '$2=="device" {n++} END {print "attached Android devices:",n+0}'
-          if test -e /dev/kvm; then echo "virtualization available"; fi
-      - name: Exercise the production mesh and codec
+      - name: Compare exact 1080p strip geometries without public network probes
         shell: bash
         run: |
           git config --global core.longpaths true
-          mkdir -p samples
-          go test -mod=mod -count=1 -v -run 'Test(Relay|EarlyProfile|Hosted|ScrollMatches|.*163$|DirectInputStream163/|MotionFIFO$)' ./mesh
-      - name: Check band ownership under the race detector
-        if: runner.os == 'Linux'
-        run: go test -mod=mod -race -count=1 -run '^TestRelay(InterruptedPipeline|Lossless|Palette|FlatRGB|BandReference|NarrowReference)$' ./mesh
-      - name: Decode the synthetic wire samples on Android
-        if: runner.os == 'Linux'
-        run: |
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-          sdkmanager "emulator" "system-images;android-34;default;x86_64" "platforms;android-34" "build-tools;34.0.0"
-          export ANDROID_USER_HOME="$HOME/.android"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo no | avdmanager create avd -n lab -k "system-images;android-34;default;x86_64" --force
-          if ! test -f "$ANDROID_AVD_HOME/lab.ini"; then
-            ini=$(find "$HOME" "$ANDROID_HOME" -name lab.ini -print -quit)
-            test -n "$ini"
-            export ANDROID_AVD_HOME="$(dirname "$ini")"
-          fi
-          emulator -list-avds
-          android="$ANDROID_HOME/platforms/android-34/android.jar"
-          javac --release 11 -classpath "$android" tools/RelayDecode.java tools/RelayInput.java
-          "$ANDROID_HOME/build-tools/34.0.0/d8" --lib "$android" --output samples/lab.jar tools/RelayDecode.class tools/RelayInput.class
-          launch=("$ANDROID_HOME/emulator/emulator" -avd lab -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect)
-          if ! test -w /dev/kvm; then
-            test "$RUNNER_ENVIRONMENT" = github-hosted
-            command -v setfacl || sudo -n apt-get install -y acl
-            sudo -n setfacl -m "u:$(id -un):rw" /dev/kvm
-          fi
-          "${launch[@]}" > /tmp/emulog 2>&1 &
-          pid=$!
-          sleep 4
-          kill -0 "$pid" || { tail -20 /tmp/emulog; exit 1; }
-          trap 'adb emu kill || true' EXIT
-          timeout 180 adb wait-for-device || { tail -20 /tmp/emulog; exit 1; }
-          for i in {1..90}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
-          adb push samples /data/local/tmp/pigdesk-relay-lab
-          adb shell CLASSPATH=/data/local/tmp/pigdesk-relay-lab/lab.jar app_process /system/bin RelayDecode
-          adb reverse tcp:38746 tcp:38746
-          PIGDESK_LIVE_LAB=1 PIGDESK_ADB_TEST=1 go test -mod=mod -count=1 -v -run '^TestAndroidInteraction$' ./mesh &
-          server=$!
-          for i in {1..60}; do if test -f samples/ready; then break; fi; sleep 1; done
-          test -f samples/ready
-          timeout 115 adb shell CLASSPATH=/data/local/tmp/pigdesk-relay-lab/lab.jar app_process /system/bin RelayInput
-          wait "$server"
-      - name: Public DERP HTTPS probe only (not a relayed session)
-        shell: bash
-        run: |
-          python - <<'PY'
-          import http.client,json,re,time,urllib.request
-          try:
-              with urllib.request.urlopen("https://login.tailscale.com/derpmap/default",timeout=8) as r:
-                  regions=json.load(r)["Regions"]
-              for code in ("tok","nyc"):
-                  region=next((v for v in regions.values() if v["RegionCode"]==code),None)
-                  if not region:continue
-                  for node in region["Nodes"][:2]:
-                      host=node.get("HostName","")
-                      if not re.fullmatch(r"derp[a-z0-9-]+[.]tailscale[.]com",host):continue
-                      c=http.client.HTTPSConnection(host,timeout=6)
-                      try:
-                          c.connect()
-                          for i in range(3):
-                              start=time.perf_counter()
-                              c.request("GET","/derp/latency-check")
-                              resp=c.getresponse()
-                              resp.read()
-                              print("DERP HTTPS",code,host,resp.status,round(1000*(time.perf_counter()-start),1),"ms")
-                          if 200<=resp.status<300:break
-                      except OSError as exc:print("Probe unavailable",code,type(exc).__name__)
-                      finally:c.close()
-          except (OSError,ValueError,KeyError) as exc:print("Map unavailable",type(exc).__name__)
-          PY
+          go test -mod=mod -count=1 -v -run '^TestInkGeometry163$' ./mesh
