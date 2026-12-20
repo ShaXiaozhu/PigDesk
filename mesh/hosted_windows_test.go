@@ -1,5 +1,5 @@
 package mesh
-import("testing";"time";"os";"runtime")
+import("testing";"time";"os";"runtime";"syscall";"unsafe")
 func TestHostedDesktop(t *testing.T){
  if os.Getenv("PIGDESK_LAB")!="1"||os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted"{t.Skip("hosted only")}
  runtime.LockOSThread();defer runtime.UnlockOSThread()
@@ -63,25 +63,80 @@ func TestHostedDup163(t *testing.T){
  raw:=make([]byte,p.width*p.height*4)
  var baseline,attempt captureState
  defer baseline.releaseSurface();defer attempt.releaseSurface()
+ // Create a temporary, opaque topmost test window covering just the hosted
+ // primary monitor. Produce alternating synthetic color fields; compare all
+ // captured pixels with the expected RGBA (not just a checksum or timestamp).
+ u:=syscall.NewLazyDLL("user32.dll");g:=syscall.NewLazyDLL("gdi32.dll")
+ k:=syscall.NewLazyDLL("kernel32.dll");dwm:=syscall.NewLazyDLL("dwmapi.dll")
+ color:=uintptr(0)
+ name,_:=syscall.UTF16PtrFromString("PigDeskSyntheticCapture163")
+ instance,_,_:=k.NewProc("GetModuleHandleW").Call(0)
+ cursor,_,_:=u.NewProc("LoadCursorW").Call(0,32512)
+ wndProc:=syscall.NewCallback(func(hwnd,msg,wp,lp uintptr)uintptr{
+  if msg==0x14{return 1} // WM_ERASEBKGND: the paint covers the client area.
+  if msg==0xf{
+   var paint [16]uintptr;var rect [4]int32
+   dc,_,_:=u.NewProc("BeginPaint").Call(hwnd,uintptr(unsafe.Pointer(&paint[0])))
+   brush,_,_:=g.NewProc("CreateSolidBrush").Call(color)
+   u.NewProc("GetClientRect").Call(hwnd,uintptr(unsafe.Pointer(&rect[0])))
+   u.NewProc("FillRect").Call(dc,uintptr(unsafe.Pointer(&rect[0])),brush)
+   g.NewProc("DeleteObject").Call(brush)
+   u.NewProc("EndPaint").Call(hwnd,uintptr(unsafe.Pointer(&paint[0])))
+   return 0
+  }
+  r,_,_:=u.NewProc("DefWindowProcW").Call(hwnd,msg,wp,lp);return r
+ })
+ wc:=struct{style uint32;proc uintptr;clsExtra,wndExtra int32;instance,icon,cursor,background,menu,name uintptr}{proc:wndProc,instance:instance,cursor:cursor,name:uintptr(unsafe.Pointer(name))}
+ atom,_,e:=u.NewProc("RegisterClassW").Call(uintptr(unsafe.Pointer(&wc)))
+ if atom==0{t.Skipf("cannot register hosted test window: %v",e)}
+ defer u.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(name)),instance)
+ hwnd,_,e:=u.NewProc("CreateWindowExW").Call(0x08000088,uintptr(unsafe.Pointer(name)),0,0x80000000,uintptr(d.x),uintptr(d.y),uintptr(d.w),uintptr(d.h),0,0,instance,0)
+ if hwnd==0{t.Skipf("cannot create hosted test window: %v",e)}
+ defer u.NewProc("DestroyWindow").Call(hwnd)
+ var prior [2]int32
+ if ok,_,_:=u.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&prior[0])));ok!=0{
+  defer u.NewProc("SetCursorPos").Call(uintptr(prior[0]),uintptr(prior[1]))
+ }
+ if ok,_,_:=u.NewProc("SetWindowPos").Call(hwnd,^uintptr(0),0,0,0,0,0x0053);ok==0{t.Skip("cannot show hosted test window")}
+ flush:=dwm.NewProc("DwmFlush")
+ if err:=flush.Find();err!=nil{t.Skip("cannot synchronize hosted compositor")}
+ rgbs:=[2][3]byte{{25,85,165},{190,55,105}}
+ phase:=0
+ paintAndSync:=func()[3]byte{
+  phase^=1;c:=rgbs[phase];color=uintptr(c[0])|(uintptr(c[1])<<8)|(uintptr(c[2])<<16)
+  u.NewProc("SetCursorPos").Call(uintptr(d.x+d.w/2+phase*8),uintptr(d.y+d.h/2))
+  u.NewProc("RedrawWindow").Call(hwnd,0,0,0x0101)
+  g.NewProc("GdiFlush").Call()
+  flush.Call()
+  return c
+ }
+ exact:=func(c [3]byte)bool{
+  for i:=0;i<len(raw);i+=4{if raw[i]!=c[0]||raw[i+1]!=c[1]||raw[i+2]!=c[2]||raw[i+3]!=255{return false}}
+  return true
+ }
  gdi:=p;gdi.fast=false
+ want:=paintAndSync()
+ if !baseline.readPixels(gdi,raw)||!exact(want){t.Skip("synthetic pattern not fully visible in hosted desktop; no capture comparison")}
  var samplesGDI,samplesDXGI,samplesFallback []time.Duration
- for i:=0;i<8;i++{
-  start:=time.Now();if !baseline.readPixels(gdi,raw){t.Fatal("GDI unavailable")}
-  samplesGDI=append(samplesGDI,time.Since(start))
+ // Alternate order and change the pattern before every acquisition. Same
+ // pacing and presentation barrier for GDI and candidate. DwmFlush and GUI
+ // drawing are outside the timer; these are only post-presentation capture times.
+ for i:=0;i<20;i++{
+  for j:=0;j<2;j++{
+   useFast:=(i+j)%2==1
+   want:=paintAndSync();start:=time.Now()
+   cap,config:=&baseline,gdi;if useFast{cap,config=&attempt,p}
+   if !cap.readPixels(config,raw){t.Fatal("capture lost fallback")}
+   took:=time.Since(start)
+   if !exact(want){t.Fatalf("wrong synthetic color field fast=%t gpu=%t",useFast,cap.lastFast)}
+   if !useFast{samplesGDI=append(samplesGDI,took)
+   }else if cap.lastFast{
+    if !cap.dupChecked{t.Fatal("DXGI accepted without exact GDI pixel parity")}
+    samplesDXGI=append(samplesDXGI,took)
+   }else{samplesFallback=append(samplesFallback,took)}
+  }
  }
- // Allow asynchronous setup, but ensure it never prevents ordinary capture.
- // Unsupported virtual GPU, hidden/baked cursor, no fresh compositor frame,
- // and uncertain pixel parity all correctly take the GDI fallback.
- for i:=0;i<24;i++{
-  start:=time.Now();if !attempt.readPixels(p,raw){t.Fatal("fast path lost the GDI fallback")}
-  took:=time.Since(start)
-  if attempt.lastFast{
-   if !attempt.dupChecked{t.Fatal("DXGI accepted without exact GDI pixel parity")}
-   samplesDXGI=append(samplesDXGI,took)
-  }else{samplesFallback=append(samplesFallback,took)}
-  time.Sleep(10*time.Millisecond)
- }
- t.Logf("CAPTURE163 GH-hosted-VM native=%dx%d GDI_only=%v DXGI_verified_fresh=%v GDI_fallback=%v DXGI_available=%t exact_parity=%t",p.width,p.height,samplesGDI,samplesDXGI,samplesFallback,attempt.dup!=nil,attempt.dupChecked)
+ t.Logf("CAPTURE163 GH-hosted-VM SYNTHETIC changing native=%dx%d GDI_only=%v DXGI_verified_fresh=%v GDI_fallback=%v DXGI_available=%t exact_parity=%t diagnostics_attempt_timeout_noPresent_pointerRejected_readback_busy=%v",p.width,p.height,samplesGDI,samplesDXGI,samplesFallback,attempt.dup!=nil,attempt.dupChecked,attempt.dupDiagnostics())
 }
 
 func TestRelayDupEligible163(t *testing.T){
@@ -95,4 +150,21 @@ func TestRelayDupEligible163(t *testing.T){
  if !desktopDupEligible(legacy){t.Fatal("negotiated arrow should support duplication")}
  p.fast=false
  if desktopDupEligible(p){t.Fatal("ordinary capture should retain GDI")}
+}
+
+func TestRelayDupStride163(t *testing.T){
+ // Exercise one full SIMD group plus a scalar remainder on two padded rows.
+ w,h,pitch:=5,2,28
+ input:=make([]byte,pitch*h)
+ actual:=make([]byte,w*h*4)
+ for y:=0;y<h;y++{for x:=0;x<w;x++{
+  i:=y*pitch+4*x
+  input[i]=byte(10+x);input[i+1]=byte(60+y);input[i+2]=byte(120+x+y);input[i+3]=byte(x+y)
+ }}
+ if !dupRGBA(actual,input,w,h,pitch){t.Fatal("padded row conversion failed")}
+ for y:=0;y<h;y++{for x:=0;x<w;x++{
+  i:=(y*w+x)*4
+  if actual[i]!=byte(120+x+y)||actual[i+1]!=byte(60+y)||actual[i+2]!=byte(10+x)||actual[i+3]!=255{t.Fatalf("wrong RGBA at %d,%d: %v",x,y,actual[i:i+4])}
+ }}
+ if dupRGBA(actual,input[:pitch],w,h,pitch)||dupRGBA(actual,input,w,h,w*4-1){t.Fatal("invalid staging pitch accepted")}
 }
