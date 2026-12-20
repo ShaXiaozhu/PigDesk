@@ -1,5 +1,6 @@
 import 'dart:io' show zlib;
 import 'dart:convert' show base64Decode;
+import 'dart:async' show Completer,StreamController;
 import 'package:flutter/foundation.dart' show compute;
 import 'package:image/image.dart' as raster;
 import 'dart:ffi';
@@ -18,6 +19,126 @@ ui.Image _testSolid(int w,int h,int color){
   try{return picture.toImageSync(w,h);}finally{picture.dispose();}
 }
 void main(){
+ test('four submitted relay misses trigger an idle route comparison',(){
+   final watch=RelayTargetWatch();
+   for(var i=0;i<3;i++){expect(watch.note(1000+i*100,30,56,65),isFalse);}
+   expect(watch.note(1300,30,56,65),isTrue);
+   for(var i=0;i<3;i++){expect(watch.note(2000+i*100,30,56,65),isFalse);}
+   expect(watch.note(2400,10,40,100),isFalse); // local submission bottleneck
+   expect(watch.note(2500,30,56,65),isFalse);
+   expect(watch.note(2600,30,56,65),isFalse);
+   expect(watch.note(30000,30,56,65),isFalse); // stale history gap
+   expect(watch.note(30100,30,47,50),isFalse); // target met
+   expect(watch.note(30200,30,56,65),isFalse);
+   watch.reset();
+   expect(watch.note(30300,30,56,65),isFalse);
+ });
+ test('one bounded read-ahead packet overlaps decoding without applying it',()async{
+   final stream=StreamController<Uint8List>();
+   final reader=RelayPacketReader(stream.stream);
+   final arrived=Completer<void>();
+   final stamps=<int>[];
+   int now(){
+     stamps.add(stamps.length+1);
+     if(stamps.length==4)arrived.complete();
+     return stamps.last;
+   }
+   void validate(int kind,int length){
+     if(kind>21||length<1||length>16)throw const FormatException('packet bounds');
+   }
+   void emit(List<int> bytes)=>stream.add(Uint8List.fromList(bytes));
+   try{
+     emit([0,0,0,2,1,2]);
+     final first=await reader.packet(validate,now);
+     expect(first.kind,0);expect(first.data,[1,2]);
+     expect((first.headerUs,first.receivedUs),(1,2));
+     // The consumer is still decoding the first image. A discard marker
+     // arriving during that wait may be read, but never applied early.
+     reader.prefetch(validate,now);
+     reader.prefetch(validate,now);
+     emit([19,0]);emit([0,1]);emit([1]);
+     emit([14,0,0,2,3,4]);
+     await arrived.future.timeout(const Duration(seconds:2));
+     await Future<void>.delayed(Duration.zero);
+     expect(stamps,[1,2,3,4]); // not even a third header was consumed
+     final second=await reader.packet(validate,now);
+     expect(second.kind,19);expect(second.data,[1]);
+     expect((second.headerUs,second.receivedUs),(3,4));
+     expect(stamps,[1,2,3,4]); // original receive stamps, not repaint time
+     final third=await reader.packet(validate,now);
+     expect(third.kind,14);expect(third.data,[3,4]);
+     expect((third.headerUs,third.receivedUs),(5,6));
+   }finally{await reader.close();await stream.close();}
+ });
+ test('prefetch validates before reading invalid body, cancellation is contained',()async{
+   final stream=StreamController<Uint8List>();
+   final reader=RelayPacketReader(stream.stream);
+   final rejected=Completer<void>();
+   int now()=>0;
+   void validate(int kind,int length){
+     if(length>16){rejected.complete();throw const FormatException('packet length');}
+   }
+   try{
+     reader.prefetch(validate,now);
+     // No body is supplied. The oversized header alone must reject.
+     stream.add(Uint8List.fromList([20,0,1,0]));
+     await rejected.future.timeout(const Duration(seconds:2));
+     await expectLater(reader.packet(validate,now),throwsFormatException);
+     reader.prefetch(validate,now);
+     stream.add(Uint8List.fromList([20,0])); // interrupted partial header
+     await Future<void>.delayed(Duration.zero);
+     await reader.close();
+     await expectLater(reader.packet(validate,now),throwsStateError);
+   }finally{await reader.close();await stream.close();}
+ });
+ test('an already read packet is checked against current session capabilities',()async{
+   final stream=StreamController<Uint8List>();
+   final reader=RelayPacketReader(stream.stream);
+   final complete=Completer<void>();
+   bool allowed=true;int stamp=0;
+   void validate(int kind,int length){if(!allowed)throw StateError('unsupported');}
+   int now(){if(++stamp==2)complete.complete();return stamp;}
+   try{
+     reader.prefetch(validate,now);
+     stream.add(Uint8List.fromList([20,0,0,1,255]));
+     await complete.future.timeout(const Duration(seconds:2));
+     allowed=false;
+     await expectLater(reader.packet(validate,now),throwsStateError);
+   }finally{await reader.close();await stream.close();}
+ });
+ test('read-ahead overlaps a pause-sensitive split stream with synthetic decode wait',()async{
+   const splitDelay=Duration(milliseconds:8),decodeDelay=Duration(milliseconds:24);
+   Stream<Uint8List> fragments()async*{
+     yield Uint8List.fromList([0,0,0,2,1,2]);
+     await Future<void>.delayed(splitDelay);
+     yield Uint8List.fromList([12,0,0,4]);
+     await Future<void>.delayed(splitDelay);
+     yield Uint8List.fromList([3,4,5,6]);
+   }
+   final old=<int>[],fresh=<int>[];
+   Future<void> sample(bool ahead,int round)async{
+     final clock=Stopwatch()..start();
+     final reader=RelayPacketReader(fragments());
+     int now()=>clock.elapsedMicroseconds;
+     void validate(int kind,int length){if(length<1||length>8)throw const FormatException('packet');}
+     try{
+       expect((await reader.packet(validate,now)).data,[1,2]);
+       final start=now();
+       if(ahead)reader.prefetch(validate,now);
+       await Future<void>.delayed(decodeDelay);
+       final second=await reader.packet(validate,now);
+       final elapsed=now()-start;
+       expect(second.kind,12);expect(second.data,[3,4,5,6]);
+       if(round>0)(ahead?fresh:old).add(elapsed);
+     }finally{await reader.close();}
+   }
+   for(int i=0;i<6;i++){
+     if(i.isEven){await sample(false,i);await sample(true,i);}
+     else{await sample(true,i);await sample(false,i);}
+   }
+   old.sort();fresh.sort();
+   print('READAHEAD163 synthetic split stream + asynchronous decode (no socket or display) median: serial ${old[2]} us -> one-packet lookahead ${fresh[2]} us');
+ });
  test('one software decoder worker retains exact pixels across valid and bad frames',()async{
    final data=base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNg157+5+8/BggFACzgB4HxukQ8AAAAAElFTkSuQmCC');
    final worker=SoftwareFrameDecoder();

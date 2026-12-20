@@ -245,7 +245,19 @@ func(n *Node)Line(cmd int)bool{
 }
 
 type frameReply struct{ms,size,w,h,q,first int}
+// -1 is an explicit timeout reported by the current controller after a
+// started refresh on the same actual relay path. It is not a latency
+// sample. In particular, 0 (unsupported/invalid/cancelled) or a native
+// ticket deadline alone must never be interpreted as evidence of a stall.
+func clientProbeTimeout(v frameReply)bool{
+ return v.ms== -1&&v.size==0&&v.first==0&&v.w>=2&&v.h>=2&&v.w<=3840&&v.h<=3840&&v.w*v.h<=8294400&&v.q>=0&&v.q<=3
+}
+func sameFrameProfile(a,b frameReply)bool{return a.w==b.w&&a.h==b.h&&a.q==b.q}
 const fullFrameWait=24*time.Second
+// A fallback for a genuinely stalled baseline is not proof of 50 ms.
+// Require four full frames within this conservative response bound at
+// the unchanged display/quality profile before retaining an alternate.
+const stalledRecoveryLimit=250
 // The legacy controller may defer a new trial by four seconds and polls
 // its ticket every 500 ms. On an already measured <=500 ms route, an
 // eight-second candidate deadline leaves room for that delay and several
@@ -265,10 +277,11 @@ func(p routeTrialPolicy)candidateWait(worst int)time.Duration{
 }
 func(n *Node)ReportFrame(ticket,ms,size,w,h,q int){n.ReportTimedFrame(ticket,ms,size,w,h,q,0)}
 func(n *Node)ReportTimedFrame(ticket,ms,size,w,h,q,first int){
- if first<0||first>ms{ms=0}
+ v:=frameReply{ms,size,w,h,q,first}
+ if !clientProbeTimeout(v)&&(ms<0||first<0||first>ms){v.ms=0}
  n.mu.Lock();defer n.mu.Unlock()
  if ticket==0||ticket!=n.info.FrameTicket||n.frameResult==nil{return}
- select{case n.frameResult<-frameReply{ms,size,w,h,q,first}:default:}
+ select{case n.frameResult<-v:default:}
  n.info.FrameTicket=0
 }
 func(n *Node)frameSample(ctx context.Context,ch chan int,home string,pair bool)(frameReply,bool){
@@ -294,12 +307,15 @@ func(n *Node)frameSampleWithin(ctx context.Context,ch chan int,home string,pair 
  case <-timer.C:
  case v:=<-result:
   n.mu.Lock();defer n.mu.Unlock()
-  return v,ctx.Err()==nil&&v.ms>0&&v.size>0&&n.lineCmd==ch&&frameRoute(n.info,home,pair)&&sameFramePath(snapshot,n.info)
+  if ctx.Err()!=nil||n.lineCmd!=ch||!frameRoute(n.info,home,pair)||!sameFramePath(snapshot,n.info){return frameReply{},false}
+  if clientProbeTimeout(v)&&snapshot.PeerHomeDERP!=""{return v,false}
+  if v.ms<=0||v.size<=0{return frameReply{},false}
+  return v,true
  }
  return frameReply{},false
 }
 func comparableFrame(a,b frameReply)bool{
- return a.w==b.w&&a.h==b.h&&a.q==b.q&&a.size>0&&b.size>0&&max(a.size,b.size)<=min(a.size,b.size)*5/4
+ return sameFrameProfile(a,b)&&a.size>0&&b.size>0&&max(a.size,b.size)<=min(a.size,b.size)*5/4
 }
 func frameWins(old,next int)bool{return next>0&&next+25<=old&&next*10<=old*9}
 // A route that crosses the full-frame submission target needs four comparable
@@ -318,6 +334,16 @@ func betterMeasuredRoute(baseline,bestWorst,bestCost,nextWorst,nextCost int)bool
  if bestWorst<=50&&nextWorst>50{return false}
  if bestWorst>50&&fastCrossing(baseline,nextWorst){return true}
  return (frameWins(baseline,nextWorst)||fastCrossing(baseline,nextWorst))&&nextCost<bestCost
+}
+// A stalled baseline has no valid measured cost. Judge only confirmed
+// recovery samples, never subtract a fictitious timeout latency. Prefer
+// a target-level route over any fallback; otherwise favor full-frame
+// worst time with a small margin for the weighted jitter/first-strip cost.
+func betterRecoveredRoute(bestWorst,bestCost,nextWorst,nextCost int)bool{
+ if nextWorst<=0||nextWorst>stalledRecoveryLimit||nextCost<=0{return false}
+ if bestWorst==0{return true}
+ if (bestWorst<=50)!=(nextWorst<=50){return nextWorst<=50}
+ return nextWorst+4<=bestWorst||nextWorst<=bestWorst+3&&nextCost<bestCost
 }
 func pruneFrame(v frameReply,ceiling,bestWorst int)bool{
  // A first sample within the target still deserves the three subsequent
@@ -399,37 +425,52 @@ func(n *Node)comparePathModes(ctx context.Context,ch chan int,rows []RelayLine,h
  return n.comparePathModesPolicy(ctx,ch,rows,home,previous,apply,limit,variants,routeTrialPolicy{})
 }
 func(n *Node)comparePathModesPolicy(ctx context.Context,ch chan int,rows []RelayLine,home string,previous homeChoice,apply func(homeChoice)bool,limit int,variants bool,policy routeTrialPolicy)string{
- var ref frameReply
- score:=func(code string,ceiling,bestWorst int,pair bool,wait time.Duration)(int,int){
-  // Only label a fast route after four independent full refreshes.
-  // Keep the slowest sample and full jitter range, never the best pair.
+ var ref,stalledProfile frameReply
+ score:=func(code string,ceiling,bestWorst int,pair bool,wait time.Duration)(int,int,frameReply){
+  // An ordinary candidate needs two comparable samples (four at the
+  // target). A stalled-baseline recovery always needs four complete
+  // samples, with the same profile and comparable per-frame sizes.
+  recovering:=clientProbeTimeout(stalledProfile)
   count:=2
+  if recovering{count=4}
+  localRef:=ref
   n.mu.Lock();snapshot:=n.info;n.mu.Unlock()
   var low,high,firstLow,firstHigh int
   for i:=0;i<count;i++{
    v,ok:=n.frameSampleWithin(ctx,ch,code,pair,wait)
    n.mu.Lock();same:=sameFramePath(snapshot,n.info);n.mu.Unlock()
-   if !ok||!same{return 0,0}
-   if ref.size==0{ref=v}
-   if !comparableFrame(ref,v){return 0,0}
+   if !same{return 0,0,frameReply{}}
+   if !ok{
+    if clientProbeTimeout(v)&&(localRef.size==0||sameFrameProfile(localRef,v)){
+     // Retain a partial *completed* baseline as byte-size evidence when
+     // available. Never set a reference from an unconfirmed alternative.
+     if !recovering{ref=localRef}
+     return 0,0,v
+    }
+    return 0,0,frameReply{}
+   }
+   if recovering&&(!sameFrameProfile(stalledProfile,v)||v.ms>stalledRecoveryLimit){return 0,0,frameReply{}}
+   if localRef.size==0{localRef=v}
+   if !comparableFrame(localRef,v){return 0,0,frameReply{}}
    if i==0{
-    if pruneFrame(v,ceiling,bestWorst){return 0,0}
+    if !recovering&&pruneFrame(v,ceiling,bestWorst){return 0,0,frameReply{}}
     low,firstLow=v.ms,v.first
    }
    low,high=min(low,v.ms),max(high,v.ms)
    firstLow,firstHigh=min(firstLow,v.first),max(firstHigh,v.first)
    if i==1&&high<=50{count=4}
   }
+  ref=localRef
   cost:=measuredCost(low,high,firstLow,firstHigh)
   worst:=high
-  for i:=range rows{if rows[i].Code==code&&betterLineRecord(rows[i],high,cost){
+  for i:=range rows{if rows[i].Code==code&&(recovering&&betterRecoveredRoute(rows[i].FrameMS,rows[i].Cost,high,cost)||!recovering&&betterLineRecord(rows[i],high,cost)){
    rows[i].Cost=cost;rows[i].FirstMS=firstHigh
    rows[i].FrameMS=high;rows[i].Jitter=high-low;rows[i].Samples=count
   }}
   n.mu.Lock()
   if n.lineCmd==ch{n.info.Lines=append([]RelayLine(nil),rows...)}
   n.mu.Unlock()
-  return worst,cost
+  return worst,cost,frameReply{}
  }
  if home==""||len(rows)<2{return "unsupported"}
  n.mu.Lock()
@@ -446,10 +487,14 @@ func(n *Node)comparePathModesPolicy(ctx context.Context,ch chan int,rows []Relay
    copy(rows[1:i+1],rows[:i]);rows[0]=l;break
   }}
  }
- // Initial or manual measurements retain the complete legacy timeout.
- // Failure without a comparable baseline cannot identify a better route.
- baseline,best:=score(home,0,0,false,fullFrameWait)
- if baseline==0{return "unsupported"}
+ // Only a real, unchanged two-end client timeout unlocks recovery.
+ // Other failures cannot identify a better route. A stalled baseline
+ // has no latency value or comparable byte size unless a prior frame
+ // completed; do not label a recovery as a measured improvement delta.
+ baseline,best,timeout:=score(home,0,0,false,fullFrameWait)
+ recovering:=baseline==0&&variants&&clientProbeTimeout(timeout)&&ctx.Err()==nil
+ if baseline==0&&!recovering{return "unsupported"}
+ if recovering{stalledProfile=timeout}
  bestWorst:=baseline
  winner,current,tried,valid:=previous,previous,0,0
  restoreNeeded:=false
@@ -471,10 +516,12 @@ func(n *Node)comparePathModesPolicy(ctx context.Context,ch chan int,rows []Relay
   }
   ceiling:=0
   if limit<len(rows)-1{ceiling=best}
-  ms,cost:=score(l.Code,ceiling,bestWorst,c.paired,policy.candidateWait(bestWorst))
+  wait:=policy.candidateWait(bestWorst)
+  if recovering&&bestWorst==0{wait=policy.candidateWait(stalledRecoveryLimit)}
+  ms,cost,_:=score(l.Code,ceiling,bestWorst,c.paired,wait)
   if markTried&&ctx.Err()==nil{rows[index].tried=true}
   if ms>0{valid++}
-  if betterMeasuredRoute(baseline,bestWorst,best,ms,cost){best,bestWorst,winner=cost,ms,c}
+  if recovering&&betterRecoveredRoute(bestWorst,best,ms,cost)||!recovering&&betterMeasuredRoute(baseline,bestWorst,best,ms,cost){best,bestWorst,winner=cost,ms,c}
   return ms>0
  }
  var pairedLater []int
@@ -509,6 +556,10 @@ func(n *Node)comparePathModesPolicy(ctx context.Context,ch chan int,rows []Relay
  n.mu.Lock();betterPath:=n.info.Route=="Direct"||n.info.PeerRelayed;n.mu.Unlock()
  if betterPath{winner=homeChoice{}}
  if (current!=winner||restoreNeeded)&&!apply(winner){return "switch"}
+ if recovering{
+  if valid==0{return "stalled"}
+  return "recovered"
+ }
  if valid==0{return "unchanged"}
  return "compared"
 }
@@ -632,9 +683,9 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       stop()
       n.mu.Lock()
       n.cancelCompare=nil
-      if cmd== -3&&notice!="compared"{
+      if cmd== -3&&notice!="compared"&&notice!="recovered"{
        if interrupted{n.nextCompare=time.Now().Add(20*time.Second)
-       }else if longPath||notice=="unsupported"{n.nextCompare=time.Now().Add(45*time.Second)}
+       }else if longPath||notice=="unsupported"||notice=="stalled"{n.nextCompare=time.Now().Add(45*time.Second)}
       }
      }else if cmd== -3&&time.Since(n.lastInput)<3*time.Second{
       n.nextCompare=time.Now().Add(20*time.Second)

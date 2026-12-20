@@ -104,6 +104,8 @@ enum Msg {
   noFrame('无法取得可比整帧。请确认两端已升级，开启低延迟自适应，使用软件解码并停止录屏。','無法取得可比整幀。請確認兩端已升級，開啟低延遲自適應，使用軟體解碼並停止錄影。','No comparable full frame. Update both apps, enable low-latency adaptive mode, use software decoding and stop recording.'),
   noSwitch('未确认候选节点切换或未取得可比整帧，已请求恢复原首选。','未確認候選節點切換或未取得可比整幀，已要求恢復原首選。','No confirmed switch or comparable frames. Requested the previous preference.'),
   frameCompared('首块和整帧均显示2 或 4 次中最慢的一次，Δ 为整帧差值。综合整帧、首块及波动排序，整帧明显改善才切换。','首塊和整幀均顯示2 或 4 次中最慢的一次，Δ 為整幀差值。綜合整幀、首塊及波動排序，整幀明顯改善才切換。','First band and full frame show the slowest of two or four trials. Δ is the full-frame gap. Ranking considers both times and jitter. Switching requires a clear full-frame improvement.'),
+  frameRecovered('原线路已实际整帧超时；已选用相同画面设置下连续4次完整刷新均不超过250ms的替代线路。此为恢复测试，不等于50ms显示验收。','原線路已實際整幀超時；已選用相同畫面設定下連續4次完整刷新均不超過250ms的替代線路。此為恢復測試，不等於50ms顯示驗收。','The original full refresh timed out. Retained an alternate with four complete refreshes within 250ms at the same picture settings. Recovery is not 50ms display acceptance.'),
+  frameStalled('原线路整帧超时；未确认可靠替代线路，已请求恢复原首选。','原線路整幀超時；未確認可靠替代線路，已要求恢復原首選。','The original full refresh timed out. No verified alternate; requested the previous preference.'),
   linesHint('HTTPS 只测本机到节点。自动模式比较实际整帧，直连优先。选择地区可指定接收首选，两端地图中的官方区域及受支持的大陆和台湾地区可请求对端同步试用。实际路径可能不同。','HTTPS 只測本機到節點。自動模式比較實際整幀，直連優先。選擇地區可指定接收首選，兩端地圖中的官方區域及支援的大陸和台灣地區可請求對端同步試用。實際路徑可能不同。','HTTPS measures the local leg. Automatic mode compares complete frames and favors direct connections. Select a preferred receiving region. Official regions on both maps and supported Taiwan and mainland China regions can request a matching peer trial. Actual paths may differ.'),
 
 

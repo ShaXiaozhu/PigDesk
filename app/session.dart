@@ -130,7 +130,11 @@ class _SessionMenuState extends State<_SessionMenu>{
     final rows=List<dynamic>.of((s['Lines'] as List?)??const []);
     if(s['Comparing']!=true&&rows.any((r)=>r['FrameMS']>0)){
       int cost(dynamic r)=>r['FrameMS']>0?(r['Cost'] as int):1000000+(r['MS']>0?r['MS'] as int:99999);
-      rows.sort((a,b)=>cost(a).compareTo(cost(b)));
+      rows.sort((a,b){
+        bool target(dynamic r)=>r['FrameMS']>0&&r['FrameMS']<=50&&r['Samples']>=4;
+        if(target(a)!=target(b))return target(a)?-1:1;
+        return cost(a).compareTo(cost(b));
+      });
     }
     final busy=s['LineBusy']==true;
     final comparing=s['Comparing']==true;
@@ -171,6 +175,8 @@ class _SessionMenuState extends State<_SessionMenu>{
         if(!busy&&!comparing&&notice=='unsupported')Text(Msg.noFrame.text),
         if(!busy&&!comparing&&notice=='unchanged')Text(Msg.noSwitch.text),
         if(!busy&&!comparing&&notice=='compared')Text(Msg.frameCompared.text),
+        if(!busy&&!comparing&&notice=='recovered')Text(Msg.frameRecovered.text),
+        if(!busy&&!comparing&&notice=='stalled')Text(Msg.frameStalled.text),
         if(lineRejected||s['LineError']==true)Text(notice=='map'?Msg.lineMapError.text:notice=='switch'?Msg.lineSwitchError.text:Msg.linesFailed.text,style:TextStyle(color:Theme.of(context).colorScheme.error)),
         if(rows.isNotEmpty)SizedBox(height:min(280.0,rows.length*66.0),child:ListView.builder(
           primary:false,itemCount:rows.length,itemBuilder:(_,i){

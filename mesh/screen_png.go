@@ -32,12 +32,22 @@ type screenPNG struct{
 func(s *screenPNG)Get()*png.EncoderBuffer{return s.pool}
 func(s *screenPNG)Put(v *png.EncoderBuffer){s.pool=v}
 func(s *screenPNG)smaller(img *image.RGBA,prefix []byte,limit int)[]byte{
+ return s.smallerPrepared(img,prefix,limit,limit>=256&&flatScreen(img),false,nil)
+}
+
+// With the strip still pinned, classification and exact indices computed
+// by the ordered lane can be handed to its PNG candidate. A failed palette
+// scan is also definitive for this strip, not an invitation to repeat it.
+// The palette points into s.indices; its lifetime ends before the lane is
+// reused. Retain the original PNG and byte-length selection unchanged.
+func(s *screenPNG)smallerPrepared(img *image.RGBA,prefix []byte,limit int,flat,paletteReady bool,indexed *image.Paletted)[]byte{
  s.indexed=false
- if limit<256||!flatScreen(img){return nil}
+ if limit<256||!flat{return nil}
+ if !paletteReady{indexed=s.exactPalette(img)}
  s.out.Reset()
  s.out.Write(prefix)
  encoder:=png.Encoder{CompressionLevel:png.BestSpeed,BufferPool:s}
- if indexed:=s.exactPalette(img);indexed!=nil{
+ if indexed!=nil{
   if encoder.Encode(&s.out,indexed)==nil&&s.out.Len()*100<=limit*94{s.indexed=true;return s.out.Bytes()}
  }
  return s.originalPNG(img,prefix,limit)

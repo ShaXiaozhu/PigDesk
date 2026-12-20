@@ -1,5 +1,5 @@
 package mesh
-import("net";"encoding/binary";"time")
+import("net";"encoding/binary";"time";"io")
 
 type profile struct{edge,quality,fps int}
 var profiles=[]profile{{960,46,15},{1280,68,18},{1920,86,24},{1280,54,30}}
@@ -71,16 +71,55 @@ func coord(x uint16,start,size,origin,total int)uint16{
  return uint16(max(int64(0),min(int64(65535),pos/int64(total-1))))
 }
 
-// Coalesce the header with the first bytes of video. A separate four-byte
-// write can otherwise leave the receiver waiting for a second TCP segment.
-type videoWriter struct{ prefix [8196]byte }
-func(w *videoWriter)send(c net.Conn,kind byte,data []byte)error{
- binary.BigEndian.PutUint32(w.prefix[:4],uint32(len(data)))
- w.prefix[0]=kind
- n:=copy(w.prefix[4:],data)
- c.SetWriteDeadline(time.Now().Add(10*time.Second))
- if _,err:=c.Write(w.prefix[:4+n]);err!=nil{return err}
- if n==len(data){return nil}
- _,err:=c.Write(data[n:]);return err
+// Coalesce the header with the first bytes of video. The two optional
+// six-byte frame-local records (input correlation and refresh probe)
+// can also share this ordered write. They still precede the first image
+// packet in the byte stream and never consume either a video credit or a
+// decoder reference. Never hold unrelated control traffic here.
+type videoWriter struct{
+ prefix [8196+12]byte
+ pending int
+ medium []byte
 }
-
+func(w *videoWriter)stage(kind byte,data []byte)bool{
+ // The only valid sequence is optional input tag followed by optional
+ // probe tag, each once for the next attempted frame.
+ if kind==14{
+  if len(data)!=2||w.pending!=0{return false}
+ }else if kind==16{
+  if (len(data)!=1&&len(data)!=2)||(w.pending!=0&&(w.pending!=6||w.prefix[0]!=14)){return false}
+ }else{return false}
+ at:=w.pending
+ binary.BigEndian.PutUint32(w.prefix[at:at+4],uint32(len(data)))
+ w.prefix[at]=kind
+ copy(w.prefix[at+4:],data)
+ w.pending+=4+len(data)
+ return true
+}
+func(w *videoWriter)send(c net.Conn,kind byte,data []byte)error{
+ return w.sendFrame(c,kind,data,false)
+}
+func(w *videoWriter)sendFrame(c net.Conn,kind byte,data []byte,wholeBand bool)error{
+ at:=w.pending
+ w.pending=0
+ // Common desktop strips fit in a single bounded write. Preserve the
+ // smaller 8 KiB lead on larger images instead of delaying their start.
+ buf:=w.prefix[:]
+ n:=min(8192,len(data))
+ if wholeBand&&len(data)>8192&&len(data)<=32768{
+  if w.medium==nil{w.medium=make([]byte,32772+12)}
+  buf=w.medium
+  copy(buf[:at],w.prefix[:at])
+  n=len(data)
+ }
+ binary.BigEndian.PutUint32(buf[at:at+4],uint32(len(data)))
+ buf[at]=kind
+ copy(buf[at+4:at+4+n],data[:n])
+ c.SetWriteDeadline(time.Now().Add(10*time.Second))
+ lead:=buf[:at+4+n]
+ if sent,err:=c.Write(lead);err!=nil{return err}else if sent!=len(lead){return io.ErrShortWrite}
+ if n==len(data){return nil}
+ sent,err:=c.Write(data[n:])
+ if err==nil&&sent!=len(data)-n{return io.ErrShortWrite}
+ return err
+}

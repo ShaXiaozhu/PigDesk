@@ -24,7 +24,6 @@ type relayWriter struct{
  history bandHistory
  sparse sparseWriter
  ink inkWriter
- packet []byte
  spare *relayWriter
  flat,legacy,predict flatPNG
  lossless screenPNG
@@ -93,7 +92,9 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
   if err==nil&&more&&p.bands.stale!=nil&&p.bands.rollback!=nil&&
       (p.bands.force||band.end*2<=p.height)&&p.bands.stale(){
    <-ready[1-i]
-   if err:=packet(c,19,[]byte{1});err!=nil{return total,err}
+   // If cancelled before the first strip, flush its staged tag(s) with
+   // the discard marker in the same stream order as standalone packets.
+   if err:=wire.send(c,19,[]byte{1});err!=nil{return total,err}
    p.bands.rollback()
    p.bands.aborted=true
    return total,nil
@@ -150,11 +151,14 @@ func(r *relayWriter)standardBand(img *image.RGBA,p video,y,rows int)encodedBand{
     }
    }
   }
+  // Reuse the same UI classification throughout this pinned strip.
+  // No samples are used to change pixels or infer reference equality.
+  uiLike:=p.screenPNG&&flatScreen(strip)
   // Text over gradients often compresses better after horizontal
   // prediction. Short-circuit only for compact, exact RGB results.
   // Avoid speculative JPEG, palette and RGB workers in this case.
   var predicted []byte
-  if p.screenPNG&&flatScreen(strip)&&smoothSteps(strip){
+  if uiLike&&smoothSteps(strip){
    r.predict.sub=true
    predicted=r.predict.encode(strip,[]byte{byte(y>>8),byte(y)})
    if predicted!=nil&&len(predicted)*8<=p.width*(end-y){
@@ -164,23 +168,29 @@ func(r *relayWriter)standardBand(img *image.RGBA,p video,y,rows int)encodedBand{
   // On multi-colour text a compact exact result can finish before
   // a full JPEG plus a second PNG. Keep the palette path for icons.
   var tried []byte
-  if p.screenPNG&&predicted==nil&&flatScreen(strip)&&r.lossless.exactPalette(strip)==nil{
-   tried=r.flat.encode(strip,[]byte{byte(y>>8),byte(y)})
-   if tried!=nil&&len(tried)*10<=p.width*(end-y){
-    return encodedBand{end:end,kind:12,data:tried,started:start,finished:time.Now()}
+  var indexed *image.Paletted
+  paletteReady:=false
+  if uiLike&&predicted==nil{
+   indexed=r.lossless.exactPalette(strip)
+   paletteReady=true
+   if indexed==nil{
+    tried=r.flat.encode(strip,[]byte{byte(y>>8),byte(y)})
+    if tried!=nil&&len(tried)*10<=p.width*(end-y){
+     return encodedBand{end:end,kind:12,data:tried,started:start,finished:time.Now()}
+    }
    }
   }
   // Race read-only encoders, never two frames. Each candidate must
   // finish before the capture buffer can be reused, including on error.
   var candidate,flat chan []byte
-  if p.screenPNG&&runtime.GOMAXPROCS(0)>1&&flatScreen(strip){
+  if uiLike&&runtime.GOMAXPROCS(0)>1{
    if tried==nil&&y!=0&&runtime.GOMAXPROCS(0)>=4{
     flat=make(chan []byte,1)
     go func(){flat<-r.flat.encode(strip,[]byte{byte(y>>8),byte(y)})}()
    }
    candidate=make(chan []byte,1)
    go func(y int){
-    candidate<-r.lossless.smaller(strip,[]byte{byte(y>>8),byte(y)},2097152)
+    candidate<-r.lossless.smallerPrepared(strip,[]byte{byte(y>>8),byte(y)},2097152,uiLike,paletteReady,indexed)
    }(y)
   }
   err:=jpeg.Encode(&r.jpeg,strip,&jpeg.Options{Quality:p.quality})
@@ -200,13 +210,13 @@ func(r *relayWriter)standardBand(img *image.RGBA,p video,y,rows int)encodedBand{
     better=r.lossless.originalPNG(strip,r.jpeg.Bytes()[:2],len(data))
    }
   }else if p.screenPNG&&runtime.GOMAXPROCS(0)==1{
-   better=r.lossless.smaller(strip,r.jpeg.Bytes()[:2],len(data))
+   better=r.lossless.smallerPrepared(strip,r.jpeg.Bytes()[:2],len(data),uiLike,paletteReady,indexed)
   }
   if better!=nil&&len(better)*100<=len(data)*94{
    kind,data=12,better
   }
   var raw []byte
-  if tried!=nil{raw=tried}else if flat!=nil{raw=<-flat}else if y!=0&&p.screenPNG&&!r.lossless.indexed&&flatScreen(strip){
+  if tried!=nil{raw=tried}else if flat!=nil{raw=<-flat}else if y!=0&&uiLike&&!r.lossless.indexed{
    raw=r.flat.encode(strip,r.jpeg.Bytes()[:2])
   }
   if raw!=nil&&len(raw)*100<=len(data)*94{
@@ -222,19 +232,10 @@ func(r *relayWriter)standardBand(img *image.RGBA,p video,y,rows int)encodedBand{
   return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
 }
 
-// Common desktop bands fit in one bounded write. Keep the old prefix
-// path for very large images so their first bytes can leave promptly.
-// Only the ordered sender touches packet, never the encoder workers.
+// Use the one ordered sender for both the optional frame-local records
+// and the band itself. Encoder workers never touch its packet buffers.
 func(r *relayWriter)sendBand(c net.Conn,wire *videoWriter,kind byte,data []byte)error{
- if len(data)<=8192||len(data)>32768{return wire.send(c,kind,data)}
- if r.packet==nil{r.packet=make([]byte,32772)}
- b:=r.packet[:4+len(data)]
- binary.BigEndian.PutUint32(b,uint32(len(data)))
- b[0]=kind
- copy(b[4:],data)
- c.SetWriteDeadline(time.Now().Add(10*time.Second))
- _,err:=c.Write(b)
- return err
+ return wire.sendFrame(c,kind,data,true)
 }
 
 // A patch may have used JPEG or copied a scroll tile. Refresh every

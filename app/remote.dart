@@ -46,6 +46,22 @@ int relayTrialPause(int ms,int bytes){
   return min(4000,max(1000,ms*4));
 }
 
+// A 60–100ms public relay could remain below the old large-stall
+// trigger indefinitely. Request a normal idle/cooldown-limited compare
+// only after four fresh, complete, submitted frames with a meaningful
+// network portion. This is not a physical screen-latency measurement.
+class RelayTargetWatch {
+  int _count=0,_last=-1;
+  void reset(){_count=0;_last=-1;}
+  bool note(int now,int first,int received,int submitted){
+    if(first<25||received<45||received<first||submitted<received||submitted<=50){reset();return false;}
+    if(_last<0||now<_last||now-_last>15000)_count=0;
+    _last=now;
+    if(++_count<4)return false;
+    reset();return true;
+  }
+}
+
 class RelayStrips {
   final _decoded=<int,ui.Image>{};
   int _pixels=0;
@@ -172,31 +188,90 @@ class RelayRgbaFrame {
   }
 }
 
-class _Reader {
+typedef RelayPacket=({int kind,Uint8List data,int headerUs,int receivedUs});
+typedef _PacketOutcome=({RelayPacket? packet,Object? error,StackTrace? stack});
+
+// One read-ahead packet at most. While an image is uploaded asynchronously,
+// collect the next packet from the paused socket stream; only the session
+// loop can apply it, in order, and grant credit. A prefetched error is held
+// until that packet is consumed, rather than escaping as an unhandled Future.
+class RelayPacketReader {
   final StreamIterator<Uint8List> it;
-  Uint8List chunk=Uint8List(0);
-  int offset=0;
+  Uint8List _chunk=Uint8List(0);
+  int _offset=0;
+  Future<_PacketOutcome>? _ahead;
+  bool _reading=false,_closed=false;
   // Only an immediately following, fully buffered independent JPEG may
   // supersede a frame. Do not consume or skip patches or AVC references.
-  bool get hasFullJpeg=>completeJpegAhead(chunk,offset);
-  _Reader(Socket socket):it=StreamIterator(socket.timeout(const Duration(seconds:25)));
+  bool get hasFullJpeg=>!_reading&&_ahead==null&&completeJpegAhead(_chunk,_offset);
+  RelayPacketReader(Stream<Uint8List> stream):it=StreamIterator(stream);
+  // Raw reads are used only for the serialized authentication handshake.
   Future<Uint8List> take(int n)async{
-    if(n<=chunk.length-offset){
-      final start=offset;offset+=n;
-      return Uint8List.sublistView(chunk,start,offset);
+    if(_closed||_reading||_ahead!=null)throw StateError('reader busy');
+    _reading=true;
+    try{return await _take(n);}finally{_reading=false;}
+  }
+  Future<Uint8List> _take(int n)async{
+    if(_closed)throw StateError('closed');
+    if(n<=_chunk.length-_offset){
+      final start=_offset;_offset+=n;
+      return Uint8List.sublistView(_chunk,start,_offset);
     }
     final bytes=Uint8List(n);
     int i=0;
     while(i<n){
-      if(offset==chunk.length){
+      if(_offset==_chunk.length){
         if(!await it.moveNext()) throw StateError('closed');
-        chunk=it.current;offset=0;
+        if(_closed)throw StateError('closed');
+        _chunk=it.current;_offset=0;
       }
-      final size=min(n-i,chunk.length-offset);
-      bytes.setRange(i,i+size,chunk,offset);
-      i+=size;offset+=size;
+      final size=min(n-i,_chunk.length-_offset);
+      bytes.setRange(i,i+size,_chunk,_offset);
+      i+=size;_offset+=size;
     }
     return bytes;
+  }
+  Future<RelayPacket> _packet(void Function(int,int) validate,int Function() now)async{
+    final header=ByteData.sublistView(await _take(4)).getUint32(0);
+    final kind=header>>24,length=header&0xffffff;
+    // Validate the declared length before allocating or reading its body.
+    validate(kind,length);
+    final headerUs=now();
+    final data=await _take(length);
+    return (kind:kind,data:data,headerUs:headerUs,receivedUs:now());
+  }
+  Future<_PacketOutcome> _capture(void Function(int,int) validate,int Function() now)async{
+    try{return (packet:await _packet(validate,now),error:null,stack:null);}
+    catch(e,s){return (packet:null,error:e,stack:s);}
+  }
+  void prefetch(void Function(int,int) validate,int Function() now){
+    if(_closed||_reading||_ahead!=null)return;
+    _ahead=_capture(validate,now);
+  }
+  Future<RelayPacket> packet(void Function(int,int) validate,int Function() now)async{
+    if(_closed||_reading)throw StateError('reader busy');
+    _reading=true;
+    try{
+      final pending=_ahead;
+      if(pending==null){
+        final packet=await _packet(validate,now);
+        if(_closed)throw StateError('closed');
+        return packet;
+      }
+      final result=await pending;
+      if(_closed)throw StateError('closed');
+      if(result.error!=null)Error.throwWithStackTrace(result.error!,result.stack!);
+      final packet=result.packet!;
+      // Re-check session capabilities at consumption, before applying or
+      // acknowledging the packet. No decoder or cache runs in read-ahead.
+      validate(packet.kind,packet.data.length);
+      return packet;
+    }finally{_ahead=null;_reading=false;}
+  }
+  Future<void> close()async{
+    if(_closed)return;
+    _closed=true;_ahead=null;
+    try{await it.cancel();}catch(_){}
   }
 }
 
@@ -645,11 +720,11 @@ class _RemoteState extends State<_Remote>{
     return '$timingKey · n=$n · P50 / P95 (ms)\n${Msg.inputStages.text}\n'
       '${stats([for(final v in fullTimings)v.$1])} · ${stats([for(final v in fullTimings)v.$2])} · ${stats([for(final v in fullTimings)v.$3])}';
   }
-  String fullResult='',probeRoute='';
-  int probeId=0,probeStart=-1,probeFirst=0,probeNext=0;
+  String fullResult='',probeRoute='',probePath='';
+  int probeId=0,probeStart=-1,probeFirst=0,probeNext=0,probeEpoch=0;
   bool measuring=false,quickTrial=false;
   Timer? probeTimeout;
-  int lineTicket=0,lineQuality=0,lineScreen=0,slowFrames=0,slowReplies=0;
+  int lineTicket=0,lineQuality=0,lineScreen=0,lineWidth=0,lineHeight=0,slowFrames=0,slowReplies=0;
   bool get frameCapable=>ready&&reuseSupported&&adaptive&&!config.hardware&&clip==null;
   int pendingRouteUntil=0,lateFirst=0,retryRouteAt=0;
   void scheduleRouteCheck(){
@@ -677,6 +752,7 @@ class _RemoteState extends State<_Remote>{
     }
     if(clock.elapsedMilliseconds<probeNext)return;
     lineTicket=ticket;lineQuality=quality;lineScreen=config.screen;
+    lineWidth=config.width;lineHeight=config.height;
     beginFull();
   }
   void noteTransfer(int ms){
@@ -694,21 +770,35 @@ class _RemoteState extends State<_Remote>{
     syncOptions();
     probeId=probeId%255+1;
     probeRoute=route;
+    probePath=samplePath;probeEpoch=routeEpoch;
     if(lineTicket==0)fullResult=Msg.probeWait.text;
     quickTrial=false;probeFirst=0;probeStart=clock.elapsedMicroseconds;
     probeNext=clock.elapsedMilliseconds+4000;
     writeOp(12,0xff00|probeId,25);
-    probeTimeout=Timer(const Duration(seconds:20),()=>endProbe(Msg.probeFail.text));
+    // A route ticket may spend up to 4.5s waiting for the next probe
+    // slot. Return a distinct, actual client timeout before its 24s
+    // native deadline. A manual full-refresh diagnostic stays at 20s.
+    probeTimeout=Timer(Duration(seconds:lineTicket==0?20:18),()=>endProbe(Msg.probeFail.text,timedOut:true));
   }
-  void endProbe(String result,{int ms=0,int bytes=0}){
+  void endProbe(String result,{int ms=0,int bytes=0,bool timedOut=false}){
     probeTimeout?.cancel();
-    if(quickTrial&&lineTicket!=0&&probeStart>=0&&ms>0){
+    final started=probeStart>=0;
+    if(quickTrial&&lineTicket!=0&&started&&ms>0){
       probeNext=clock.elapsedMilliseconds+relayTrialPause(ms,bytes);
     }
     probeStart=-1;measuring=false;
     if(lineTicket!=0){
-      final valid=frameCapable&&lineQuality==quality&&lineScreen==config.screen;
-      _bridge?.frame(lineTicket,valid?ms:0,bytes,config.width,config.height,lineQuality,valid&&ms>0?probeFirst:0);
+      final valid=started&&frameCapable&&lineQuality==quality&&lineScreen==config.screen&&
+          lineWidth==config.width&&lineHeight==config.height&&validSize(lineWidth,lineHeight)&&
+          probeEpoch==routeEpoch&&probePath==samplePath;
+      // Only an actual timer on an unchanged, still active two-end relay
+      // path receives -1. Invalid packets, cancelled tickets, layout
+      // changes, missing support and superseded paints remain 0.
+      final status=timedOut&&valid?_bridge?.read():null;
+      final stalled=timedOut&&valid&&status?['FrameTicket']==lineTicket&&
+          status?['Route']=='Relay'&&status?['PeerRelayed']!=true&&
+          (status?['PeerHomeDERP']??'')!=''&&pathKey(status)==probePath;
+      _bridge?.frame(lineTicket,stalled?-1:valid?ms:0,stalled?0:bytes,config.width,config.height,lineQuality,valid&&ms>0?probeFirst:0);
       lineTicket=0;
     }else{
       fullResult=result;
@@ -791,6 +881,7 @@ class _RemoteState extends State<_Remote>{
   }
   final inputTimes=<int,int>{};
   final feedbackMs=<int>[];
+  final targetWatch=RelayTargetWatch();
   int missedPaints=0;
   String feedbackLabel(){
     final sorted=feedbackMs.toList()..sort();
@@ -807,20 +898,24 @@ class _RemoteState extends State<_Remote>{
       lateFirst=firstMs!=null&&firstMs-start>=120&&firstMs<=receivedMs?lateFirst+1:0;
       if(receivedMs-start>=500||lateFirst>=3||lateFirst>=2&&firstMs!=null&&firstMs-start>=300){lateFirst=0;scheduleRouteCheck();}
     }
-    if(!monitor||manual)return;
+    final targetSample=!manual&&frameCapable&&samplePath.startsWith('Relay ')&&samplePath!='Relay UDP peer'&&
+        firstMs!=null&&receivedMs!=null&&firstMs>=start&&receivedMs>=firstMs;
+    if(manual||!monitor&&!targetSample)return;
     final epoch=routeEpoch,revision=layers.revision,before=layers.paintCount;
     WidgetsBinding.instance.addPostFrameCallback((_){
-      if(!mounted||!monitor||epoch!=routeEpoch)return;
+      if(!mounted||epoch!=routeEpoch)return;
       // A post-frame callback alone may correspond to the cursor/toolbar
       // or a newer frame. Require this particular committed desktop to
       // have been painted. It measures Flutter command submission, not
       // GPU completion or the physical panel's scan-out.
       if(revision==priorRevision||!layers.paintedAfter(revision,before)||pathKey(_bridge?.read())!=samplePath){
-        missedPaints++;
-        if(missedPaints==1)setState((){});
+        if(targetSample)targetWatch.reset();
+        if(monitor){missedPaints++;if(missedPaints==1)setState((){});}
         return;
       }
       final elapsed=clock.elapsedMilliseconds-start;
+      if(targetSample&&frameCapable&&targetWatch.note(clock.elapsedMilliseconds,firstMs!-start,receivedMs!-start,elapsed))scheduleRouteCheck();
+      if(!monitor)return;
       if(series!=null&&firstMs!=null&&receivedMs!=null&&firstMs>=start&&receivedMs>=firstMs&&elapsed>=receivedMs-start){
         if(timingKey!=series){fullTimings.clear();timingKey=series;}
         if(fullTimings.length==64)fullTimings.removeAt(0);
@@ -844,7 +939,7 @@ class _RemoteState extends State<_Remote>{
     final key=pathKey(status);
     if(key!=samplePath){
       if(probeStart>=0)endProbe(Msg.probeFail.text);
-      routeEpoch++;lateFirst=0;samplePath=key;lastFullFrame='';
+      routeEpoch++;lateFirst=0;targetWatch.reset();samplePath=key;lastFullFrame='';
       inputTimes.clear();feedbackMs.clear();fullTimings.clear();missedPaints=0;
     }
     if(monitor){
@@ -953,13 +1048,14 @@ class _RemoteState extends State<_Remote>{
   Future<void> run()async{
     final strips=RelayStrips();
     RelayRgbaFrame? fused;
+    RelayPacketReader? packets;
     try{
       final port=int.parse(widget.local.split(':').last);
       final s=await Socket.connect(InternetAddress.loopbackIPv4,port,timeout:const Duration(seconds:6));
       if(!mounted){s.destroy();return;}
       socket=s;s.setOption(SocketOption.tcpNoDelay,true);
       s.add(base64Decode(widget.ticket));
-      final reader=_Reader(s);
+      final reader=packets=RelayPacketReader(s.timeout(const Duration(seconds:25)));
       final mode=(await reader.take(1))[0];
       final challenge=await reader.take(48);
       if(!mounted)return;
@@ -977,16 +1073,19 @@ class _RemoteState extends State<_Remote>{
         if(s!=null)lineTick(s);
         if(t.tick%4==0)syncOptions();
       });
-      while(mounted){
-        final header=ByteData.sublistView(await reader.take(4)).getUint32(0);
-        var kind=header>>24;
-        final length=header&0xffffff;
+      void validatePacket(int kind,int length){
         if(kind>21||kind==21&&(!reuseSupported||length>131074)||kind==20&&(!reuseSupported||length<11||length>2097152)||kind==19&&(!reuseSupported||length!=1)||kind==18&&(!reuseSupported||length<10||length>2097152)||kind==17&&(!reuseSupported||length<12||length>8192)||kind==16&&length!=1&&length!=2||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+      }
+      int now()=>clock.elapsedMicroseconds;
+      void readAhead()=>reader.prefetch(validatePacket,now);
+      while(mounted){
+        final packet=await reader.packet(validatePacket,now);
+        var kind=packet.kind;
+        var data=packet.data;
+        final length=data.length;
         // Count from the first band header, never from the previous
         // frame (which would include an idle desktop or a credit wait).
-        final headerUs=clock.elapsedMicroseconds;
-        var data=await reader.take(length);
-        final receivedUs=clock.elapsedMicroseconds;
+        final headerUs=packet.headerUs,receivedUs=packet.receivedUs;
         if(!mounted)return;
         meter.bytes+=length+4;
         int? stripSlot;
@@ -1036,6 +1135,7 @@ class _RemoteState extends State<_Remote>{
             // ordered compositor. Transfer this validated run exactly once.
             final prefix=fused;fused=null;
             try{
+              readAhead();
               final piece=await prefix.image();
               if(!mounted){piece.dispose();return;}
               layers.stageBand(piece,0,prefix.startRow,opaque:true);
@@ -1060,6 +1160,7 @@ class _RemoteState extends State<_Remote>{
             if((narrow||kind==18)&&(!hasBandReference||rebuild||measuring))throw const FormatException('band base');
             if(kind==18&&data[2]!=137)throw const FormatException('mask');
             final cached=stripSlot==null?null:strips.restore(stripSlot);
+            if(cached==null)readAhead();
             final piece=cached??(kind==20?await decodeInk(data,w,h):await decodeFrame(Uint8List.sublistView(data,narrow?4:2)));
             if(!mounted){piece.dispose();return;}
             try{
@@ -1083,6 +1184,7 @@ class _RemoteState extends State<_Remote>{
                 // The native decoder already validated every byte. Return
                 // transport credit while this final run is uploaded.
                 send(0);
+                readAhead();
                 final decoded=await complete.image();
                 if(!mounted){decoded.dispose();return;}
                 if(complete.startRow==0){
@@ -1212,6 +1314,7 @@ class _RemoteState extends State<_Remote>{
           // Return transport credit as soon as all bytes arrive. The
           // single reader still applies dependent updates strictly in order.
           if(scrollSupported)send(0);
+          readAhead();
           if(kind!=8){await mergeAtlas(data,scroll:kind==11);}else{await mergePatch(data);}
           if(!mounted)return;
           lastJpeg=null;
@@ -1221,6 +1324,7 @@ class _RemoteState extends State<_Remote>{
           frameTag=0;
           jpegWait=0;
           if(config.hardware){
+            readAhead();
             try{image=await hw.decode(data,config.width,config.height);}
             catch(_){if(mounted&&config.hardware)fallback();}
           }
@@ -1231,6 +1335,7 @@ class _RemoteState extends State<_Remote>{
             meter.frame(watch.elapsedMicroseconds/1000);send(0);continue;}
         }else{
           if(config.hardware && ++jpegWait>=15)fallback();
+          readAhead();
           image=await decodeFrame(data);
           if(mounted){
             lastJpeg=data;
@@ -1247,7 +1352,7 @@ class _RemoteState extends State<_Remote>{
     finally{
       fused?.dispose();
       strips.dispose();softwareDecoder.close();
-      if(mounted){saveClip();if(full)fullscreen(false);}hw.close();ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;
+      if(mounted){saveClip();if(full)fullscreen(false);}hw.close();ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;unawaited(packets?.close());
       if(mounted){layers.discardBands();setState((){picture=null;});}
     }
   }
