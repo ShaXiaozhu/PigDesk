@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 18
     env:
       PIGDESK_LAB: '1'
+      PIGDESK_SPLIT163_LAB: '1'
       GOTOOLCHAIN: go1.25.5
     steps:
       - uses: actions/checkout@v6

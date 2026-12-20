@@ -106,7 +106,7 @@ type splitSample struct {
 // the controller's monotonic clock only; no synchronization between sites
 // is needed. End-marker receipt can include inline decoding of prior strips,
 // and fullDecode is NOT screen rendering/present latency.
-func splitReadFrame(peer labPeer, p video, start time.Time) (sample splitSample, err error) {
+func splitReadFrame(peer interface{read() ([]byte,error)}, p video, start time.Time) (sample splitSample, err error) {
 	var pending []byte
 	expected := p.bands.pixels
 	pixels := make([]byte, len(expected))
