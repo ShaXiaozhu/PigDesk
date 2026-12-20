@@ -88,7 +88,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var allowNarrow,allowPatchBase,allowSparse,allowInk,allowRevisit,allowTiles bool
  var refreshToken byte
  var refreshAfter time.Time
- var fastTrials,allowPlanes,allowVertical bool
+ var fastTrials,allowPlanes,allowVertical,allowFastMasks bool
  var requested options
  var current,bounds display
  defer endEncode()
@@ -163,6 +163,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // Reserve display 255 (not a valid index) for one tagged full refresh.
     if b[4]==25{
      if b[1]==251&&valid&&wantReuse{offerPair(pairs,int(binary.BigEndian.Uint16(b[2:]))) }
+     if b[1]==254&&b[2]==10&&b[3]==0&&wantReuse{allowFastMasks=true}
      if b[1]==254&&b[2]==9&&b[3]==0&&wantReuse{allowVertical=true}
      if b[1]==254&&b[2]==8&&b[3]==0&&wantReuse{allowPlanes=true}
      if b[1]==254&&b[2]==7&&b[3]==0&&wantReuse{fastTrials=true}
@@ -386,6 +387,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   ink:=allowInk&&wantReuse&&relayed
   planes:=ink&&allowPlanes
   allowRows:=allowVertical
+  masks:=planes&&allowRows&&allowFastMasks
   tiles:=ink&&allowTiles
   revisit:=ink&&allowRevisit
   sparse:=allowSparse&&patchBase&&relayed
@@ -463,9 +465,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   compact:=bands&&p.atlas&&p.adaptive&&(relay||guard.level>0||frame==0)
   p.screenPNG=compact&&lossless&&(ink||guard.level>0||frame==0)
-  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{vertical:planes&&allowRows,planar:planes,revisit:revisit,lead:ink,ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
+  if compact&&!preview&&p.width*p.height>=480000&&p.height>=256{p.bands=&bandFrame{fastMasks:masks,vertical:planes&&allowRows,planar:planes,revisit:revisit,lead:ink,ink:ink,sparse:sparse,narrow:narrow,reuse:reuse&&priorBands&&priorPNG==p.screenPNG}}
   if probe!=0{
-   p.bands=&bandFrame{vertical:planes&&allowRows,planar:planes,lead:ink,ink:ink,force:true}
+   p.bands=&bandFrame{fastMasks:masks,vertical:planes&&allowRows,planar:planes,lead:ink,ink:ink,force:true}
   }
   if sparse&&p.bands!=nil&&!mustFinish&&prev!=""&&window.count==0&&p.deferred==nil{
    p.bands.stale=func()bool{

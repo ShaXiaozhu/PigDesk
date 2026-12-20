@@ -112,10 +112,22 @@ func(g linkGuard) advance(w *frameWindow,n deliveryNotice)bool{
  if !g.enabled||!g.relay||g.level>3||w.count!=1||w.congested{return false}
  s:=&w.slots[w.head]
  if g.level==0&&s.size<128*1024{return false}
- if !s.banded||s.advanced||s.size<49152||s.size>384*1024{return false}
+ if !s.banded||s.advanced||s.size<16384||s.size>384*1024{return false}
  received:=int(n.units)*2048
  elapsed:=n.at.Sub(s.sent)
  if elapsed<=0||received>=s.size||s.size-received>160*1024{return false}
+ if s.size<49152{
+  // Compact full frames still spend a complete RTT waiting on their
+  // final ACK. On a slow propagation path, allow one successor only
+  // after a timed report confirms most bytes delivered and a short tail.
+  // Disable on a fast link, a growing queue or a decoder/link stall.
+  remaining:=s.size-received
+  span:=int(n.span)*4
+  if g.level<2||n.span==0||span>120||elapsed>2400*time.Millisecond||
+      received*5<s.size*3||remaining>16384||remaining*span>received*64||w.motion.cool>0{return false}
+  s.advanced=true
+  return true
+ }
  if n.span==0{
   if g.level>2||elapsed>650*time.Millisecond||received*5<s.size*2{return false}
  }else{

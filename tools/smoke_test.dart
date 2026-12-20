@@ -1,4 +1,5 @@
 import 'dart:io' show zlib;
+import 'dart:ffi';
 import 'dart:ui' as ui;
 import 'dart:typed_data';
 import 'package:pigdesk/language.dart';
@@ -7,6 +8,89 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pigdesk/main.dart';
 import 'package:pigdesk/pig_update.dart';
 void main(){
+ test('fresh RGB strips share one image and preserve exact rows',()async{
+   final frame=RelayRgbaFrame(16,12);
+   try{
+     void paint(int row,int height,int color){
+       frame.append(row,height,(dst,size){
+         final bytes=dst.asTypedList(size);
+         for(int i=0;i<size;i+=4){
+           bytes[i]=color;bytes[i+1]=11;bytes[i+2]=32;bytes[i+3]=255;
+         }
+       });
+     }
+     expect(()=>paint(2,2,1),throwsFormatException);
+     paint(0,4,41);
+     final prefix=await frame.image();
+     expect(prefix.height,4);
+     prefix.dispose();
+     paint(4,2,89);
+     expect(()=>paint(5,2,0),throwsFormatException);
+     paint(6,6,130);
+     expect(frame.rows,12);
+     final image=await frame.image();
+     try{
+       expect(image.width,16);expect(image.height,12);
+       final rgba=(await image.toByteData(format:ui.ImageByteFormat.rawRgba))!;
+       for(var y=0;y<12;y++){
+         for(var x=0;x<16;x++){
+           final i=(y*16+x)*4;
+           expect(rgba.getUint8(i),y<4?41:y<6?89:130);
+           expect(rgba.getUint8(i+1),11);
+           expect(rgba.getUint8(i+2),32);
+           expect(rgba.getUint8(i+3),255);
+         }
+       }
+     }finally{image.dispose();}
+   }finally{frame.dispose();}
+   expect(()=>frame.append(0,2,(_,__){}),throwsFormatException);
+   frame.dispose();
+ });
+ test('RGBA upload benchmark for independent 1080p bands',()async{
+   const w=1920,h=1080;
+   const heights=[48,240,144,144,144,144,144,72];
+   final old=<int>[],fresh=<int>[];
+   Future<void> sample(bool combined,int round)async{
+     final clock=Stopwatch()..start();
+     RelayRgbaFrame? frame;
+     final layers=DesktopLayers();
+     try{
+       if(combined)frame=RelayRgbaFrame(w,h);
+       int y=0;
+       for(final bh in heights){
+         final target=frame??RelayRgbaFrame(w,bh);
+         try{
+           target.append(combined?y:0,bh,(dst,size){
+             // Synthetic opaque RGBA, not a claim about actual decoding.
+             dst.asTypedList(size).fillRange(0,size,255);
+           });
+           if(!combined)layers.stageBand(await target.image(),0,y);
+         }finally{
+           if(!combined)target.dispose();
+         }
+         y+=bh;
+       }
+       if(combined){layers.replace(await frame!.image());}
+       else{layers.commitBands(w,h,reuse:false);}
+       expect(layers.base?.width,w);expect(layers.base?.height,h);
+       if(round>0)(combined?fresh:old).add(clock.elapsedMicroseconds);
+     }finally{frame?.dispose();layers.dispose();}
+   }
+   for(int i=0;i<4;i++){
+     if(i.isEven){await sample(false,i);await sample(true,i);}
+     else{await sample(true,i);await sample(false,i);}
+   }
+   old.sort();fresh.sort();
+   print('RGBA162 synthetic Flutter 1080p median: strips + composite ${old[1]} us -> one image ${fresh[1]} us');
+ });
+ test('compact band progress is timed and gated at 65 percent',(){
+   expect(timedBandProgress(576,720,1080,20*1024,64000),(10<<8)|16);
+   expect(timedBandProgress(720,864,1080,20*1024,64000),0);
+   expect(timedBandProgress(576,720,1080,7*1024,64000),0);
+   expect(timedBandProgress(576,720,1080,20*1024,240001),0);
+   expect(timedBandProgress(576,0,1080,20*1024,64000),0);
+ });
+
  test('only whole frames repaint, alpha preserves last committed pixels',()async{
    ui.Image solid(int h,int c){
      final r=ui.PictureRecorder();
@@ -46,7 +130,10 @@ void main(){
    expect(nextBandRow(0,0,1920,1080,1920,80),80);
    expect(nextBandRow(80,80,1920,1080,1920,208),288);
    expect(()=>nextBandRow(80,80,1920,1080,1920,80),throwsFormatException);
-   expect(()=>nextBandRow(0,0,1920,1080,1920,64),throwsFormatException);
+   expect(nextBandRow(0,0,1920,1080,1920,48),48);
+   expect(nextBandRow(48,48,1920,1080,1920,240),288);
+   expect(nextBandRow(0,0,1920,1080,1920,64),64);
+   expect(()=>nextBandRow(0,0,1920,1080,1920,32),throwsFormatException);
    expect(nextBandRow(672,672,1280,720,1280,48),0);
    expect(()=>nextBandRow(96,192,1280,720,1280,96),throwsFormatException);
    expect(()=>nextBandRow(0,0,1280,720,1279,96),throwsFormatException);

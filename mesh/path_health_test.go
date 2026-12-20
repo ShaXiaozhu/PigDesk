@@ -197,11 +197,11 @@ func TestRelayRegional(t *testing.T){
   dm.Regions[id]=&tailcfg.DERPRegion{RegionID:id,RegionCode:code,Nodes:[]*tailcfg.DERPNode{{RegionID:id,HostName:"managed.example.invalid",STUNOnly:i==4}}}
  }
  rows:=relayLines(dm)
- if len(rows)!=3{t.Fatal(rows)}
+ if len(rows)!=4{t.Fatal(rows)}
  scanLines(context.Background(),rows,func(context.Context,relayEndpoint)int{t.Fatal("unexpected probe");return 0},func(){})
  rows=append([]RelayLine{{Code:"tok",MS:5},{Code:"sin",MS:20},{Code:"lon",MS:40}},rows...)
  prioritizeRegional(rows,"tok")
- if rows[1].Code!="sin"||rows[2].Code!="hkg"||rows[3].Code!="tpe"||rows[4].Code!="cn-szx"{t.Fatal(rows)}
+ if rows[1].Code!="sin"||rows[2].Code!="hkg"||rows[3].Code!="tpe"||rows[4].Code!="cn-szx"||!allowedPair(dm,903){t.Fatal(rows)}
  if measuredCost(400,400,100,360)<=measuredCost(405,405,150,150){t.Fatal("unstable first reply won")}
 }
 
@@ -313,7 +313,9 @@ func TestRelaySimultaneousDiscovery160(t *testing.T){
   now=now.Add(d)
  }
  if d,b:=s.step(now,direct,nil,15*time.Second);d!=15*time.Second||b||s.replies!=0{t.Fatal("direct sleep")}
- for i:=0;i<3;i++{if _,b:=s.step(now,relay,nil,time.Second);b{t.Fatal("repeated refresh")}}
+ for i:=0;i<3;i++{
+  if _,b:=s.step(now,relay,nil,time.Second);b!=(i==0)||s.fallBack!=(i==0){t.Fatal("direct-loss refresh",i)}
+ }
  if d,b:=s.step(now,nil,context.DeadlineExceeded,8*time.Second);d!=8*time.Second||b{t.Fatal("failed probe")}
  t.Log("first four path retries after relay replies: 300ms,650ms,1500ms,4s")
 }
@@ -329,4 +331,56 @@ func TestRelayHandoff161(t *testing.T){
  if inputSlot(g,&w,time.Second)!=4*time.Millisecond||inputSlot(g,&w,200*time.Millisecond)!=8*time.Millisecond{t.Fatal("click")}
  w.congested=true
  if inputSlot(g,&w,time.Second)!=time.Second/60{t.Fatal("congestion bypass")}
+}
+
+func TestRelayPeerRelay162(t *testing.T){
+ n:=Node{info:Info{Route:"Relay",HomeDERP:"hkg",PreferredLine:20,PairRegion:20,Comparing:true},lineCmd:make(chan int,1),pathWake:make(chan struct{},1)}
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ n.cancelCompare=cancel
+ if !n.setPeerRouteLocked("hkg",true)||!n.info.PeerRelayed||ctx.Err()==nil||len(n.pathWake)!=1{t.Fatal("active peer relay not preferred")}
+ if n.Line(-3)||n.Line(7){t.Fatal("DERP pin accepted on peer relay")}
+ if frameRoute(n.info,"hkg",false){t.Fatal("DERP trial allowed on peer relay")}
+ if !n.Line(-4){t.Fatal("automatic DERP pin not released")}
+ if <-n.lineCmd!= -4{t.Fatal("wrong reset command")}
+ n.info.ManualLine=7
+ if n.setPeerRouteLocked("hkg",true){t.Fatal("discarded configured manual fallback")}
+ n.info.ManualLine=0
+ if n.setPeerRouteLocked("tok",false)||n.info.PeerRelayed||n.info.PeerHomeDERP!="tok"{t.Fatal("peer relay fallback")}
+ if frameRoute(n.info,"hkg",true)||!frameRoute(n.info,"hkg",false){t.Fatal("mixed paired route credited")}
+ n.info.PeerHomeDERP="hkg"
+ if !frameRoute(n.info,"hkg",true){t.Fatal("both homes match")}
+
+ var d directSearch
+ now:=time.Unix(1234,0)
+ direct:=&ipnstate.PingResult{Endpoint:"endpoint",LatencySeconds:.012}
+ peer:=&ipnstate.PingResult{PeerRelay:"endpoint",LatencySeconds:.018}
+ if _,b:=d.step(now,direct,nil,time.Second);b{t.Fatal("healthy direct refreshed")}
+ if _,b:=d.step(now,nil,context.DeadlineExceeded,time.Second);b||d.fallBack{t.Fatal("timeout claimed direct loss")}
+ if wait,b:=d.step(now.Add(time.Second),peer,nil,time.Second);wait!=300*time.Millisecond||!b||!d.fallBack{t.Fatal("direct loss not renewed")}
+ if _,b:=d.step(now.Add(2*time.Second),peer,nil,time.Second);b||d.fallBack{t.Fatal("duplicate refresh")}
+ t.Log("existing UDP peer-relay path suppresses DERP comparisons, still retries direct")
+}
+
+func TestRelayManagedRoutes162(t *testing.T){
+ dm:=&tailcfg.DERPMap{Regions:map[int]*tailcfg.DERPRegion{
+  20:{RegionID:20,RegionCode:"hkg",Nodes:[]*tailcfg.DERPNode{{HostName:"derp20a.tailscale.com"}}},
+  900:{RegionID:900,RegionCode:"cmcc-gd",Nodes:[]*tailcfg.DERPNode{{RegionID:900,HostName:"managed1.example.invalid"}}},
+  901:{RegionID:901,RegionCode:"telecom-gd",Nodes:[]*tailcfg.DERPNode{{RegionID:901,HostName:"managed2.example.invalid"}}},
+  902:{RegionID:902,RegionCode:"cn-unsafe",Nodes:[]*tailcfg.DERPNode{{RegionID:902,HostName:"managed3.example.invalid",InsecureForTests:true}}},
+  903:{RegionID:903,RegionCode:"cn-avoid",Avoid:true,Nodes:[]*tailcfg.DERPNode{{RegionID:903,HostName:"managed4.example.invalid"}}},
+  904:{RegionID:904,RegionCode:"cn-stun",Nodes:[]*tailcfg.DERPNode{{RegionID:904,HostName:"managed5.example.invalid",STUNOnly:true}}},
+  905:{RegionID:905,RegionCode:"cn-wrong",Nodes:[]*tailcfg.DERPNode{{RegionID:906,HostName:"managed6.example.invalid"}}},
+  99:{RegionID:99,RegionCode:"cn-other",Nodes:[]*tailcfg.DERPNode{{RegionID:99,HostName:"unmanaged.example.invalid"}}},
+ }}
+ rows:=relayLines(dm)
+ if len(rows)!=3||!allowedPair(dm,900)||!allowedPair(dm,901)||allowedPair(dm,902)||allowedPair(dm,903)||allowedPair(dm,904)||allowedPair(dm,905)||allowedPair(dm,99){t.Fatal(rows)}
+ scanLines(context.Background(),rows,func(_ context.Context,ep relayEndpoint)int{
+  if ep.host!="derp20a.tailscale.com"{t.Error("custom endpoint dialed",ep.host);return -1}
+  return 12
+ },func(){})
+ rankLines(rows)
+ prioritizeForPath(rows,"hkg",true)
+ if rows[0].ID!=900||rows[1].ID!=901||rows[2].ID!=20||rows[0].MS!=0{t.Fatal("authorized regions not tried",rows)}
+ t.Log("managed multi-carrier regions enter paired full-frame trials without arbitrary HTTPS probing")
 }
