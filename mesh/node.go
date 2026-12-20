@@ -21,7 +21,7 @@ import (
 )
 
 type Peer struct{ ID,Name,IP,OS string; Online bool; Alias string; Removed bool }
-type Info struct{ PairRegion int; LineTried,LineTotal int; Comparing bool; FrameTicket int; LineNotice string; HomeDERP string; Lines []RelayLine; ManualLine,PreferredLine int; LineBusy,LineError bool; ProbeRegion string; PathMS int; Channel,Pending int; AllowSound, Protected, Controlling, NeedsPassword bool; Ticket string;  LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
+type Info struct{ PairRegion int; LineTried,LineTotal int; Comparing bool; FrameTicket int; LineNotice string; HomeDERP,PeerHomeDERP string; PeerRelayed bool; Lines []RelayLine; ManualLine,PreferredLine int; LineBusy,LineError bool; ProbeRegion string; PathMS int; Channel,Pending int; AllowSound, Protected, Controlling, NeedsPassword bool; Ticket string;  LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
  configured bool
  pass []byte
@@ -53,6 +53,8 @@ type Node struct{
  pathSeq uint64
  pathWake chan struct{}
  nextDiscovery,nextHandoff time.Time
+ inboundPathPeer net.Conn
+ inboundPeerRelay bool
  selectionChanged chan struct{}
  done chan struct{}
  revoke context.CancelFunc
@@ -99,7 +101,7 @@ func (n *Node) Select(id string)bool{
  n.info.PathMS=0;n.info.ProbeRegion=""
  n.info.Selected=id
  n.info.Local=""
- n.info.Route=""
+ n.info.Route=""; n.info.PeerRelayed=false; n.info.PeerHomeDERP=""
  select{case n.selectionChanged<-struct{}{}:default:}
  if id=="" {return n.remember("")==nil}
  return true
@@ -125,6 +127,16 @@ func peers(st *ipnstate.Status,selected string)([]Peer,string,string){
  }
  sort.Slice(list,func(i,j int)bool{return list[i].ID<list[j].ID})
  return list,addr,route
+}
+// Only expose route metadata for the same verified-owner inventory.
+func peerRouteInfo(st *ipnstate.Status,id string)(string,bool){
+ if id==""{return "",false}
+ for _,p:=range st.Peer{
+  if string(p.ID)==id&&owned(st.Self,p){
+   return p.Relay,p.Active&&p.CurAddr==""&&p.PeerRelay!=""
+  }
+ }
+ return "",false
 }
 func (n *Node) startupError(stage string, err error) {
  detail:=strings.ReplaceAll(err.Error(),n.dir,"<private>")
@@ -193,7 +205,13 @@ func (n *Node) run(){
    n.prune()
    if id!="" && addr=="" {n.info.Selected="";id=""}
    n.setRouteLocked(route)
+   // The selected peer's reported home is useful while changing paired
+   // DERP preferences. PeerRelay describes an existing authenticated
+   // UDP relay, independent of the peer's DERP registration.
+   peerHome,peerRelayed:=peerRouteInfo(st,id)
+   resetPref:=n.setPeerRouteLocked(peerHome,peerRelayed)
    n.mu.Unlock()
+   if resetPref{n.Line(-4)}
    if !enabled || receiving!=self { stopInbound() }
    if enabled && receiving=="" {
     listener,e:=s.Listen("tcp",":"+port)

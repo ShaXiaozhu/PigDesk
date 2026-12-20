@@ -84,7 +84,7 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
    n.mu.Unlock()
    wait,refresh:=health.observe(time.Now(),sample,e)
    wait,renew:=search.step(time.Now(),sample,e,wait)
-   if refresh||renew{n.refreshNetwork(ctx)}
+   if refresh||renew{n.refreshLinks(ctx,search.fallBack)}
    // A recent endpoint refresh must not suppress actual route selection.
    if refresh{n.Line(-3)}
    timer:=time.NewTimer(wait)
@@ -97,7 +97,7 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
      if !links.changed(mobileLinks()){continue}
      timer.Stop()
      health=pathHealth{}
-     search.replies=0
+     search=directSearch{}
      n.Line(-4)
      n.refreshLinks(ctx,true)
      break waiting
@@ -121,6 +121,11 @@ func(n *Node)reversePath(peer net.Conn,id string,slowAck <-chan struct{})context
  go func(){
   lc,err:=n.server.LocalClient()
   if err!=nil{return}
+  defer func(){
+   n.mu.Lock()
+   if n.inboundPathPeer==peer{n.inboundPathPeer=nil;n.inboundPeerRelay=false}
+   n.mu.Unlock()
+  }()
   var health pathHealth
   var search directSearch
   for ctx.Err()==nil{
@@ -133,11 +138,15 @@ func(n *Node)reversePath(peer net.Conn,id string,slowAck <-chan struct{})context
    stop()
    n.mu.Lock()
    valid:=n.activeAddress(peer,id)==addr
+   if valid&&ctx.Err()==nil&&e==nil&&result!=nil&&result.Err==""&&result.LatencySeconds>0{
+    n.inboundPathPeer=peer
+    n.inboundPeerRelay=result.PeerRelay!=""&&!directReply(result,e)
+   }
    n.mu.Unlock()
    if !valid||ctx.Err()!=nil{return}
    delay,refresh:=health.observe(time.Now(),result,e)
    delay,renew:=search.step(time.Now(),result,e,delay)
-   if refresh||renew{n.refreshNetwork(ctx)}
+   if refresh||renew{n.refreshLinks(ctx,search.fallBack)}
    timer:=time.NewTimer(delay)
    select{
    case <-ctx.Done():timer.Stop();return

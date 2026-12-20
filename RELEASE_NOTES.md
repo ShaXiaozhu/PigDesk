@@ -1,13 +1,13 @@
 ## 简体中文
 
-- 两端升级后，中继整屏刷新可将首块从 96 行缩至 80 行，后续无损 RGB 块按列排列背景和颜色变化标记，减少文字界面的传输量。分辨率和 JPEG 质量不变，旧版设备继续使用原格式。
-- 低负载、无积压的中继会话收到单次点击时，可提前采集画面。连续三次匹配操作的整帧首块等待达到 120 毫秒，或一次收齐用时达到 500 毫秒时，会在空闲后尝试重新选路。仍按两端整帧表现选路，保留手动选择。
-- Android 更频繁地检查网络变化。Wi-Fi 和移动网络切换后，直连地址刷新不再受原网络一分钟冷却的限制。网络连续变化时仍限制刷新频率。
-- 建议两端升级到 0.1.161，使用低延迟自适应、软件解码和自动选路，测速前暂停录屏。本版没有新增中国大陆中继。国内公网探针无法验证移动手机控制电信电脑的实际显示延迟，不能保证在 50 毫秒内完成。
+- 优先保留已经建立的同一 Tailscale 网络 UDP 对等中继（Peer Relay），避免自动 DERP 选路干扰，并继续探测直连。直连退回中继时更快刷新地址；比较 DERP 线路时确认两端已知的中继区域。获得网络管理员授权的自定义区域也可以参与选路。
+- 符合条件的整屏刷新可把首块从 80 行缩至 48 行，并无损压缩后续背景和颜色变化标记中的重复列。分辨率和 JPEG 质量保持不变，旧版设备使用原格式。
+- 连续的独立 RGB 块可以直接解码到一张完整 RGBA 画面，减少图像转换与合成。收到大部分紧凑整帧、且链路未积压时，允许一次受限回传重叠，减少等待最终确认的时间。
+- 建议两端升级到 0.1.162，使用低延迟自适应、软件解码和自动选路。本版支持利用已经授权的国内 UDP 对等中继，但未新增实际部署的中国大陆中继服务器。移动手机控制电信电脑的国内实体设备测试仍未完成，无法保证操作到显示在 50 毫秒以内。
 
 ## English
 
-- With both devices updated, eligible full refreshes over a relay can send 80 rows in the first strip instead of 96. Later lossless RGB strips group background and color-change markers by column to reduce traffic on text screens. Resolution and JPEG quality are unchanged. Older devices keep the previous format.
-- On a lightly loaded relay with an empty queue, an isolated click can trigger earlier capture. Three consecutive input-matched full frames with first-strip waits of at least 120 ms, or one taking at least 500 ms to arrive, can trigger an idle route check. Selection still compares full frames across both devices and respects manual choices.
-- Android checks network changes more frequently. Switching between Wi-Fi and mobile data can refresh direct connection addresses during the previous network’s one-minute cooldown. Repeated changes remain rate-limited.
-- Update both devices to 0.1.161, use adaptive low latency, software decoding and automatic routing, and pause recording before testing. This build adds no mainland China relay. Public network probes cannot verify actual input-to-display latency for a China Mobile phone controlling a China Telecom PC. A 50 ms response is not guaranteed.
+- Preserve an established same-tailnet UDP Peer Relay to avoid disrupting it with automatic DERP selection while continuing direct discovery. Refresh addresses sooner after direct-path fallback and confirm the known relay regions at both ends during DERP trials. Custom regions approved by the network administrator can also participate in routing.
+- Eligible full refreshes can reduce the first strip from 80 to 48 rows and losslessly compress repeated columns in later background and color-change masks. Resolution and JPEG quality are unchanged. Older devices keep the previous format.
+- Consecutive independent RGB strips can decode directly into one complete RGBA image to reduce image conversions and compositing. A compact full frame with most data delivered and no growing queue can allow one bounded overlapping transfer to reduce final acknowledgement waits.
+- Update both devices to 0.1.162 and use adaptive low latency, software decoding and automatic routing. This build supports already-authorized mainland UDP peer relays but does not add a newly deployed mainland relay server. Physical testing of a China Mobile phone controlling a China Telecom PC remains incomplete. Input-to-display latency within 50 ms is not guaranteed.

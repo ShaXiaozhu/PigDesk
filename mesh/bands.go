@@ -17,7 +17,7 @@ type bandFrame struct{
  stale func()bool
  rollback func()
  aborted bool
- planar,vertical bool
+ planar,vertical,fastMasks bool
  revisit,lead,ink,sparse bool; dirty uint16; pixels,prior []byte; encode time.Duration; reuse,force,narrow bool }
 type relayWriter struct{
  store stripStore
@@ -65,6 +65,7 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
  if p.bands.lead&&rows>96&&rows<=240&&(!p.bands.reuse||p.bands.force||p.bands.dirty&3==0){
   first=96
   if p.bands.vertical&&rows<=192{first=80}
+  if p.bands.fastMasks&&rows>=128&&rows<=192{first=48}
  }
  launch:=func(i,y int){
   height:=rows

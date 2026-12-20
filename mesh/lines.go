@@ -23,7 +23,7 @@ type RelayLine struct{
  ID,MS int
  Code,Name string
  Nodes,FrameMS,Jitter,FirstMS,Cost,Samples int
- tried bool
+ tried,managed bool
  endpoints []relayEndpoint
 }
 var publicDERP=regexp.MustCompile(`^derp[a-z0-9-]+\.tailscale\.com$`)
@@ -33,7 +33,7 @@ var publicDERP=regexp.MustCompile(`^derp[a-z0-9-]+\.tailscale\.com$`)
 // dials a custom hostname or IP.
 func nearby(code string)bool{
  switch strings.ToLower(strings.SplitN(code,"-",2)[0]){
- case "hk","hkg","tw","tpe","khh","rmq","cn","pek","pkx","sha","pvg","szx","can","hgh","ctu","wuh","xmn","foc","nkg","hkg1","tpe1":return true
+ case "hk","hkg","tw","tpe","khh","rmq","cn","pek","pkx","sha","pvg","szx","can","hgh","ctu","wuh","xmn","foc","nkg","hkg1","tpe1","guangzhou","shenzhen","beijing","shanghai","hangzhou","chengdu","nanjing","wuhan","xiamen","fuzhou","chongqing","changsha","dongguan","foshan","guangdong","cmcc","ctcc","cucc":return true
  }
  return false
 }
@@ -56,6 +56,15 @@ func prioritizeForPath(rows []RelayLine,home string,longPath bool){
  for i,l:=range rows{if l.Code!=home&&l.MS>0{at=i+1;break}}
  if longPath{at=0}
  placed:=0
+ // A managed node is already authorized by the current tailnet map.
+ // Give these local candidates a real full-frame trial before distant
+ // public regions win on the phone's HTTPS RTT alone.
+ for j:=at;j<len(rows)&&placed<2;j++{
+  l:=rows[j]
+  if l.Code==home||!l.managed||(!nearby(l.Code)&&!longPath&&!asia(home)){continue}
+  copy(rows[at+1:j+1],rows[at:j])
+  rows[at]=l;at++;placed++
+ }
  for j:=at;j<len(rows)&&placed<3;j++{
   l:=rows[j]
   if l.Code==home||!nearby(l.Code){continue}
@@ -88,7 +97,7 @@ func relayLines(dm *tailcfg.DERPMap)[]RelayLine{
   for _,d:=range r.Nodes{
    if d==nil||d.STUNOnly||d.InsecureForTests||d.HostName==""{continue}
    if d.DERPPort!=0&&d.DERPPort!=443||!publicDERP.MatchString(d.HostName){
-    if id>=900&&id<=999&&nearby(l.Code)&&d.RegionID==id&&d.DERPPort>=0&&d.DERPPort<=65535{l.Nodes++}
+    if id>=900&&id<=999&&d.RegionID==id&&d.DERPPort>=0&&d.DERPPort<=65535{l.Nodes++;l.managed=true}
     continue
    }
    ep:=relayEndpoint{host:d.HostName}
@@ -218,6 +227,7 @@ func(n *Node)Line(cmd int)bool{
   return true
  }
  if n.lineCmd==nil||cmd< -4{return false}
+ if n.info.PeerRelayed&&(cmd== -3||cmd>0){return false}
  if n.info.LineBusy&&cmd== -2&&n.info.LineNotice=="scan"{return true}
  if cmd< -2&&n.info.ManualLine!=0{return false}
  if cmd== -3&&(time.Since(n.lastInput)<3*time.Second||n.info.Route!="Relay"||n.info.LineBusy||n.info.Comparing||time.Now().Before(n.nextCompare)){return false}
@@ -241,9 +251,9 @@ func(n *Node)ReportTimedFrame(ticket,ms,size,w,h,q,first int){
  select{case n.frameResult<-frameReply{ms,size,w,h,q,first}:default:}
  n.info.FrameTicket=0
 }
-func(n *Node)frameSample(ctx context.Context,ch chan int,home string)(frameReply,bool){
+func(n *Node)frameSample(ctx context.Context,ch chan int,home string,pair bool)(frameReply,bool){
  n.mu.Lock()
- if ctx.Err()!=nil||n.lineCmd!=ch||n.info.Route!="Relay"||n.info.HomeDERP!=home{n.mu.Unlock();return frameReply{},false}
+ if ctx.Err()!=nil||n.lineCmd!=ch||!frameRoute(n.info,home,pair){n.mu.Unlock();return frameReply{},false}
  result:=make(chan frameReply,1)
  n.frameResult=result
  n.frameSeq=n.frameSeq%1000000000+1
@@ -259,7 +269,7 @@ func(n *Node)frameSample(ctx context.Context,ch chan int,home string)(frameReply
  case <-time.After(24*time.Second):
  case v:=<-result:
   n.mu.Lock();defer n.mu.Unlock()
-  return v,v.ms>0&&v.size>0&&n.lineCmd==ch&&n.info.Route=="Relay"&&n.info.HomeDERP==home
+  return v,ctx.Err()==nil&&v.ms>0&&v.size>0&&n.lineCmd==ch&&frameRoute(n.info,home,pair)
  }
  return frameReply{},false
 }
@@ -272,6 +282,14 @@ func frameWins(old,next int)bool{return next>0&&next+25<=old&&next*10<=old*9}
 func fastCrossing(old,next int)bool{
  return old>50&&next>0&&next<=50&&old-next>=12&&next*5<=old*4
 }
+// For paired trials, wait for both reported homes where the remote
+// status is known. Otherwise the app would score a mixed old/new
+// path and attribute its result to the wrong region.
+func frameRoute(info Info,code string,pair bool)bool{
+ if info.PeerRelayed||info.Route!="Relay"||info.HomeDERP!=code{return false}
+ return !pair||info.PairRegion==0||info.PeerHomeDERP==""||info.PeerHomeDERP==code
+}
+
 func(n *Node)stableHome(ctx context.Context,code string)bool{
  ticks:=time.NewTicker(400*time.Millisecond);defer ticks.Stop()
  limit:=time.NewTimer(8*time.Second);defer limit.Stop()
@@ -281,9 +299,9 @@ func(n *Node)stableHome(ctx context.Context,code string)bool{
   case <-ctx.Done():return false
   case <-limit.C:return false
   case <-ticks.C:
-   n.mu.Lock();home,route:=n.info.HomeDERP,n.info.Route;n.mu.Unlock()
-   if route=="Direct"{return false}
-   if route=="Relay"&&home==code{matches++}else{matches=0}
+   n.mu.Lock();info:=n.info;n.mu.Unlock()
+   if info.Route=="Direct"||info.PeerRelayed{return false}
+   if frameRoute(info,code,true){matches++}else{matches=0}
    if matches>=5{return true}
   }
  }
@@ -302,13 +320,13 @@ func measuredCost(a,b,x,y int)int{
 }
 func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home string,previous int,apply func(int)bool,limit int)string{
  var ref frameReply
- score:=func(code string,ceiling int)(int,int){
+ score:=func(code string,ceiling int,pair bool)(int,int){
   // Only label a fast route after four independent full refreshes.
   // Keep the slowest sample and full jitter range, never the best pair.
   count:=2
   var low,high,firstLow,firstHigh int
   for i:=0;i<count;i++{
-   v,ok:=n.frameSample(ctx,ch,code)
+   v,ok:=n.frameSample(ctx,ch,code,pair)
    if !ok{return 0,0}
    if ref.size==0{ref=v}
    if !comparableFrame(ref,v){return 0,0}
@@ -337,21 +355,23 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
  // London. Compare the paired home against the original asymmetric path.
  canPair:=false
  for _,l:=range rows{if l.Code==home{canPair=pairable(l);break}}
- pairHome:=previous==0&&canPair&&n.info.ProbeRegion!=""&&n.info.ProbeRegion!=home
+ peerHome:=n.info.PeerHomeDERP
+ if peerHome==""{peerHome=n.info.ProbeRegion}
+ pairHome:=previous==0&&canPair&&peerHome!=""&&peerHome!=home
  n.mu.Unlock()
  if pairHome{
   for i,l:=range rows{if l.Code==home{
    copy(rows[1:i+1],rows[:i]);rows[0]=l;break
   }}
  }
- baseline,best:=score(home,0)
+ baseline,best:=score(home,0,false)
  if baseline==0{return "unsupported"}
  winner,current,tried,valid:=previous,previous,0,0
  for index,l:=range rows{
   if ctx.Err()!=nil||tried>=limit{break}
   if l.Code==home&&!pairHome||l.ID==previous{continue}
   n.mu.Lock()
-  relay:=n.info.Route=="Relay"&&n.lineCmd==ch
+  relay:=n.info.Route=="Relay"&&!n.info.PeerRelayed&&n.lineCmd==ch
   if relay{n.info.LineTried=tried+1}
   n.mu.Unlock()
   if !relay{break}
@@ -363,14 +383,17 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
   }
   ceiling:=0
   if limit<len(rows)-1{ceiling=best}
-  ms,cost:=score(l.Code,ceiling)
+  ms,cost:=score(l.Code,ceiling,true)
   if ctx.Err()==nil{rows[index].tried=true}
   if ms>0{valid++}
   wins:=frameWins(baseline,ms)||fastCrossing(baseline,ms)
   if wins&&cost<best{best=cost;winner=current}
  }
- // A budget or an interaction should preserve completed wins. No
- // incomplete sample is allowed to count, even if it arrived quickly.
+ // A budget or an interaction should preserve completed wins. If
+ // Tailscale has meanwhile established direct or UDP peer relay, undo
+ // the temporary automatic DERP pin instead of restoring an old winner.
+ n.mu.Lock();betterPath:=n.info.Route=="Direct"||n.info.PeerRelayed;n.mu.Unlock()
+ if betterPath{winner=0}
  if current!=winner&&!apply(winner){return "switch"}
  if valid==0{return "unchanged"}
  return "compared"
@@ -396,6 +419,8 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
  }()
  apply:=func(id int)bool{
   if lc==nil||ctx.Err()!=nil{return false}
+  n.mu.Lock();peerRelay:=n.info.PeerRelayed;n.mu.Unlock()
+  if id!=0&&peerRelay{return false}
   if preferLine(ctx,lc,id)!=nil{
    if preferLine(context.Background(),lc,0)==nil{pinned=0}else{pinned=id}
    publishPair(0)
@@ -466,10 +491,12 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
      n.mu.Lock()
      if n.lineCmd!=ch||ctx.Err()!=nil{n.mu.Unlock();return}
      n.nextCompare=time.Now().Add(4*time.Minute)
-     if manual==0&&n.info.Route=="Relay"&&len(ch)==0&&(cmd== -2||time.Since(n.lastInput)>=3*time.Second){
+     if manual==0&&n.info.Route=="Relay"&&!n.info.PeerRelayed&&len(ch)==0&&(cmd== -2||time.Since(n.lastInput)>=3*time.Second){
       home=n.info.HomeDERP
       budget,count:=4*time.Minute,len(rows)
-      if pinned!=0||home==n.info.ProbeRegion||n.info.ProbeRegion==""{count--}
+      peerHome:=n.info.PeerHomeDERP
+      if peerHome==""{peerHome=n.info.ProbeRegion}
+      if pinned!=0||home==peerHome||peerHome==""{count--}
       if cmd== -3{budget,count=100*time.Second,min(6,count)}
       n.info.LineTried,n.info.LineTotal=0,count
       cmp,stop:=context.WithTimeout(ctx,budget)
@@ -486,7 +513,10 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       stop()
       n.mu.Lock()
       n.cancelCompare=nil
-      if cmd== -3&&interrupted&&notice!="compared"{n.nextCompare=time.Now().Add(20*time.Second)}
+      if cmd== -3&&notice!="compared"{
+       if interrupted{n.nextCompare=time.Now().Add(20*time.Second)
+       }else if longPath||notice=="unsupported"{n.nextCompare=time.Now().Add(45*time.Second)}
+      }
      }else if cmd== -3&&time.Since(n.lastInput)<3*time.Second{
       n.nextCompare=time.Now().Add(20*time.Second)
      }

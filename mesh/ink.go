@@ -13,7 +13,8 @@ import (
 // paper pixels from the remaining colour stream. A second bitmap marks
 // colour changes in that stream. Byte differences wrap modulo 256.
 type inkWriter struct{
- dense,planar,vertical bool
+ dense,planar,vertical,fastMasks bool
+ packedMasks []byte
  planes []byte
  raw []byte
  out bytes.Buffer
@@ -36,7 +37,18 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  n:=w*h
  if n<4096||n>1500000||len(src)!=4*n{return nil}
  bg,ok:=inkBackground(src)
- if !ok{return nil}
+ if !ok{
+  // A short lead strip may contain only a toolbar gradient. Allow
+  // ink there if horizontal runs look compressible. The complete
+  // encoder still visits every original pixel.
+  if !f.fastMasks||y!=0{return nil}
+  repeated:=0
+  for i:=0;i<64;i++{
+   j:=4*(1+(i*17389)%(n-1))
+   if binary.LittleEndian.Uint32(src[j:])==binary.LittleEndian.Uint32(src[j-4:]){repeated++}
+  }
+  if repeated<40{return nil}
+ }
  // Keep the first strip cheap. On later strips use column-major
  // pixel coordinates for both masks, preserving RGB stream order.
  columns:=f.vertical&&y>0
@@ -75,13 +87,13 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  binary.BigEndian.PutUint16(hdr[:],uint16(y))
  binary.BigEndian.PutUint16(hdr[2:],uint16(w))
  binary.BigEndian.PutUint16(hdr[4:],uint16(h))
- size:=uint32(len(b))
- if columns{size|=1<<30}
+ var flags uint32
+ if columns{flags|=1<<30}
  // Keep the first strip and sparse text unchanged. For long runs of
  // changing colors, separate the three delta streams before DEFLATE.
  count:=(len(b)-start)/3
  if f.planar&&y>0&&count>=16384{
-  size|=1<<31
+  flags|=1<<31
   if cap(f.planes)<3*count{f.planes=make([]byte,3*count)}
   planes:=f.planes[:3*count]
   for i:=0;i<count;i++{
@@ -89,7 +101,20 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
   }
   copy(b[start:],planes)
  }
- binary.BigEndian.PutUint32(hdr[6:],size)
+ // The two column-major masks may have long identical column runs
+ // (e.g. text, window chrome and a flat background). Represent each
+ // column as either a one-byte repeat marker or a literal. This
+ // reduces the bytes that DEFLATE has to visit. Do not use the mode
+ // for unaligned masks or when the raw masks do not shrink enough.
+ if f.fastMasks&&columns&&h%8==0{
+  packed:=f.packMasks(b[:start],w,h)
+  if len(packed)*3<=start*2{
+   flags|=1<<29
+   f.packedMasks=append(packed,b[start:]...)
+   b=f.packedMasks
+  }
+ }
+ binary.BigEndian.PutUint32(hdr[6:],uint32(len(b))|flags)
  f.out.Write(hdr[:])
  // Keep the first block fast. Compress later RGB blocks more densely
  // while the preceding block is already crossing the relay.
@@ -104,6 +129,57 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  return f.out.Bytes()
 }
 
+// Both masks in the v161 layout use complete column coordinates.
+// The encoder keeps a reusable scratch slice and never edits the
+// input mask. A column's marker is 1 for a literal, 0 for a repeat.
+func(f *inkWriter)packMasks(raw []byte,w,h int)[]byte{
+ col:=h/8
+ b:=append(f.packedMasks[:0],raw[:3]...)
+ for part:=0;part<2;part++{
+  start:=3+part*w*col
+  for x:=0;x<w;x++{
+   at:=start+x*col
+   if x>0&&bytes.Equal(raw[at:at+col],raw[at-col:at]){
+    b=append(b,0)
+   }else{
+    b=append(b,1)
+    b=append(b,raw[at:at+col]...)
+   }
+  }
+ }
+ f.packedMasks=b
+ return b
+}
+
+// Expand only the masks. The remaining color stream can be decoded
+// in the same buffer. Reject invalid markers, missing first literals,
+// and truncated columns before touching the caller's output.
+func unpackInkMasks(p []byte,w,h int)([]byte,[]byte,bool){
+ if len(p)<3||w<2||w>3840||h<8||h>3840||h%8!=0||w*h>1500000{return nil,nil,false}
+ col:=h/8
+ mask:=make([]byte,3+2*w*col)
+ copy(mask[:3],p[:3])
+ pos:=3
+ for part:=0;part<2;part++{
+  base:=3+part*w*col
+  for x:=0;x<w;x++{
+   if pos>=len(p){return nil,nil,false}
+   at:=base+x*col
+   code:=p[pos];pos++
+   switch code{
+   case 0:
+    if x==0{return nil,nil,false}
+    copy(mask[at:at+col],mask[at-col:at])
+   case 1:
+    if len(p)-pos<col{return nil,nil,false}
+    copy(mask[at:at+col],p[pos:pos+col]);pos+=col
+   default:return nil,nil,false
+   }
+  }
+ }
+ return mask,p[pos:],true
+}
+
 // Validate both input and output sizes before allocating or writing.
 func DecodeInk(data,dst []byte)bool{
  if len(data)<11||len(data)>2097152{return false}
@@ -116,8 +192,12 @@ func DecodeInk(data,dst []byte)bool{
  planar:=header>>31!=0
  columns:=header&(1<<30)!=0
  if columns&&binary.BigEndian.Uint16(data)==0{return false}
- size:=int(header&0x3fffffff)
- if size<at||size>at+2*n||(size-at)%3!=0{return false}
+ compact:=header&(1<<29)!=0
+ size:=int(header&0x1fffffff)
+ if size>at+2*n{return false}
+ if compact{
+  if !columns||h%8!=0||size<3+2*w+2*(h/8){return false}
+ }else if size<at||(size-at)%3!=0{return false}
  input:=bytes.NewReader(data[10:])
  z,e:=zlib.NewReader(input)
  if e!=nil{return false}
@@ -126,16 +206,25 @@ func DecodeInk(data,dst []byte)bool{
  if _,e=io.ReadFull(z,b);e!=nil{return false}
  var extra [1]byte
  if m,e:=z.Read(extra[:]);m!=0||e!=io.EOF||input.Len()!=0{return false}
+ var masks,colors []byte
+ if compact{
+  var ok bool
+  masks,colors,ok=unpackInkMasks(b,w,h)
+  if !ok||len(colors)>2*n||len(colors)%3!=0{return false}
+ }else{masks,colors=b[:at],b[at:]}
  if planar{
-  count:=(size-at)/3
+  count:=len(colors)/3
   if count<16384||binary.BigEndian.Uint16(data)==0{return false}
   // dst is at least 4*n bytes. Use it as temporary storage before
   // constructing RGBA to avoid a second allocation in the decoder.
   for i:=0;i<count;i++{
-   dst[i*3],dst[i*3+1],dst[i*3+2]=b[at+i],b[at+count+i],b[at+2*count+i]
+   dst[i*3],dst[i*3+1],dst[i*3+2]=colors[i],colors[count+i],colors[2*count+i]
   }
-  copy(b[at:],dst[:3*count])
+  copy(colors,dst[:3*count])
  }
+ used:=0
+ bg:=uint32(masks[0])|uint32(masks[1])<<8|uint32(masks[2])<<16|0xff000000
+ rgb:=uint32(0xff000000)
  var r,g,blue byte
  k,bit:=0,0
  for j:=0;j<n;j++{
@@ -147,25 +236,27 @@ func DecodeInk(data,dst []byte)bool{
    bit+=h
    if bit>=n{bit-=n-1}
   }
-  if b[3+index/8]&(1<<uint(index%8))!=0{
-   p[0],p[1],p[2],p[3]=b[0],b[1],b[2],255
+  if masks[3+index/8]&(1<<uint(index%8))!=0{
+   binary.LittleEndian.PutUint32(p,bg)
    continue
   }
-  if b[3+mask+change/8]&(1<<uint(change%8))!=0{
-   if at+3>len(b){return false}
-   r+=b[at];g+=b[at+1];blue+=b[at+2]
-   at+=3
+  if masks[3+mask+change/8]&(1<<uint(change%8))!=0{
+   if used+3>len(colors){return false}
+   r+=colors[used];g+=colors[used+1];blue+=colors[used+2]
+   used+=3
+   rgb=uint32(r)|uint32(g)<<8|uint32(blue)<<16|0xff000000
   }
   k++
-  p[0],p[1],p[2],p[3]=r,g,blue,255
+  binary.LittleEndian.PutUint32(p,rgb)
  }
- return at==size
+ return used==len(colors)
 }
 
 func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
  f:=p.bands
  r.ink.planar=f.planar
  r.ink.vertical=f.vertical
+ r.ink.fastMasks=f.fastMasks
  if !f.ink{return r.legacyBand(img,p,y,rows)}
  if f.revisit&&!f.force&&p.screenPNG{
   start:=time.Now()

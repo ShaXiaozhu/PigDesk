@@ -116,11 +116,30 @@ public class RelayInput {
       if(!live||pass<passes&&(pass<passes-6||pass>=passes-2))throw new AssertionError("unexpected ink");
       DataInputStream d=new DataInputStream(new ByteArrayInputStream(data));
       int row=d.readUnsignedShort(),w=d.readUnsignedShort(),h=d.readUnsignedShort(),raw=d.readInt();
-      boolean planar=raw<0,vertical=(raw&0x40000000)!=0;raw&=0x3fffffff;
+      boolean planar=raw<0,vertical=(raw&0x40000000)!=0,compact=(raw&0x20000000)!=0;raw&=0x1fffffff;
       if(row!=y||w!=1920||h<2||y+h>1080||raw<0||raw>4000000)throw new AssertionError("ink header");
       byte[] buf=new byte[raw];
       try(DataInputStream z=new DataInputStream(new java.util.zip.InflaterInputStream(d))){z.readFully(buf);if(z.read()!=-1)throw new AssertionError("ink length");}
       int n=w*h,mask=(n+7)/8,at=3+mask*2,k=0,r=0,g=0,blue=0;
+      if(compact){
+       if(!vertical||row==0||h%8!=0||raw<3+2*w+2*(h/8))throw new AssertionError("compact mask");
+       int col=h/8,pos=3;
+       byte[] decoded=new byte[at+raw];
+       System.arraycopy(buf,0,decoded,0,3);
+       for(int part=0;part<2;part++){
+        for(int x=0;x<w;x++){
+         if(pos>=raw)throw new AssertionError("compact mask bounds");
+         int off=3+part*mask+x*col,mode=buf[pos++]&255;
+         if(mode==0&&x>0)System.arraycopy(decoded,off-col,decoded,off,col);
+         else if(mode==1&&raw-pos>=col){System.arraycopy(buf,pos,decoded,off,col);pos+=col;}
+         else throw new AssertionError("compact mask marker");
+        }
+       }
+       System.arraycopy(buf,pos,decoded,at,raw-pos);
+       raw=at+raw-pos;
+       buf=decoded;
+      }
+      if(raw<at||raw>at+2*n||(raw-at)%3!=0)throw new AssertionError("ink size");
       if(planar){
        int count=(raw-at)/3;
        if(count<16384||row==0||(raw-at)%3!=0)throw new AssertionError("planes");

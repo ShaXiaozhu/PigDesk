@@ -78,9 +78,26 @@ func(n *Node)setRouteLocked(route string){
  n.info.Route=route
  n.info.PathMS=0
  n.info.ProbeRegion=""
- if before=="Direct"&&route!="Direct"&&n.pathWake!=nil{
-  select{case n.pathWake<-struct{}{}:default:}
+ if route=="Direct"&&n.cancelCompare!=nil{n.cancelCompare()}
+ if before=="Direct"&&route!="Direct"{
+  n.nextCompare=time.Time{}
+  if n.pathWake!=nil{select{case n.pathWake<-struct{}{}:default:}}
  }
+}
+
+// Caller holds n.mu. Do not let an automatic DERP pin survive a
+// verified peer-relayed route or continue to compare DERP frames on it.
+func(n *Node)setPeerRouteLocked(home string,active bool)bool{
+ switched:=active!=n.info.PeerRelayed
+ n.info.PeerHomeDERP=home
+ n.info.PeerRelayed=active
+ if switched{
+  n.nextCompare=time.Time{}
+  n.info.PathMS=0;n.info.ProbeRegion=""
+  if n.pathWake!=nil{select{case n.pathWake<-struct{}{}:default:}}
+  if n.cancelCompare!=nil{n.cancelCompare()}
+ }
+ return active&&n.info.ManualLine==0&&(n.info.PreferredLine!=0||n.info.PairRegion!=0||n.info.Comparing)
 }
 
 func regionLabel(r *ipnstate.PingResult)string{
@@ -128,12 +145,21 @@ func(s *linkSnapshot)changed(current map[string]bool)bool{
 type directSearch struct{
  replies int
  after time.Time
+ wasDirect,fallBack bool
 }
 func(d *directSearch)step(now time.Time,p *ipnstate.PingResult,e error,wait time.Duration)(time.Duration,bool){
- if directReply(p,e){d.replies=0;return wait,false}
- if e!=nil||p==nil||p.Err!=""||p.DERPRegionID==0||p.LatencySeconds<=0{return wait,false}
+ d.fallBack=false
+ if directReply(p,e){d.replies=0;d.wasDirect=true;return wait,false}
+ // A successful non-direct reply after a direct session implies that
+ // the old mapping may be invalid. A timeout alone cannot establish it.
+ if e!=nil||p==nil||p.Err!=""||(p.DERPRegionID==0&&p.PeerRelay=="")||p.LatencySeconds<=0{return wait,false}
+ if d.wasDirect{
+  d.wasDirect=false
+  d.fallBack=true
+  d.replies=0
+ }
  d.replies=min(5,d.replies+1)
- refresh:=d.replies==2&&!now.Before(d.after)
+ refresh:=d.fallBack||d.replies==2&&!now.Before(d.after)
  if refresh{d.after=now.Add(time.Minute)}
  switch d.replies{
  case 1:wait=min(wait,300*time.Millisecond)

@@ -121,20 +121,53 @@ int bandProgress(int before,int after,int height,int bytes){
 // Additional progress on a legacy-safe PNG prelude. Never use a
 // truncated long interval as evidence of a fast transfer.
 int timedBandProgress(int before,int after,int height,int bytes,int elapsedUs){
-  if(before*5>=height*2||after*5<height*2||after>=height||
-      bytes<16384||bytes>384*1024||elapsedUs<=0||elapsedUs>240000)return 0;
+  if(after==0||after>=height||bytes<8192||bytes>384*1024||elapsedUs<=0||elapsedUs>240000)return 0;
+  final early=before*5<height*2&&after*5>=height*2&&bytes>=16384;
+  final compact=before*100<height*65&&after*100>=height*65&&bytes>=8192&&bytes<49152;
+  if(!early&&!compact)return 0;
   return (bytes~/2048)<<8|((elapsedUs+3999)~/4000);
 }
 
 int nextBandRow(int expected,int y,int width,int height,int w,int h){
   if(expected!=y||w!=width||h<2||y+h>height||y%16!=0||
-      y+h<height&&(h<(y==0?80:96)||h%16!=0))throw const FormatException('band order');
+      y+h<height&&(h<(y==0?48:96)||h%16!=0))throw const FormatException('band order');
   return y+h==height?0:y+h;
 }
 
 int reusedBandRow(ByteData marker,int expected,int w,int h,bool available){
   if(!available||marker.lengthInBytes!=4)throw const FormatException('missing band reference');
   return nextBandRow(expected,marker.getUint16(0),w,h,w,marker.getUint16(2));
+}
+
+// Decode consecutive fresh RGB bands directly into one bounded surface.
+// The reference is not changed until the whole frame is valid. A mixed
+// frame can materialize its completed prefix once and stage other bands.
+class RelayRgbaFrame {
+  RelayRgbaFrame(this.width,this.height){
+    if(!validSize(width,height))throw const FormatException('RGB surface');
+    _pixels=malloc<Uint8>(width*height*4);
+  }
+  final int width,height;
+  Pointer<Uint8>? _pixels;
+  int rows=0;
+  void append(int y,int h,void Function(Pointer<Uint8>,int) decode){
+    final pixels=_pixels;
+    if(pixels==null||y!=rows||h<2||h>height-y)throw const FormatException('RGB surface order');
+    decode(pixels.elementAt(y*width*4),h*width*4);
+    rows+=h;
+  }
+  Future<ui.Image> image()async{
+    final pixels=_pixels;
+    if(pixels==null||rows<2)throw const FormatException('empty RGB surface');
+    final done=Completer<ui.Image>();
+    ui.decodeImageFromPixels(pixels.asTypedList(rows*width*4),width,rows,ui.PixelFormat.rgba8888,done.complete);
+    return await done.future;
+  }
+  void dispose(){
+    final pixels=_pixels;
+    _pixels=null;
+    if(pixels!=null)malloc.free(pixels);
+  }
 }
 
 class _Reader {
@@ -580,19 +613,20 @@ class _RemoteState extends State<_Remote>{
   int lastPair=0,lastPairAt=-4000;
   void lineTick(Map<String,dynamic> s){
     final now=clock.elapsedMilliseconds;
-    final int pair=s['Route']=='Relay'?(s['PairRegion']??0):0;
+    final peerRelay=s['PeerRelayed']==true;
+    final int pair=s['Route']=='Relay'&&!peerRelay?(s['PairRegion']??0):0;
     if(ready&&reuseSupported&&pair>=0&&pair<=999&&(pair!=lastPair||pair!=0&&now-lastPairAt>=3000)){
       writeOp(12,0xfb00|(pair>>8),((pair&255)<<8)|25);
       lastPair=pair;lastPairAt=now;
     }
-    if(s['Route']=='Direct'||s['Comparing']==true||(s['ManualLine']??0)!=0)pendingRouteUntil=0;
-    if(now>=retryRouteAt&&now<pendingRouteUntil&&now-lastLineInput>=3250&&s['Route']=='Relay'&&s['LineBusy']!=true&&frameCapable&&probeStart<0){
+    if(s['Route']=='Direct'||peerRelay||s['Comparing']==true||(s['ManualLine']??0)!=0)pendingRouteUntil=0;
+    if(now>=retryRouteAt&&now<pendingRouteUntil&&now-lastLineInput>=3250&&s['Route']=='Relay'&&!peerRelay&&s['LineBusy']!=true&&frameCapable&&probeStart<0){
       if(_bridge?.line(-3)==1){pendingRouteUntil=0;}else{retryRouteAt=now+3000;}
     }
     final int ticket=s['FrameTicket']??0;
     if(lineTicket!=0&&lineTicket!=ticket)endProbe(Msg.probeFail.text);
     if(ticket==0||probeStart>=0)return;
-    if(!frameCapable||s['Route']!='Relay'){
+    if(!frameCapable||s['Route']!='Relay'||peerRelay){
       _bridge?.frame(ticket,0,0,0,0,0,0);
       return;
     }
@@ -708,7 +742,7 @@ class _RemoteState extends State<_Remote>{
   String samplePath='';
   String pathKey(Map<String,dynamic>? s){
     final path=s?['Route']??'Unknown';
-    return path=='Relay'?'Relay ${s?['HomeDERP']??''}'.trim():path.toString();
+    return path=='Relay'?(s?['PeerRelayed']==true?'Relay UDP peer':'Relay ${s?['HomeDERP']??''} / ${s?['PeerHomeDERP']??''}'.trim()):path.toString();
   }
   final inputTimes=<int,int>{};
   final feedbackMs=<int>[];
@@ -761,10 +795,11 @@ class _RemoteState extends State<_Remote>{
     }
     if(monitor){
       route=path=='Direct'?Msg.direct.text:path=='Relay'?Msg.relay.text:Msg.pending.text;
+      if(path=='Relay'&&status?['PeerRelayed']==true)route+=' · UDP';
       final ms=status?['PathMS'];
       if(ms is int&&ms>0){
         final region=status?['ProbeRegion'];
-        final label=path=='Relay'&&region is String&&region.isNotEmpty?' DERP $region':'';
+        final label=path=='Relay'&&status?['PeerRelayed']!=true&&region is String&&region.isNotEmpty?' DERP $region':'';
         route+=' · ${Msg.pathProbe.text}$label $ms ms';
       }
     }
@@ -775,7 +810,7 @@ class _RemoteState extends State<_Remote>{
         (clip==null&&!config.hardware?34816:0)|(adaptive?4096:0)|
         ((monitor||lineTicket!=0)?8192:0)|(path=='Relay'?16384:0);
     writeOp(12,screen,flags|(reuseSupported?63:pngSupported?31:bandsSupported?15:scrollSupported?7:arrowSupported?3:1));
-    if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);writeOp(12,0xfe03,25);writeOp(12,0xfe04,25);writeOp(12,0xfe05,25);writeOp(12,0xfe06,25);writeOp(12,0xfe07,25);writeOp(12,0xfe08,25);writeOp(12,0xfe09,25);}
+    if(reuseSupported){writeOp(12,0xfe01,25);writeOp(12,0xfe02,25);writeOp(12,0xfe03,25);writeOp(12,0xfe04,25);writeOp(12,0xfe05,25);writeOp(12,0xfe06,25);writeOp(12,0xfe07,25);writeOp(12,0xfe08,25);writeOp(12,0xfe09,25);writeOp(12,0xfe0a,25);}
     if(proof!=null){
       if(path!='Direct')writeOp(12,screen,flags|25);
       writeOp(12,screen,flags|9);
@@ -809,16 +844,21 @@ class _RemoteState extends State<_Remote>{
     }else{
       nextBandRow(bandRow,meta.getUint16(0),width,height,w,h);
     }
-    final src=malloc<Uint8>(data.length);
     final size=4*w*h;
     final dst=malloc<Uint8>(size);
     try{
-      src.asTypedList(data.length).setAll(0,data);
-      if(_bridge?.ink(src,data.length,dst,size)!=1)throw const FormatException('RGB stream');
+      decodeInkInto(data,dst,size);
       final done=Completer<ui.Image>();
       ui.decodeImageFromPixels(dst.asTypedList(size),w,h,ui.PixelFormat.rgba8888,done.complete);
       return await done.future;
-    }finally{malloc.free(src);malloc.free(dst);}
+    }finally{malloc.free(dst);}
+  }
+  void decodeInkInto(Uint8List data,Pointer<Uint8> dst,int size){
+    final src=malloc<Uint8>(data.length);
+    try{
+      src.asTypedList(data.length).setAll(0,data);
+      if(_bridge?.ink(src,data.length,dst,size)!=1)throw const FormatException('RGB stream');
+    }finally{malloc.free(src);}
   }
   Future<ui.Image> decodeFrame(Uint8List data)async{
     final descriptor=await ui.ImmutableBuffer.fromUint8List(data);
@@ -854,6 +894,7 @@ class _RemoteState extends State<_Remote>{
   @override void dispose(){probeTimeout?.cancel();if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();arrow.dispose();hw.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
   Future<void> run()async{
     final strips=RelayStrips();
+    RelayRgbaFrame? fused;
     try{
       final port=int.parse(widget.local.split(':').last);
       final s=await Socket.connect(InternetAddress.loopbackIPv4,port,timeout:const Duration(seconds:6));
@@ -891,7 +932,9 @@ class _RemoteState extends State<_Remote>{
         if(!mounted)return;
         meter.bytes+=length+4;
         int? stripSlot;
+        var freshStrip=true;
         if(kind==21){
+          freshStrip=data.length!=1;
           if(!measuring)stripSlot=data[0];
           (kind,data)=strips.read(data);
           if(kind==13&&data[0]!=12)throw const FormatException('cached non-strip');
@@ -900,6 +943,7 @@ class _RemoteState extends State<_Remote>{
         if(kind==19){
           if(data[0]!=1)throw const FormatException('discard');
           layers.discardBands();
+          fused?.dispose();fused=null;
           if(measuring)endProbe(Msg.probeFail.text);
           bandRow=0;bandCost=0;bandBytes=0;frameTag=0;
           continue;
@@ -929,7 +973,25 @@ class _RemoteState extends State<_Remote>{
           final w=config.width,h=config.height;
           final rebuild=textureShown||layoutChanged||picture?.width!=w||picture?.height!=h;
           if(kind!=12&&kind!=20)usesPrior=true;
-          if(kind==15){
+          if(fused!=null&&(kind!=20||!freshStrip)){
+            // A reused or differently encoded band needs the existing
+            // ordered compositor. Transfer a validated prefix exactly once.
+            final prefix=fused;fused=null;
+            try{
+              final piece=await prefix.image();
+              if(!mounted){piece.dispose();return;}
+              layers.stageBand(piece,0,0);
+            }finally{prefix.dispose();}
+          }
+          if(kind==20&&freshStrip&&(fused!=null||bandRow==0)){
+            if(data.length<11)throw const FormatException('RGB length');
+            final meta=ByteData.sublistView(data);
+            final bw=meta.getUint16(2),bh=meta.getUint16(4);
+            if(!validSize(bw,bh)||bw*bh>1500000)throw const FormatException('RGB dimensions');
+            bandRow=nextBandRow(bandRow,y,w,h,bw,bh);
+            fused??=RelayRgbaFrame(w,h);
+            fused.append(y,bh,(dst,size)=>decodeInkInto(data,dst,size));
+          }else if(kind==15){
             bandRow=reusedBandRow(ByteData.sublistView(data),bandRow,w,h,hasBandReference&&!rebuild);
           }else{
             final narrow=kind==17;
@@ -952,11 +1014,24 @@ class _RemoteState extends State<_Remote>{
             final units=bandProgress(y,bandRow,h,bandBytes);
             if(units>0)writeOp(12,0xfd00|units,25);
           }
-          bandCost+=watch.elapsedMicroseconds;
           if(bandRow==0){
-            layers.commitBands(w,h,reuse:usesPrior);
+            if(fused!=null){
+              final complete=fused;fused=null;
+              try{
+                if(complete.rows!=h||usesPrior)throw const FormatException('incomplete RGB surface');
+                // The native decoder already validated every byte. Return
+                // transport credit while the one full texture is uploaded.
+                send(0);
+                final decoded=await complete.image();
+                if(!mounted){decoded.dispose();return;}
+                picture=decoded;
+              }finally{complete.dispose();}
+            }else{
+              layers.commitBands(w,h,reuse:usesPrior);
+              send(0);
+            }
             lastJpeg=null;textureShown=false;
-            hasBandReference=true;send(0);
+            hasBandReference=true;
             final manual=measuring;
             if(measuring){
               final start=probeStart,id=probeId,epoch=routeEpoch,bytes=bandBytes;
@@ -985,9 +1060,10 @@ class _RemoteState extends State<_Remote>{
             if(!manual)noteTransfer((receivedUs-bandHeaderUs)~/1000);
             frameSubmitted(firstMs:firstPieceMs,receivedMs:receivedUs~/1000,
               series:manual||!monitor?null:'$samplePath · ${w}×$h · JPEG #$quality');
+            bandCost+=watch.elapsedMicroseconds;
             meter.frame(bandCost/1000);
             bandCost=0;
-          }
+          }else{bandCost+=watch.elapsedMicroseconds;}
           if(bandRow==0&&(rebuild||monitor||unread!=shownUnread)){
             setState((){layoutChanged=false;shownUnread=unread;});
           }
@@ -1100,6 +1176,7 @@ class _RemoteState extends State<_Remote>{
       }
     }catch(_){status=ready?Msg.disconnected.text:Msg.networkError.text;}
     finally{
+      fused?.dispose();
       strips.dispose();
       if(mounted){saveClip();if(full)fullscreen(false);}hw.close();ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;
       if(mounted){layers.discardBands();setState((){picture=null;});}

@@ -10,7 +10,7 @@ import(
 // The authenticated controller can suggest only a regional ID, never a
 // hostname. Each host independently checks its own current network map.
 func pairable(l RelayLine)bool{
- return nearby(l.Code)||len(l.endpoints)>0
+ return l.managed||nearby(l.Code)||len(l.endpoints)>0
 }
 func allowedPair(dm *tailcfg.DERPMap,id int)bool{
  if id<=0||id>999{return false}
@@ -52,7 +52,7 @@ func(n *Node)pairedSession(peer net.Conn,id string)(chan int,func()){
    if ctx.Err()!=nil{return}
    n.mu.Lock()
    valid:=n.active&&n.sessions[peer]==id&&n.allowed(id)
-   local:=n.lineCmd!=nil
+   local:=n.lineCmd!=nil||n.inboundPathPeer==peer&&n.inboundPeerRelay
    n.mu.Unlock()
    if !valid{return}
    if local||time.Now().After(expires){target=0}

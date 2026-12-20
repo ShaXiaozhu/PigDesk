@@ -148,7 +148,7 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
     for k:=0;k<len(p.bands.pixels);k+=4{for j:=0;j<3;j++{p.bands.pixels[k+j]^=255}}
    }
    p.bands.force=true;p.bands.ink=true;p.bands.lead=true
-   p.bands.planar=true;p.bands.vertical=i==count-5||i==count-3
+   p.bands.planar=true;p.bands.vertical=true;p.bands.fastMasks=i==count-5||i==count-3
   }
   if i==count-2{
    p.bands.lead=false;p.bands.ink=false;p.bands.force=false
@@ -180,8 +180,8 @@ func liveFrameProbe(t *testing.T,l *net.TCPListener,region string){
   if region=="NYC"{encode=w.bands;label="150"}
   if i==0{label="warmup";encode=warm.bands}
   if i>=count-6&&i<count-2{
-   encode=w.bands;label="160-full"
-   if p.bands.vertical{label="161-full"}
+   encode=w.bands;label="161-full"
+   if p.bands.fastMasks{label="162-full"}
   }
   if i>=count-2{
    encode=w.bands

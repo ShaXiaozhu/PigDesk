@@ -102,3 +102,29 @@ func TestRelayLongPath(t *testing.T){
  if !g.advance(&w,n)||w.count!=1||g.advance(&w,n){t.Fatal("long path overlap")}
  t.Log("1718 ms simulated progress, 120 ms receive span: one overlap, original ACK outstanding")
 }
+
+// v161 full text refreshes are often only 34 KiB. On a long route these
+// used to wait for the entire ACK despite a timed delivery report.
+func TestRelayCompactProgress162(t *testing.T){
+ now:=time.Now()
+ var w frameWindow
+ w.push(0,34265,true,now)
+ w.slots[0].banded=true
+ g:=linkGuard{enabled:true,relay:true,level:3}
+ at:=now.Add(500*time.Millisecond)
+ for _,bad:=range []deliveryNotice{{at,0,11},{at,31,11},{at,12,9},{at,12,17},{now.Add(2500*time.Millisecond),12,11}}{
+  if g.advance(&w,bad){t.Fatal("unsafe compact progress",bad)}
+ }
+ n:=deliveryNotice{at,12,11}
+ if !g.drain(&w){t.Fatal("expected compact frame ACK gate")}
+ w.motion.cool=2
+ if g.advance(&w,n){t.Fatal("decoder stalled")}
+ w.motion.cool=0
+ w.congested=true
+ if g.advance(&w,n){t.Fatal("growing queue")}
+ w.congested=false
+ if !g.advance(&w,n)||!w.slots[0].advanced||w.count!=1||g.advance(&w,n){t.Fatal("must spend a single non-retiring credit")}
+ w.push(0,34265,true,at)
+ if !g.drain(&w)||g.advance(&w,n){t.Fatal("must bound successor count")}
+ t.Log("compact 34265-byte frame: one successor after 22 KiB / 48 ms delivery evidence; final ACK withheld")
+}
