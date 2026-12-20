@@ -9,10 +9,11 @@ import (
  "time"
  "compress/zlib"
  "encoding/binary"
+ "tailscale.com/tailcfg"
 )
 
 func TestRelayAsia160(t *testing.T){
- if os.Getenv("PIGDESK_ASIA_PROBE")!="1"{t.Skip()}
+ if os.Getenv("PIGDESK_ASIA_PROBE")!="1"&&(os.Getenv("GITHUB_REF_NAME")!="test/relay-162"||os.Getenv("RUNNER_OS")!="Windows"){t.Skip()}
  c:=&http.Client{Timeout:8*time.Second}
  get:=func(path string,v any)bool{
   r,e:=c.Get("https://api.globalping.io/v1/"+path)
@@ -33,23 +34,50 @@ func TestRelayAsia160(t *testing.T){
  }
  t.Log("Asia networks",len(seen["CN"]),len(seen["HK"]),len(seen["TW"]))
  var locations []map[string]any
- for _,asn:=range []int{9808,56041,56047,56048,24445,4134,4812,23650,4837,17621}{
-  if seen["CN"][asn]{locations=append(locations,map[string]any{"country":"CN","asn":asn,"limit":1})}
+ // Select the same available carrier networks across all candidate relays.
+ // Prefer Guangdong, then fall back to another mainland city. Probe
+ // metadata describes only the public test exit, never a user endpoint.
+ for _,group:=range [][]int{{9808,56041,56047,56048,24445},{4134,4812,23650},{4837,17621,4808}}{
+  var selected location
+  for _,asn:=range group{
+   for _,p:=range probes{
+    l:=p.Location
+    if l.Country!="CN"||l.ASN!=asn{continue}
+    if selected.ASN==0{selected=l}
+    if l.City=="Shenzhen"||l.City=="Guangzhou"||l.City=="Dongguan"{selected=l;break}
+   }
+   if selected.City=="Shenzhen"||selected.City=="Guangzhou"||selected.City=="Dongguan"{break}
+  }
+  if selected.ASN!=0{locations=append(locations,map[string]any{"country":"CN","asn":selected.ASN,"city":selected.City,"limit":1});t.Log("Asia162 selected",selected.City,selected.ASN)}
  }
+ for _,cc:=range []string{"HK","TW"}{if len(seen[cc])>0{locations=append(locations,map[string]any{"country":cc,"limit":1})}}
+ 
  if len(locations)==0{return}
  // Use only the public HTTPS latency endpoint. No user or peer data.
- for _,host:=range []string{"derp20b.tailscale.com","derp20c.tailscale.com","derp20d.tailscale.com","derp7e.tailscale.com","derp3e.tailscale.com"}{
+ // Test every official node in the closest available regions, rather
+ // than only one host per region. Bound third-party probe usage.
+ mapRes,e:=c.Get("https://login.tailscale.com/derpmap/default")
+ if e!=nil{t.Log("Asia map",e);return}
+ var dm tailcfg.DERPMap
+ e=json.NewDecoder(io.LimitReader(mapRes.Body,2<<20)).Decode(&dm);mapRes.Body.Close()
+ if e!=nil||mapRes.StatusCode!=200{return}
+ var hosts []string
+ for _,code:=range []string{"hkg","tok","sin","tpe","sel"}{
+  for _,l:=range relayLines(&dm){if l.Code==code{for _,ep:=range l.endpoints{hosts=append(hosts,ep.host)}}}
+ }
+ t.Log("Asia162 official candidate hosts",len(hosts))
+ for _,host:=range hosts[:min(15,len(hosts))]{
   b,_:=json.Marshal(map[string]any{"type":"http","target":host,"locations":locations,"measurementOptions":map[string]any{"protocol":"HTTPS","request":map[string]any{"method":"GET","path":"/derp/latency-check"}}})
   r,e:=c.Post("https://api.globalping.io/v1/measurements","application/json",bytes.NewReader(b))
   if e!=nil{t.Log("Asia request",e);return}
   var ref struct{ID string}
   body,_:=io.ReadAll(io.LimitReader(r.Body,1024));r.Body.Close()
   if json.Unmarshal(body,&ref)!=nil||ref.ID==""{t.Log("Asia service",r.StatusCode,string(body));return}
-  for i:=0;i<14;i++{
+  for i:=0;i<18;i++{
    time.Sleep(time.Second)
    var report struct{Status string;Results []struct{Probe location;Result struct{Status string;StatusCode int;Timings map[string]float64}}}
    if !get("measurements/"+ref.ID,&report){return}
-   if i<13&&report.Status!="finished"{continue}
+   if i<17&&report.Status!="finished"{continue}
    for _,v:=range report.Results{t.Log("Asia HTTPS",host,v.Probe.Country,v.Probe.City,v.Probe.ASN,v.Result.Status,v.Result.StatusCode,v.Result.Timings)}
    break
   }
