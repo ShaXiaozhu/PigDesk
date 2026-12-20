@@ -99,6 +99,12 @@ func TestRelayTargetRoute163(t *testing.T){
  if pruneFrame(near,56,55)||!pruneFrame(near,56,49){t.Fatal("premature target probe cutoff")}
  if !betterMeasuredRoute(55,55,56,49,65)||betterMeasuredRoute(100,49,65,52,53)||
   betterMeasuredRoute(52,52,53,49,65)||betterMeasuredRoute(55,55,56,0,0){t.Fatal("target hysteresis or dominance")}
+ if betterLineRecord(RelayLine{FrameMS:49,Cost:65},52,53)||!betterLineRecord(RelayLine{FrameMS:52,Cost:53},49,65){t.Fatal("losing mode overwrote confirmed target record")}
+ history:=routeHistory{};now:=time.Unix(1,0)
+ history.record([]RelayLine{{Code:"lead",FrameMS:52,Cost:53},{Code:"whole",FrameMS:49,Cost:65}},now)
+ ordered:=[]RelayLine{{Code:"lead"},{Code:"whole"}}
+ history.order(ordered,"base",now)
+ if ordered[0].Code!="whole"{t.Fatal("confirmed target not prioritized on next scan",ordered)}
 
  rows:=[]RelayLine{{ID:1,Code:"base"},{ID:2,Code:"whole"},{ID:3,Code:"lead"}}
  ch:=make(chan int,1)

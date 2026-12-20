@@ -245,6 +245,24 @@ func(n *Node)Line(cmd int)bool{
 }
 
 type frameReply struct{ms,size,w,h,q,first int}
+const fullFrameWait=24*time.Second
+// The legacy controller may defer a new trial by four seconds and polls
+// its ticket every 500 ms. On an already measured <=500 ms route, an
+// eight-second candidate deadline leaves room for that delay and several
+// competitive full-frame spans. A missed deadline is inconclusive, never
+// a measured latency or an automatic reason to pin a route.
+func routeFrameWait(automatic bool,baseline int)time.Duration{
+ if automatic&&baseline>0&&baseline<=500{return 8*time.Second}
+ return fullFrameWait
+}
+type routeTrialPolicy struct{automatic bool;fastWait time.Duration}
+func(p routeTrialPolicy)candidateWait(worst int)time.Duration{
+ wait:=routeFrameWait(p.automatic,worst)
+ // Tests may use a short deterministic deadline instead of a real 8 s
+ // wait. Never shorten the baseline or a manual/inconclusive comparison.
+ if wait<fullFrameWait&&p.fastWait>0{return min(wait,p.fastWait)}
+ return wait
+}
 func(n *Node)ReportFrame(ticket,ms,size,w,h,q int){n.ReportTimedFrame(ticket,ms,size,w,h,q,0)}
 func(n *Node)ReportTimedFrame(ticket,ms,size,w,h,q,first int){
  if first<0||first>ms{ms=0}
@@ -254,6 +272,9 @@ func(n *Node)ReportTimedFrame(ticket,ms,size,w,h,q,first int){
  n.info.FrameTicket=0
 }
 func(n *Node)frameSample(ctx context.Context,ch chan int,home string,pair bool)(frameReply,bool){
+ return n.frameSampleWithin(ctx,ch,home,pair,fullFrameWait)
+}
+func(n *Node)frameSampleWithin(ctx context.Context,ch chan int,home string,pair bool,wait time.Duration)(frameReply,bool){
  n.mu.Lock()
  if ctx.Err()!=nil||n.lineCmd!=ch||!frameRoute(n.info,home,pair){n.mu.Unlock();return frameReply{},false}
  result:=make(chan frameReply,1)
@@ -267,9 +288,10 @@ func(n *Node)frameSample(ctx context.Context,ch chan int,home string,pair bool)(
   if n.frameResult==result{n.info.FrameTicket=0;n.frameResult=nil}
   n.mu.Unlock()
  }()
+ timer:=time.NewTimer(wait);defer timer.Stop()
  select{
  case <-ctx.Done():
- case <-time.After(24*time.Second):
+ case <-timer.C:
  case v:=<-result:
   n.mu.Lock();defer n.mu.Unlock()
   return v,ctx.Err()==nil&&v.ms>0&&v.size>0&&n.lineCmd==ch&&frameRoute(n.info,home,pair)&&sameFramePath(snapshot,n.info)
@@ -280,7 +302,7 @@ func comparableFrame(a,b frameReply)bool{
  return a.w==b.w&&a.h==b.h&&a.q==b.q&&a.size>0&&b.size>0&&max(a.size,b.size)<=min(a.size,b.size)*5/4
 }
 func frameWins(old,next int)bool{return next>0&&next+25<=old&&next*10<=old*9}
-// A route that crosses the decode-ready target needs four comparable
+// A route that crosses the full-frame submission target needs four comparable
 // frames. The 25 ms/10% general switching margin can hide a stable
 // 48 ms route behind a 55 ms one. Keep a small hysteresis at the
 // boundary; this is a routing diagnostic, not physical-display proof.
@@ -301,6 +323,14 @@ func pruneFrame(v frameReply,ceiling,bestWorst int)bool{
  // A first sample within the target still deserves the three subsequent
  // confirmation frames if the current winner is above 50 ms.
  return ceiling>0&&v.ms+v.first/3>=ceiling&&!(bestWorst>50&&v.ms<=50)
+}
+func betterLineRecord(old RelayLine,nextWorst,nextCost int)bool{
+ if old.Cost==0{return true}
+ // A single region can be tried in independent and paired modes. Keep
+ // the confirmed fast full-frame mode in its row/history, even if the
+ // other mode has a smaller weighted first-strip cost.
+ if (old.FrameMS<=50)!=(nextWorst<=50){return nextWorst<=50}
+ return nextCost<old.Cost
 }
 // For paired trials, wait for both reported homes where the remote
 // status is known. Otherwise the app would score a mixed old/new
@@ -349,7 +379,8 @@ func(n *Node)compareFrames(ctx context.Context,ch chan int,rows []RelayLine,home
  return n.compareRoutes(ctx,ch,rows,home,previous,apply,len(rows))
 }
 
-// Compare actual decode-ready times. Penalize jitter as well as slow tails.
+// Compare full-frame client-submission times (not physical screen present).
+// Penalize jitter as well as slow tails.
 // A region that misses either complete frame cannot displace a measured winner.
 func routeCost(a,b int)int{return max(a,b)+(max(a,b)-min(a,b))/2}
 func measuredCost(a,b,x,y int)int{
@@ -365,15 +396,18 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
 // a controller-only preference as well as a shared regional preference;
 // comparisons remain on the same authenticated encrypted desktop stream.
 func(n *Node)comparePathModes(ctx context.Context,ch chan int,rows []RelayLine,home string,previous homeChoice,apply func(homeChoice)bool,limit int,variants bool)string{
+ return n.comparePathModesPolicy(ctx,ch,rows,home,previous,apply,limit,variants,routeTrialPolicy{})
+}
+func(n *Node)comparePathModesPolicy(ctx context.Context,ch chan int,rows []RelayLine,home string,previous homeChoice,apply func(homeChoice)bool,limit int,variants bool,policy routeTrialPolicy)string{
  var ref frameReply
- score:=func(code string,ceiling,bestWorst int,pair bool)(int,int){
+ score:=func(code string,ceiling,bestWorst int,pair bool,wait time.Duration)(int,int){
   // Only label a fast route after four independent full refreshes.
   // Keep the slowest sample and full jitter range, never the best pair.
   count:=2
   n.mu.Lock();snapshot:=n.info;n.mu.Unlock()
   var low,high,firstLow,firstHigh int
   for i:=0;i<count;i++{
-   v,ok:=n.frameSample(ctx,ch,code,pair)
+   v,ok:=n.frameSampleWithin(ctx,ch,code,pair,wait)
    n.mu.Lock();same:=sameFramePath(snapshot,n.info);n.mu.Unlock()
    if !ok||!same{return 0,0}
    if ref.size==0{ref=v}
@@ -388,7 +422,7 @@ func(n *Node)comparePathModes(ctx context.Context,ch chan int,rows []RelayLine,h
   }
   cost:=measuredCost(low,high,firstLow,firstHigh)
   worst:=high
-  for i:=range rows{if rows[i].Code==code&&(rows[i].Cost==0||cost<rows[i].Cost){
+  for i:=range rows{if rows[i].Code==code&&betterLineRecord(rows[i],high,cost){
    rows[i].Cost=cost;rows[i].FirstMS=firstHigh
    rows[i].FrameMS=high;rows[i].Jitter=high-low;rows[i].Samples=count
   }}
@@ -412,7 +446,9 @@ func(n *Node)comparePathModes(ctx context.Context,ch chan int,rows []RelayLine,h
    copy(rows[1:i+1],rows[:i]);rows[0]=l;break
   }}
  }
- baseline,best:=score(home,0,0,false)
+ // Initial or manual measurements retain the complete legacy timeout.
+ // Failure without a comparable baseline cannot identify a better route.
+ baseline,best:=score(home,0,0,false,fullFrameWait)
  if baseline==0{return "unsupported"}
  bestWorst:=baseline
  winner,current,tried,valid:=previous,previous,0,0
@@ -420,7 +456,7 @@ func(n *Node)comparePathModes(ctx context.Context,ch chan int,rows []RelayLine,h
  // Regions retain their distinct-candidate budget; an additional variant
  // is evaluated only while there is time and after a stable measured path.
  // Preserve a proven winner on cancellation or failure.
- try:=func(index int,c homeChoice)bool{
+ try:=func(index int,c homeChoice,markTried bool)bool{
   l:=rows[index]
   n.mu.Lock()
   relay:=n.info.Route=="Relay"&&!n.info.PeerRelayed&&n.lineCmd==ch
@@ -430,17 +466,18 @@ func(n *Node)comparePathModes(ctx context.Context,ch chan int,rows []RelayLine,h
   switched:=apply(c)
   restoreNeeded=!switched
   if !switched||!n.stableHome(ctx,l.Code,c,variants){
-   if ctx.Err()==nil{rows[index].tried=true}
+   if markTried&&ctx.Err()==nil{rows[index].tried=true}
    return false
   }
   ceiling:=0
   if limit<len(rows)-1{ceiling=best}
-  ms,cost:=score(l.Code,ceiling,bestWorst,c.paired)
-  if ctx.Err()==nil{rows[index].tried=true}
+  ms,cost:=score(l.Code,ceiling,bestWorst,c.paired,policy.candidateWait(bestWorst))
+  if markTried&&ctx.Err()==nil{rows[index].tried=true}
   if ms>0{valid++}
   if betterMeasuredRoute(baseline,bestWorst,best,ms,cost){best,bestWorst,winner=cost,ms,c}
   return ms>0
  }
+ var pairedLater []int
  for index,l:=range rows{
   if ctx.Err()!=nil||tried>=limit{break}
   if l.Code==home&&!pairHome||l.ID==previous.id&&!pairHome{continue}
@@ -453,9 +490,18 @@ func(n *Node)comparePathModes(ctx context.Context,ch chan int,rows []RelayLine,h
   if variants&&l.Code!=home&&peerHome!=""&&l.Code!=peerHome{
    // Start with the controller's independent home. If that mode is not
    // fastest, a subsequent shared home tests the other direction too.
-   try(index,homeChoice{l.ID,false})
+   // The automatic budget is shared across distinct regions. A slow
+   // independent mode must not immediately spend another 24 seconds
+   // (plus path settling) on its paired mode before other regions get
+   // a first trial. Do not mark an unfinished region as totally failed.
+   try(index,homeChoice{l.ID,false},!policy.automatic)
+   if policy.automatic{pairedLater=append(pairedLater,index);continue}
   }
-  try(index,homeChoice{l.ID,true})
+  try(index,homeChoice{l.ID,true},true)
+ }
+ for _,index:=range pairedLater{
+  if ctx.Err()!=nil{break}
+  try(index,homeChoice{rows[index].ID,true},true)
  }
  // A budget or an interaction should preserve completed wins. If
  // Tailscale has meanwhile established direct or UDP peer relay, undo
@@ -580,7 +626,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       n.mu.Unlock()
       prioritizeForPath(rows,home,longPath)
       history.order(rows,home,time.Now())
-      notice=n.comparePathModes(cmp,ch,rows,home,pinned,apply,count,true)
+      notice=n.comparePathModesPolicy(cmp,ch,rows,home,pinned,apply,count,true,routeTrialPolicy{automatic:cmd== -3})
       history.record(rows,time.Now())
       interrupted:=cmp.Err()==context.Canceled
       stop()
@@ -610,7 +656,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
 // Per connection only. Keep the strongest measured alternatives near the
 // front and rotate unseen regions into the remaining slots. Never use old
 // measurements to switch paths without another pair of comparable frames.
-type routeRecord struct{cost int;at time.Time}
+type routeRecord struct{cost,worst int;at time.Time}
 type routeHistory map[string]routeRecord
 func(h routeHistory)order(rows []RelayLine,home string,now time.Time){
  for code,v:=range h{if now.Sub(v.at)>15*time.Minute{delete(h,code)}}
@@ -625,7 +671,11 @@ func(h routeHistory)order(rows []RelayLine,home string,now time.Time){
   default:known=append(known,l)
   }
  }
- sort.SliceStable(known,func(i,j int)bool{return h[known[i].Code].cost<h[known[j].Code].cost})
+ sort.SliceStable(known,func(i,j int)bool{
+  a,b:=h[known[i].Code],h[known[j].Code]
+  if (a.worst<=50)!=(b.worst<=50){return a.worst<=50}
+  return a.cost<b.cost
+ })
  // Interleave rather than repeatedly spending the full budget on the
  // same regions with good HTTPS but poor cross-carrier delivery.
  out:=rows[:0]
@@ -638,6 +688,6 @@ func(h routeHistory)order(rows []RelayLine,home string,now time.Time){
 }
 func(h routeHistory)record(rows []RelayLine,now time.Time){
  for _,l:=range rows{
-  if l.FrameMS>0{h[l.Code]=routeRecord{max(l.Cost,l.FrameMS+l.Jitter/2),now}}else if l.tried{h[l.Code]=routeRecord{0,now}}
+  if l.FrameMS>0{h[l.Code]=routeRecord{max(l.Cost,l.FrameMS+l.Jitter/2),l.FrameMS,now}}else if l.tried{h[l.Code]=routeRecord{0,0,now}}
  }
 }
