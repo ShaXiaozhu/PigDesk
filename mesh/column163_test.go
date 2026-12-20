@@ -89,16 +89,27 @@ func decodeFullCodec163(payload,dst []byte,decode func([]byte,[]byte)bool)bool{
  const w,height=1920,1080
  y:=0
  for len(payload)>0{
-  if len(payload)<4||payload[0]!=20{return false}
+  if len(payload)<4{return false}
+  kind:=payload[0]
   size:=int(payload[1])*65536+int(payload[2])*256+int(payload[3])
   payload=payload[4:]
-  if size<11||len(payload)<size{return false}
+  if size<4||len(payload)<size{return false}
   data:=payload[:size]
   payload=payload[size:]
-  row,h:=int(binary.BigEndian.Uint16(data)),int(binary.BigEndian.Uint16(data[4:]))
-  if int(binary.BigEndian.Uint16(data[2:]))!=w||y!=row||h<=0||y+h>height{return false}
-  if !decode(data,dst[y*w*4:(y+h)*w*4]){return false}
-  y+=h
+  if kind==20{
+   if len(data)<11{return false}
+   row,h:=int(binary.BigEndian.Uint16(data)),int(binary.BigEndian.Uint16(data[4:]))
+   if int(binary.BigEndian.Uint16(data[2:]))!=w||y!=row||h<=0||y+h>height{return false}
+   if !decode(data,dst[y*w*4:(y+h)*w*4]){return false}
+   y+=h
+  }else if kind==12||kind==13&&data[0]==12{
+   // The window fixture sometimes chooses ordinary PNG instead of Ink.
+   // Use the same exact-PNG decoder and geometry checks as the split
+   // lab in both A/B modes. Never accept JPEG or dependent strip kinds.
+   h,err:=splitDecodeStrip(kind,data,dst,y,w,height)
+   if err!=nil{return false}
+   y+=h
+  }else{return false}
  }
  return y==height
 }
@@ -187,4 +198,36 @@ func TestInkDecodeScratch163(t *testing.T){
  })
  dst:=make([]byte,len(exact))
  t.Logf("decode163 reusable scratch allocs per strip %.2f",testing.AllocsPerRun(10,func(){if !DecodeInk(valid,dst){panic("decode")}}))
+}
+
+// A genuine dense planar strip must decode to exactly the baseline pixels.
+// Recompress malformed raw plane lengths so the zlib checksum is valid:
+// the direct planar loop itself must reject too few or too many deltas.
+func TestInkPlanarDecode163(t *testing.T){
+ const w,h=1920,144
+ fixture:=editorFixture()
+ src:=fixture.Pix[432*w*4:576*w*4]
+ wr:=inkWriter{planar:true,vertical:true,fastMasks:true}
+ data:=bytes.Clone(wr.encode(src,w,h,432))
+ if len(data)<11||data[6]&128==0{t.Fatal("expected production planar strip")}
+ dst:=make([]byte,len(src))
+ if !DecodeInk(data,dst)||!bytes.Equal(dst,src)||!decodeInkUnpooled162(data,dst)||!bytes.Equal(dst,src){
+  t.Fatal("planar pixel mismatch")
+ }
+ z,err:=zlib.NewReader(bytes.NewReader(data[10:]))
+ if err!=nil{t.Fatal(err)}
+ raw,err:=io.ReadAll(z)
+ z.Close()
+ if err!=nil{t.Fatal(err)}
+ for _,b:=range [][]byte{raw[:len(raw)-3],append(bytes.Clone(raw),0,0,0)}{
+  var bad bytes.Buffer
+  header:=bytes.Clone(data[:10])
+  flags:=binary.BigEndian.Uint32(header[6:])&0xe0000000
+  binary.BigEndian.PutUint32(header[6:],flags|uint32(len(b)))
+  bad.Write(header)
+  out:=zlib.NewWriter(&bad)
+  if _,err=out.Write(b);err!=nil{t.Fatal(err)}
+  if err=out.Close();err!=nil{t.Fatal(err)}
+  if DecodeInk(bad.Bytes(),dst){t.Fatal("invalid planar delta count accepted")}
+ }
 }

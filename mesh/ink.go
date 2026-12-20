@@ -251,12 +251,7 @@ func DecodeInk(data,dst []byte)bool{
  if planar{
   count:=len(colors)/3
   if count<16384||binary.BigEndian.Uint16(data)==0{return false}
-  // dst is at least 4*n bytes. Use it as temporary storage before
-  // constructing RGBA to avoid a second allocation in the decoder.
-  for i:=0;i<count;i++{
-   dst[i*3],dst[i*3+1],dst[i*3+2]=colors[i],colors[count+i],colors[2*count+i]
-  }
-  copy(colors,dst[:3*count])
+  return decodeInkPlanes(masks,colors,dst,w,h,columns,count,mask)
  }
  used:=0
  bg:=uint32(masks[0])|uint32(masks[1])<<8|uint32(masks[2])<<16|0xff000000
@@ -286,6 +281,42 @@ func DecodeInk(data,dst []byte)bool{
   binary.LittleEndian.PutUint32(p,rgb)
  }
  return used==len(colors)
+}
+
+// Read the negotiated planar RGB delta streams directly. The original
+// row-major mask traversal is unchanged. This avoids materializing an
+// interleaved RGB stream in dst and copying it back before pixel decode.
+func decodeInkPlanes(masks,colors,dst []byte,w,h int,columns bool,count,mask int)bool{
+ red,green,bluePlane:=colors[:count],colors[count:2*count],colors[2*count:]
+ n:=w*h
+ used:=0
+ bg:=uint32(masks[0])|uint32(masks[1])<<8|uint32(masks[2])<<16|0xff000000
+ rgb:=uint32(0xff000000)
+ var r,g,b byte
+ k,bit:=0,0
+ for j:=0;j<n;j++{
+  p:=dst[j*4:][:4]
+  index,change:=j,k
+  if columns{
+   index=bit
+   change=index
+   bit+=h
+   if bit>=n{bit-=n-1}
+  }
+  if masks[3+index/8]&(1<<uint(index%8))!=0{
+   binary.LittleEndian.PutUint32(p,bg)
+   continue
+  }
+  if masks[3+mask+change/8]&(1<<uint(change%8))!=0{
+   if used>=count{return false}
+   r+=red[used];g+=green[used];b+=bluePlane[used]
+   used++
+   rgb=uint32(r)|uint32(g)<<8|uint32(b)<<16|0xff000000
+  }
+  k++
+  binary.LittleEndian.PutUint32(p,rgb)
+ }
+ return used==count
 }
 
 func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
