@@ -47,24 +47,6 @@ func proof(key,nonce []byte)[]byte{
  return h.Sum(nil)
 }
 
-// Capture on the normal stream goroutine while the independent status/audio
-// packets are written. There is still exactly one captureState owner and one
-// ordered writer: join the auxiliary write before any layout/tag/video output
-// (including failure and cleanup). No frame references or credits advance here.
-func captureWithAuxiliary(p video,grab func(video)[]byte,aux func()error,overlap bool)(img []byte,elapsed time.Duration,err error){
- if aux!=nil{
-  if overlap{
-   done:=make(chan error,1)
-   go func(){done<-aux()}()
-   defer func(){err=<-done}()
-  }else if err=aux();err!=nil{return}
- }
- start:=time.Now()
- img=grab(p)
- elapsed=time.Since(start)
- return
-}
-
 // Only reachable after same-owner verification on the userspace network.
 // Send a fresh challenge per connection. No input or pixels before verification.
 func(n *Node)share(c,peer net.Conn,id string,pass []byte){
@@ -480,20 +462,26 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    if failed{state=3}
   }
   status:=[4]byte{byte(idx),state,byte(echo>>8),byte(echo)}
-  var statusData []byte
   if report && (status!=last||frame==0||frame%30==0){
    if timing{
     var detail [8]byte
     copy(detail[:],status[:])
     binary.BigEndian.PutUint16(detail[4:6],uint16(min(65535,maxCapture.Milliseconds())))
     binary.BigEndian.PutUint16(detail[6:],uint16(min(65535,maxGate.Milliseconds())))
-    statusData=detail[:]
-   }else{statusData=status[:]}
+    if packet(c,2,detail[:])!=nil{return}
+   }else if packet(c,2,status[:])!=nil{return}
    maxGate,maxCapture=0,0
    last=status
   }
+  if stop!=nil{
+   if pcm:=drain();len(pcm)>0{
+    n.mu.Lock();ok:=n.info.AllowSound&&n.allowed(id)&&n.sessions[peer]==id;n.mu.Unlock()
+    if ok&&packet(c,1,pcm)!=nil{return}
+   }
+  }
   if encoding&&!p.avc{endEncode()}
   encoding=p.avc
+  captureStart:=time.Now()
   canPreview=p.scroll
   deferred:=false
   if preview&&p.scroll{
@@ -512,30 +500,10 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     return inputSequence!=capturedSequence
    }
   }
-  // A slow auxiliary write may consume part of the next display interval.
-  // Start the already-admitted software band capture without waiting for
-  // that write. Preserve the serial path for preview/legacy/AVC frames.
-  overlap:=p.bands!=nil&&!preview&&!p.avc
-  // Keep native audio draining on its original goroutine, and do not
-  // create an overlapping writer on quiet frames with no auxiliary data.
-  var pcm []byte
-  if overlap&&stop!=nil{pcm=drain()}
-  var auxiliary func()error
-  if len(statusData)!=0||len(pcm)!=0||!overlap&&stop!=nil{
-   auxiliary=func()error{
-    if len(statusData)!=0{if err:=packet(c,2,statusData);err!=nil{return err}}
-    if !overlap&&stop!=nil{pcm=drain()}
-    if len(pcm)>0{
-     n.mu.Lock();ok:=n.info.AllowSound&&n.allowed(id)&&n.sessions[peer]==id;n.mu.Unlock()
-     if ok{if err:=packet(c,1,pcm);err!=nil{return err}}
-    }
-    return nil
-   }
-  }
-  img,captureElapsed,auxErr:=captureWithAuxiliary(p,grab,auxiliary,overlap)
-  if auxErr!=nil{return}
+  img:=grab(p)
   forceDrain=deferred
   if deferred&&guard.enabled{next=deferredCaptureDeadline(next,time.Now(),opts.fps==0)}
+  captureElapsed:=time.Since(captureStart)
   maxCapture=max(maxCapture,captureElapsed)
   if img==nil||len(img)>0xffffff{return}
   if arrow!=lastArrow{

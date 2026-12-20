@@ -19,6 +19,15 @@ ui.Image _testSolid(int w,int h,int color){
   try{return picture.toImageSync(w,h);}finally{picture.dispose();}
 }
 void main(){
+ test('elapsed refresh timeout is not a decode, paint or lifecycle stall',(){
+   bool stalled({bool complete=false,bool waiting=true,int us=18000000,bool foreground=true})=>
+     relayReceiveStall(complete:complete,waiting:waiting,wireWaitUs:us,foreground:foreground);
+   expect(stalled(),isTrue);
+   expect(stalled(complete:true),isFalse);
+   expect(stalled(waiting:false),isFalse);
+   expect(stalled(us:16999999),isFalse);
+   expect(stalled(foreground:false),isFalse);
+ });
  test('four submitted relay misses trigger an idle route comparison',(){
    final watch=RelayTargetWatch();
    for(var i=0;i<3;i++){expect(watch.note(1000+i*100,30,56,65),isFalse);}

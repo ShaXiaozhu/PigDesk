@@ -7,8 +7,8 @@
 - 比较独立回传线路和双端共享的中继线路，直连恢复时清除自动中继偏好。尝试可逐像素验证的原生 Windows GPU 采集，验证失败时保留 GDI。
 - 自动选路优先确认整帧绘制提交时间稳定不超过 50ms 的线路；避免仅因首块权重而淘汰满足目标的候选线路，仍需多帧确认，并在同一区域的不同模式与历史记录中保留此优势。该指标不等同于物理显示延迟。
 - 自动扫描先覆盖不同中继区域，再补测配对模式；有已测量的快速线路时缩短后续无响应候选的等待，防止慢节点独占扫描预算。手动测试和初始基线保留完整等待，超时不作为有效帧成绩。
-- 真实整帧刷新超时后仍可测试其他授权线路：仅在两端路径、分辨率和质量保持一致时，连续4次完整刷新不超过250ms才保留恢复线路；优先满足50ms提交目标，不将超时换算成延迟数值。普通无效/取消结果不会触发自动恢复。对连续4次存在明确网络等待的超目标完整画面提交安排原有空闲选路，不增加画质降级。
-- 软件条带采集与状态/音频包发送并行，减少辅助包阻塞采集；保持单一采集所有权、线序和错误退出边界。输入关联和诊断标记与首个图像数据包合并写入，保持原协议字节、顺序及信用。
+- 真实整帧刷新超时后仍可测试其他授权线路：仅在两端路径、分辨率和质量保持一致时，连续4次完整刷新不超过250ms才保留恢复线路；优先满足50ms提交目标，不将超时换算成延迟数值。普通无效、后台、解码/绘制等待及取消结果不会触发自动恢复。对连续4次存在明显接收前阶段耗时的超目标完整画面提交安排原有空闲选路，不增加画质降级。
+- 输入关联和诊断标记与首个图像数据包合并写入，保持原协议字节、顺序及信用。
 - 同一条带复用画面分类和精确调色板扫描结果，保持编码候选、参数及输出字节一致；控制端异步解码和上传期间至多预读一个网络包，仍按序验证、解码、提交和确认，不提前显示局部画面。
 - 尝试直接映射 Windows DXGI 的系统内存画面，减少多余复制；使用运行时 SIMD 选择加速保持像素一致的 BGRA 转换，并细化 GPU 采集不满足安全校验时的诊断。保留严格校验及 GDI 回退。
 - 混合编码整帧的连续新鲜无损 RGB 条带合并上传，减少重复纹理上传次数，保持原始像素、分辨率和完整画面提交。
@@ -24,8 +24,8 @@
 - Compare independent return paths and shared relay paths, and clear automatic relay preferences after direct recovery. Attempt pixel-verified native Windows GPU capture with GDI fallback on failed verification.
 - Prefer confirmed routes that consistently complete full-frame client submission within 50 ms; avoid rejecting target candidates solely because of first-strip weighting, while still requiring multiple-frame confirmation, and retain this advantage across modes and history. This metric is not physical-display latency.
 - Automatic scans cover distinct relay regions before optional paired-mode trials. With a measured fast path, shorten waits on unresponsive candidates so a slow region cannot monopolize the scan budget. Manual tests and initial baseline measurements retain the full wait; timeouts are not valid frame results.
-- An actual full-refresh timeout can unlock tests of other authorized paths. Retain a recovery route only after four complete refreshes within 250ms at the same verified route/profile settings; prioritize the 50ms submission target without turning a timeout into a latency number. Invalid or cancelled results do not trigger recovery. Four consecutive over-target complete submissions with a meaningful network wait schedule the existing idle route comparison, without lowering quality.
-- Overlap software strip capture with status/audio packet writes, preserving single capture ownership, wire order and error boundaries. Coalesce input-correlation and diagnostic markers with the first image packet, preserving protocol bytes, order and credit.
+- An actual full-refresh timeout can unlock tests of other authorized paths. Retain a recovery route only after four complete refreshes within 250ms at the same verified route/profile settings; prioritize the 50ms submission target without turning a timeout into a latency number. Invalid, backgrounded, locally decoding/painting, or cancelled results do not trigger recovery. Four consecutive over-target complete submissions with a meaningful pre-receive portion schedule the existing idle route comparison, without lowering quality.
+- Coalesce input-correlation and diagnostic markers with the first image packet, preserving protocol bytes, order and credit.
 - Reuse picture classification and exact palette scans within each strip, preserving codec candidates, parameters and output bytes. Pre-read at most one packet during asynchronous controller decode/upload, retaining ordered validation, decoding, submission and acknowledgement without displaying partial frames early.
 - Attempt direct mapping of Windows DXGI system-memory desktop images to reduce extra copies; accelerate pixel-exact BGRA conversion with runtime SIMD selection and improve diagnostics when GPU capture does not satisfy safety checks. Keep strict validation and GDI fallback.
 - Combine consecutive fresh lossless RGB strips in mixed-codec full frames into fewer texture uploads, retaining original pixels, resolution and complete-frame submission.

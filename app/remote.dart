@@ -46,6 +46,13 @@ int relayTrialPause(int ms,int bytes){
   return min(4000,max(1000,ms*4));
 }
 
+// An elapsed timer while local decoding, painting, or backgrounded is
+// not an incomplete receive-path stall. Allow at most one second of
+// non-receive work within the 18s route-ticket timeout, and require an
+// active receive wait when it expires. No measured latency is inferred.
+bool relayReceiveStall({required bool complete,required bool waiting,required int wireWaitUs,required bool foreground})=>
+    foreground&&!complete&&waiting&&wireWaitUs>=17000000;
+
 // A 60–100ms public relay could remain below the old large-stall
 // trigger indefinitely. Request a normal idle/cooldown-limited compare
 // only after four fresh, complete, submitted frames with a meaningful
@@ -489,7 +496,7 @@ class _Remote extends StatefulWidget {
   const _Remote(this.local,this.password,this.name,this.ticket);
   @override State<_Remote> createState()=>_RemoteState();
 }
-class _RemoteState extends State<_Remote>{
+class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
   bool get mobileIme=>Platform.isAndroid;
   bool get desktopIme=>Platform.isWindows;
   final keys=FocusNode();
@@ -722,7 +729,8 @@ class _RemoteState extends State<_Remote>{
   }
   String fullResult='',probeRoute='',probePath='';
   int probeId=0,probeStart=-1,probeFirst=0,probeNext=0,probeEpoch=0;
-  bool measuring=false,quickTrial=false;
+  bool measuring=false,quickTrial=false,probeReceived=false;
+  int wireReadStart=-1,probeWireWait=0;
   Timer? probeTimeout;
   int lineTicket=0,lineQuality=0,lineScreen=0,lineWidth=0,lineHeight=0,slowFrames=0,slowReplies=0;
   bool get frameCapable=>ready&&reuseSupported&&adaptive&&!config.hardware&&clip==null;
@@ -740,13 +748,14 @@ class _RemoteState extends State<_Remote>{
       lastPair=pair;lastPairAt=now;
     }
     if(s['Route']=='Direct'||peerRelay||s['Comparing']==true||(s['ManualLine']??0)!=0)pendingRouteUntil=0;
-    if(now>=retryRouteAt&&now<pendingRouteUntil&&now-lastLineInput>=3250&&s['Route']=='Relay'&&!peerRelay&&s['LineBusy']!=true&&frameCapable&&probeStart<0){
+    final foreground=WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
+    if(foreground&&now>=retryRouteAt&&now<pendingRouteUntil&&now-lastLineInput>=3250&&s['Route']=='Relay'&&!peerRelay&&s['LineBusy']!=true&&frameCapable&&probeStart<0){
       if(_bridge?.line(-3)==1){pendingRouteUntil=0;}else{retryRouteAt=now+3000;}
     }
     final int ticket=s['FrameTicket']??0;
     if(lineTicket!=0&&lineTicket!=ticket)endProbe(Msg.probeFail.text);
     if(ticket==0||probeStart>=0)return;
-    if(!frameCapable||s['Route']!='Relay'||peerRelay){
+    if(!foreground||!frameCapable||s['Route']!='Relay'||peerRelay){
       _bridge?.frame(ticket,0,0,0,0,0,0);
       return;
     }
@@ -773,6 +782,7 @@ class _RemoteState extends State<_Remote>{
     probePath=samplePath;probeEpoch=routeEpoch;
     if(lineTicket==0)fullResult=Msg.probeWait.text;
     quickTrial=false;probeFirst=0;probeStart=clock.elapsedMicroseconds;
+    probeWireWait=0;probeReceived=false;
     probeNext=clock.elapsedMilliseconds+4000;
     writeOp(12,0xff00|probeId,25);
     // A route ticket may spend up to 4.5s waiting for the next probe
@@ -783,6 +793,9 @@ class _RemoteState extends State<_Remote>{
   void endProbe(String result,{int ms=0,int bytes=0,bool timedOut=false}){
     probeTimeout?.cancel();
     final started=probeStart>=0;
+    final waitingUs=probeWireWait+(started&&wireReadStart>=0?max(0,clock.elapsedMicroseconds-max(wireReadStart,probeStart)):0);
+    final receiveStall=timedOut&&started&&relayReceiveStall(complete:probeReceived,waiting:wireReadStart>=0,
+        wireWaitUs:waitingUs,foreground:WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed);
     if(quickTrial&&lineTicket!=0&&started&&ms>0){
       probeNext=clock.elapsedMilliseconds+relayTrialPause(ms,bytes);
     }
@@ -794,8 +807,8 @@ class _RemoteState extends State<_Remote>{
       // Only an actual timer on an unchanged, still active two-end relay
       // path receives -1. Invalid packets, cancelled tickets, layout
       // changes, missing support and superseded paints remain 0.
-      final status=timedOut&&valid?_bridge?.read():null;
-      final stalled=timedOut&&valid&&status?['FrameTicket']==lineTicket&&
+      final status=receiveStall&&valid?_bridge?.read():null;
+      final stalled=receiveStall&&valid&&status?['FrameTicket']==lineTicket&&
           status?['Route']=='Relay'&&status?['PeerRelayed']!=true&&
           (status?['PeerHomeDERP']??'')!=''&&pathKey(status)==probePath;
       _bridge?.frame(lineTicket,stalled?-1:valid?ms:0,stalled?0:bytes,config.width,config.height,lineQuality,valid&&ms>0?probeFirst:0);
@@ -1030,7 +1043,12 @@ class _RemoteState extends State<_Remote>{
     }finally{descriptor.dispose();}
   }
   int? pointer;
-  @override void initState(){super.initState();run();
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    if(state==AppLifecycleState.resumed)return;
+    targetWatch.reset();
+    if(lineTicket!=0&&probeStart>=0)endProbe(Msg.probeFail.text);
+  }
+  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);run();
     hw.onVisible=(){
       if(mounted&&config.hardware)setState(()=>textureShown=true);
     };
@@ -1044,7 +1062,7 @@ class _RemoteState extends State<_Remote>{
       config.custom=true;config.w=_prefs['width']!;config.h=_prefs['height']!;config.fps=_prefs['fps']!;
     }
   }
-  @override void dispose(){probeTimeout?.cancel();if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();arrow.dispose();hw.close();softwareDecoder.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
+  @override void dispose(){WidgetsBinding.instance.removeObserver(this);probeTimeout?.cancel();if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();arrow.dispose();hw.close();softwareDecoder.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
   Future<void> run()async{
     final strips=RelayStrips();
     RelayRgbaFrame? fused;
@@ -1079,7 +1097,13 @@ class _RemoteState extends State<_Remote>{
       int now()=>clock.elapsedMicroseconds;
       void readAhead()=>reader.prefetch(validatePacket,now);
       while(mounted){
-        final packet=await reader.packet(validatePacket,now);
+        wireReadStart=now();
+        late final RelayPacket packet;
+        try{packet=await reader.packet(validatePacket,now);}
+        finally{
+          if(probeStart>=0)probeWireWait+=max(0,now()-max(wireReadStart,probeStart));
+          wireReadStart=-1;
+        }
         var kind=packet.kind;
         var data=packet.data;
         final length=data.length;
@@ -1177,6 +1201,7 @@ class _RemoteState extends State<_Remote>{
             if(units>0)writeOp(12,0xfd00|units,25);
           }
           if(bandRow==0){
+            if(measuring)probeReceived=true;
             if(fused!=null){
               final complete=fused;fused=null;
               try{
