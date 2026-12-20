@@ -795,7 +795,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
     final started=probeStart>=0;
     final waitingUs=probeWireWait+(started&&wireReadStart>=0?max(0,clock.elapsedMicroseconds-max(wireReadStart,probeStart)):0);
     final receiveStall=timedOut&&started&&relayReceiveStall(complete:probeReceived,waiting:wireReadStart>=0,
-        wireWaitUs:waitingUs,foreground:WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed);
+        wireWaitUs:waitingUs.toInt(),foreground:WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed);
     if(quickTrial&&lineTicket!=0&&started&&ms>0){
       probeNext=clock.elapsedMilliseconds+relayTrialPause(ms,bytes);
     }
@@ -927,7 +927,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
         return;
       }
       final elapsed=clock.elapsedMilliseconds-start;
-      if(targetSample&&frameCapable&&targetWatch.note(clock.elapsedMilliseconds,firstMs!-start,receivedMs!-start,elapsed))scheduleRouteCheck();
+      if(targetSample&&frameCapable&&targetWatch.note(clock.elapsedMilliseconds,firstMs-start,receivedMs-start,elapsed))scheduleRouteCheck();
       if(!monitor)return;
       if(series!=null&&firstMs!=null&&receivedMs!=null&&firstMs>=start&&receivedMs>=firstMs&&elapsed>=receivedMs-start){
         if(timingKey!=series){fullTimings.clear();timingKey=series;}
