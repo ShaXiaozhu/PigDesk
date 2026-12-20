@@ -139,28 +139,30 @@ int reusedBandRow(ByteData marker,int expected,int w,int h,bool available){
   return nextBandRow(expected,marker.getUint16(0),w,h,w,marker.getUint16(2));
 }
 
-// Decode consecutive fresh RGB bands directly into one bounded surface.
-// The reference is not changed until the whole frame is valid. A mixed
-// frame can materialize its completed prefix once and stage other bands.
+// Decode a consecutive run of fresh RGB bands directly into one bounded
+// surface, including runs after a PNG/JPEG or cached band. The reference
+// is not changed until the whole frame is valid. Only the rows belonging
+// to this run are uploaded when another strip codec interrupts it.
 class RelayRgbaFrame {
-  RelayRgbaFrame(this.width,this.height){
-    if(!validSize(width,height))throw const FormatException('RGB surface');
-    _pixels=malloc<Uint8>(width*height*4);
+  RelayRgbaFrame(this.width,this.height,{this.startRow=0}):rows=startRow{
+    if(!validSize(width,height)||startRow<0||startRow>height-2)throw const FormatException('RGB surface');
+    _pixels=malloc<Uint8>(width*(height-startRow)*4);
   }
-  final int width,height;
+  final int width,height,startRow;
   Pointer<Uint8>? _pixels;
-  int rows=0;
+  int rows;
   void append(int y,int h,void Function(Pointer<Uint8>,int) decode){
     final pixels=_pixels;
     if(pixels==null||y!=rows||h<2||h>height-y)throw const FormatException('RGB surface order');
-    decode(pixels.elementAt(y*width*4),h*width*4);
+    decode(pixels.elementAt((y-startRow)*width*4),h*width*4);
     rows+=h;
   }
   Future<ui.Image> image()async{
     final pixels=_pixels;
-    if(pixels==null||rows<2)throw const FormatException('empty RGB surface');
+    final count=rows-startRow;
+    if(pixels==null||count<2)throw const FormatException('empty RGB surface');
     final done=Completer<ui.Image>();
-    ui.decodeImageFromPixels(pixels.asTypedList(rows*width*4),width,rows,ui.PixelFormat.rgba8888,done.complete);
+    ui.decodeImageFromPixels(pixels.asTypedList(count*width*4),width,count,ui.PixelFormat.rgba8888,done.complete);
     return await done.future;
   }
   void dispose(){
@@ -1031,21 +1033,24 @@ class _RemoteState extends State<_Remote>{
           if(kind!=12&&kind!=20)usesPrior=true;
           if(fused!=null&&(kind!=20||!freshStrip)){
             // A reused or differently encoded band needs the existing
-            // ordered compositor. Transfer a validated prefix exactly once.
+            // ordered compositor. Transfer this validated run exactly once.
             final prefix=fused;fused=null;
             try{
               final piece=await prefix.image();
               if(!mounted){piece.dispose();return;}
-              layers.stageBand(piece,0,0,opaque:true);
+              layers.stageBand(piece,0,prefix.startRow,opaque:true);
             }finally{prefix.dispose();}
           }
-          if(kind==20&&freshStrip&&(fused!=null||bandRow==0)){
+          // A PNG/JPEG lead must not force each remaining independent RGB
+          // strip through its own upload. Do not start another large surface
+          // once a dependent patch or unchanged-strip marker is present.
+          if(kind==20&&freshStrip&&(fused!=null||!usesPrior)){
             if(data.length<11)throw const FormatException('RGB length');
             final meta=ByteData.sublistView(data);
             final bw=meta.getUint16(2),bh=meta.getUint16(4);
             if(!validSize(bw,bh)||bw*bh>1500000)throw const FormatException('RGB dimensions');
             bandRow=nextBandRow(bandRow,y,w,h,bw,bh);
-            fused??=RelayRgbaFrame(w,h);
+            fused??=RelayRgbaFrame(w,h,startRow:y);
             fused.append(y,bh,(dst,size)=>decodeInkInto(data,dst,size));
           }else if(kind==15){
             bandRow=reusedBandRow(ByteData.sublistView(data),bandRow,w,h,hasBandReference&&!rebuild);
@@ -1076,11 +1081,16 @@ class _RemoteState extends State<_Remote>{
               try{
                 if(complete.rows!=h||usesPrior)throw const FormatException('incomplete RGB surface');
                 // The native decoder already validated every byte. Return
-                // transport credit while the one full texture is uploaded.
+                // transport credit while this final run is uploaded.
                 send(0);
                 final decoded=await complete.image();
                 if(!mounted){decoded.dispose();return;}
-                picture=decoded;
+                if(complete.startRow==0){
+                  picture=decoded;
+                }else{
+                  layers.stageBand(decoded,0,complete.startRow,opaque:true);
+                  layers.commitBands(w,h,reuse:false);
+                }
               }finally{complete.dispose();}
             }else{
               layers.commitBands(w,h,reuse:usesPrior);

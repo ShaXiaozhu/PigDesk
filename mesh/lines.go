@@ -280,10 +280,27 @@ func comparableFrame(a,b frameReply)bool{
  return a.w==b.w&&a.h==b.h&&a.q==b.q&&a.size>0&&b.size>0&&max(a.size,b.size)<=min(a.size,b.size)*5/4
 }
 func frameWins(old,next int)bool{return next>0&&next+25<=old&&next*10<=old*9}
-// For a smaller gain across 50 ms require four comparable frames,
-// a minimum 12 ms gain, and at least 20% improvement.
+// A route that crosses the decode-ready target needs four comparable
+// frames. The 25 ms/10% general switching margin can hide a stable
+// 48 ms route behind a 55 ms one. Keep a small hysteresis at the
+// boundary; this is a routing diagnostic, not physical-display proof.
 func fastCrossing(old,next int)bool{
- return old>50&&next>0&&next<=50&&old-next>=12&&next*5<=old*4
+ return old>50&&next>0&&next<=50&&old-next>=4
+}
+// Prioritize a confirmed full-frame target above the weighted first-strip
+// penalty. Once a target route is found, a faster first strip on a slower
+// complete-frame route must not replace it. Outside that boundary retain
+// the ordinary jitter/first-strip cost and conservative switch margin.
+func betterMeasuredRoute(baseline,bestWorst,bestCost,nextWorst,nextCost int)bool{
+ if nextWorst<=0||nextCost<=0{return false}
+ if bestWorst<=50&&nextWorst>50{return false}
+ if bestWorst>50&&fastCrossing(baseline,nextWorst){return true}
+ return (frameWins(baseline,nextWorst)||fastCrossing(baseline,nextWorst))&&nextCost<bestCost
+}
+func pruneFrame(v frameReply,ceiling,bestWorst int)bool{
+ // A first sample within the target still deserves the three subsequent
+ // confirmation frames if the current winner is above 50 ms.
+ return ceiling>0&&v.ms+v.first/3>=ceiling&&!(bestWorst>50&&v.ms<=50)
 }
 // For paired trials, wait for both reported homes where the remote
 // status is known. Otherwise the app would score a mixed old/new
@@ -349,7 +366,7 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
 // comparisons remain on the same authenticated encrypted desktop stream.
 func(n *Node)comparePathModes(ctx context.Context,ch chan int,rows []RelayLine,home string,previous homeChoice,apply func(homeChoice)bool,limit int,variants bool)string{
  var ref frameReply
- score:=func(code string,ceiling int,pair bool)(int,int){
+ score:=func(code string,ceiling,bestWorst int,pair bool)(int,int){
   // Only label a fast route after four independent full refreshes.
   // Keep the slowest sample and full jitter range, never the best pair.
   count:=2
@@ -362,7 +379,7 @@ func(n *Node)comparePathModes(ctx context.Context,ch chan int,rows []RelayLine,h
    if ref.size==0{ref=v}
    if !comparableFrame(ref,v){return 0,0}
    if i==0{
-    if ceiling>0&&v.ms+v.first/3>=ceiling{return 0,0}
+    if pruneFrame(v,ceiling,bestWorst){return 0,0}
     low,firstLow=v.ms,v.first
    }
    low,high=min(low,v.ms),max(high,v.ms)
@@ -395,8 +412,9 @@ func(n *Node)comparePathModes(ctx context.Context,ch chan int,rows []RelayLine,h
    copy(rows[1:i+1],rows[:i]);rows[0]=l;break
   }}
  }
- baseline,best:=score(home,0,false)
+ baseline,best:=score(home,0,0,false)
  if baseline==0{return "unsupported"}
+ bestWorst:=baseline
  winner,current,tried,valid:=previous,previous,0,0
  restoreNeeded:=false
  // Regions retain their distinct-candidate budget; an additional variant
@@ -417,11 +435,10 @@ func(n *Node)comparePathModes(ctx context.Context,ch chan int,rows []RelayLine,h
   }
   ceiling:=0
   if limit<len(rows)-1{ceiling=best}
-  ms,cost:=score(l.Code,ceiling,c.paired)
+  ms,cost:=score(l.Code,ceiling,bestWorst,c.paired)
   if ctx.Err()==nil{rows[index].tried=true}
   if ms>0{valid++}
-  wins:=frameWins(baseline,ms)||fastCrossing(baseline,ms)
-  if wins&&cost<best{best=cost;winner=c}
+  if betterMeasuredRoute(baseline,bestWorst,best,ms,cost){best,bestWorst,winner=cost,ms,c}
   return ms>0
  }
  for index,l:=range rows{

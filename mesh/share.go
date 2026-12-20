@@ -216,14 +216,11 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     if clicked{clickX,clickY=x,y}
     input(b[0],x,y)
     if tag!=0{inputID=tag}
-    if b[0]>=3&&b[0]<=7||b[0]==13{
+    // A press or pressed motion can repaint before the tagged release.
+    // Invalidate a stale staged frame on the same events that wake capture.
+    if repaintInput(b[0],held){
      inputSequence++
      if allowSparse{refreshToken=0}
-    }
-    // Pressed motion and the down transition can repaint before release.
-    // Give them the same bounded early capture without tagging ordinary
-    // pointer moves or changing the on-wire correlation ID format.
-    if b[0]>=2&&b[0]<=7||b[0]==13||b[0]==9||b[0]==1&&held{
      select{case interaction<-struct{}{}:default:}
     }
     select{case changed<-struct{}{}:default:}
@@ -254,17 +251,23 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var arrow,lastArrow [5]byte
  var lastVideo,lastBurst time.Time
  var idle,forceDrain,canPreview bool
+ var discardedProgress bool
  var maxGate,maxCapture time.Duration
  // Apply final ACKs at their measured arrival times, including while
  // waiting for the next capture. This avoids treating a delivered frame
  // as outstanding during an input wake and delaying a quiet click.
  acknowledge:=func(at time.Time){
   forceDrain=false
+  // Progress has no frame identifier. The discarded frame never gets a
+  // final ACK, and its late reports can precede the resumed frame's ACK.
+  // That ordered final ACK is the first unambiguous boundary again.
+  discardedProgress=false
   slot:=window.slots[window.head]
   if guard.relay{alert.observe(slot.sent,at)}
   guard.observe(slot.sent,at,slot.size)
   window.pop(at)
  }
+ advance:=func(notice deliveryNotice)bool{return !discardedProgress&&guard.advance(&window,notice)}
  for frame:=0;;frame++{
   gateStart:=time.Now()
   preview,interactive:=false,false
@@ -272,7 +275,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    var notice deliveryNotice
    select{case notice=<-ack:default:}
    if notice.units!=0{
-    if guard.advance(&window,notice){forceDrain=false;break}
+    if advance(notice){forceDrain=false;break}
     continue
    }
    now:=notice.at
@@ -337,7 +340,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     if !waitCredit(){return}
     if preview{break}
     if notice.units!=0{
-     if guard.advance(&window,notice){forceDrain=false;break}
+     if advance(notice){forceDrain=false;break}
      continue
     }
    }
@@ -373,7 +376,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     if notice.units==0&&!notice.at.IsZero(){
      acknowledge(notice.at)
      if preview&&!window.blocked()&&!guard.drain(&window){preview=false}
-    }else if preview&&guard.advance(&window,notice){preview=false;forceDrain=false}
+    }else if preview&&advance(notice){preview=false;forceDrain=false}
     slot=inputSlot(guard,&window,time.Since(lastBurst))
     if interactive{target=inputDeadline(next,period,slot,automatic)}
    case <-click:
@@ -499,6 +502,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   }
   img:=grab(p)
   forceDrain=deferred
+  if deferred&&guard.enabled{next=deferredCaptureDeadline(next,time.Now(),opts.fps==0)}
   captureElapsed:=time.Since(captureStart)
   maxCapture=max(maxCapture,captureElapsed)
   if img==nil||len(img)>0xffffff{return}
@@ -550,7 +554,6 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if post!=nil&&packet(c,5,post)!=nil{return}
   if feedback!=0&&feedback!=sentID{
    if packet(c,14,[]byte{byte(feedback>>8),byte(feedback)})!=nil{return}
-   sentID=feedback
   }
   started:=time.Now()
   size:=len(img)
@@ -569,6 +572,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    if err!=nil{return}
    if p.bands.aborted{
     priorBands,priorPNG=oldBands,oldPNG
+    discardedProgress=true
     mustFinish=true
     next=time.Now()
     continue
@@ -580,6 +584,9 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    if wire.send(c,packetKind,img)!=nil{return}
    size=len(img)
   }
+  // The receiver also discards the tag when abandoning a frame. Mark it
+  // sent only once the corresponding complete image is on the wire.
+  sentID=feedback
   mustFinish=false
   if carry{priorBands=true}
   lastVideo=time.Now()

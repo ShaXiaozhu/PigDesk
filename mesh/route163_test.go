@@ -90,3 +90,46 @@ func TestRelayDirectRelease163(t *testing.T){
  n.info.PreferredLine=0
  if n.releaseDirectPreferenceLocked(){t.Fatal("unnecessary reset")}
 }
+
+func TestRelayTargetRoute163(t *testing.T){
+ // The first-strip weighting used to prune 49 ms full refreshes when
+ // the current 55 ms route delivered only a small leading strip quickly.
+ // These are route diagnostics only, not physical-display measurements.
+ near:=frameReply{ms:49,size:100000,w:1920,h:1080,q:2,first:48}
+ if pruneFrame(near,56,55)||!pruneFrame(near,56,49){t.Fatal("premature target probe cutoff")}
+ if !betterMeasuredRoute(55,55,56,49,65)||betterMeasuredRoute(100,49,65,52,53)||
+  betterMeasuredRoute(52,52,53,49,65)||betterMeasuredRoute(55,55,56,0,0){t.Fatal("target hysteresis or dominance")}
+
+ rows:=[]RelayLine{{ID:1,Code:"base"},{ID:2,Code:"whole"},{ID:3,Code:"lead"}}
+ ch:=make(chan int,1)
+ n:=Node{lineCmd:ch,info:Info{HomeDERP:"base",Route:"Relay"}}
+ ctx,stop:=context.WithTimeout(context.Background(),10*time.Second)
+ defer stop()
+ done:=make(chan struct{})
+ go func(){
+  defer close(done)
+  tick:=time.NewTicker(time.Millisecond);defer tick.Stop()
+  for{
+   select{case <-ctx.Done():return;case <-tick.C:}
+   n.mu.Lock();ticket,home:=n.info.FrameTicket,n.info.HomeDERP;n.mu.Unlock()
+   if ticket==0{continue}
+   ms,first:=55,3
+   if home=="whole"{ms,first=49,48}
+   if home=="lead"{ms,first=52,1}
+   n.ReportTimedFrame(ticket,ms,100000,1920,1080,2,first)
+  }
+ }()
+ selected:=0
+ apply:=func(id int)bool{
+  selected=id
+  n.mu.Lock();defer n.mu.Unlock()
+  n.info.HomeDERP=map[int]string{0:"base",2:"whole",3:"lead"}[id]
+  return true
+ }
+ result:=n.compareRoutes(ctx,ch,rows,"base",0,apply,2)
+ stop();<-done
+ if result!="compared"||selected!=2||rows[1].Samples!=4||rows[1].FrameMS!=49||rows[2].FrameMS!=52{
+  t.Fatal("did not prefer confirmed full-frame route",result,selected,rows)
+ }
+ t.Log("synthetic route choice: confirmed 49 ms full-frame route, despite faster first-strip alternatives")
+}

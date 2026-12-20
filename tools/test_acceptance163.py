@@ -108,8 +108,14 @@ class AcceptanceTests(unittest.TestCase):
         # These mock files cannot pass the real ffprobe path.
         file = self.root/"fake-manifest.json"
         file.write_text(json.dumps(d))
-        self.assertNotEqual(main(["--evidence", str(file), "--commit", COMMIT, "--optical-reviewed"]), 0)
-        self.assertNotEqual(main(["--evidence", str(self.root/"missing.json"), "--commit", COMMIT]), 0)
+        packages = ["--android-sha256", "1"*64, "--windows-sha256", "2"*64]
+        self.assertNotEqual(main(["--evidence", str(file), "--commit", COMMIT, *packages, "--optical-reviewed"]), 0)
+        self.assertNotEqual(main(["--evidence", str(self.root/"missing.json"), "--commit", COMMIT, *packages]), 0)
+        # The CLI may never pronounce a release-ready result using only the
+        # hashes asserted by the manifest itself.
+        with self.assertRaises(SystemExit) as error:
+            main(["--evidence", str(file), "--commit", COMMIT, "--optical-reviewed"])
+        self.assertEqual(error.exception.code, 2)
 
 
 if __name__ == "__main__":

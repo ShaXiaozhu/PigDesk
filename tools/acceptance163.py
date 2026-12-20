@@ -181,8 +181,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--evidence", required=True, type=Path, help="local manifest; no upload")
     p.add_argument("--commit", required=True, help="full candidate commit SHA")
-    p.add_argument("--android-sha256", help="optional expected tested package SHA256")
-    p.add_argument("--windows-sha256", help="optional expected tested package SHA256")
+    p.add_argument("--android-sha256", required=True, help="expected Android candidate package SHA256")
+    p.add_argument("--windows-sha256", required=True, help="expected Windows candidate package SHA256")
     p.add_argument("--optical-reviewed", action="store_true",
                    help="only after authorized reviewer independently checked every clip/log and device/network/quality metadata")
     args = p.parse_args(argv)
@@ -190,7 +190,7 @@ def main(argv=None):
         require(args.evidence.is_file(), "no physical acceptance evidence")
         require(args.evidence.stat().st_size <= 4 * 1024 * 1024, "evidence manifest too large")
         for digest in (args.android_sha256, args.windows_sha256):
-            require(digest is None or HEX64.fullmatch(digest), "invalid expected package SHA256")
+            require(HEX64.fullmatch(digest), "invalid expected package SHA256")
         manifest = json.loads(args.evidence.read_text(encoding="utf-8"))
         result = validate(manifest, args.evidence.resolve().parent, args.commit,
                           apk_sha=args.android_sha256, windows_sha=args.windows_sha256)

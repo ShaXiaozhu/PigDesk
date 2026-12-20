@@ -16,6 +16,10 @@ package mesh
 #ifdef __SSE2__
 #include <emmintrin.h>
 #endif
+#if defined(__GNUC__) && !defined(__clang__) && (defined(__x86_64__) || defined(__i386__))
+#include <immintrin.h>
+#define PIG_SIMD_DISPATCH 1
+#endif
 typedef struct {RECT r[16];int n;} Monitors;
 static BOOL CALLBACK collect(HMONITOR m,HDC dc,LPRECT region,LPARAM arg){
  Monitors* s=(Monitors*)arg;
@@ -59,7 +63,7 @@ static int prepareStore(FrameStore* f,HDC dc,int w,int h){
  }
  clearStore(f);return 0;
 }
-static void rgbaCopy(unsigned char* pixels,const unsigned char* src,int n){
+static void rgbaCopyBase(unsigned char* pixels,const unsigned char* src,int n){
  int i=0;
 #ifdef __SSE2__
  const __m128i rb=_mm_set1_epi32(255),green=_mm_set1_epi32(0xff00),alpha=_mm_set1_epi32(0xff000000);
@@ -74,11 +78,63 @@ static void rgbaCopy(unsigned char* pixels,const unsigned char* src,int n){
   pixels[i*4]=src[i*4+2];pixels[i*4+1]=src[i*4+1];pixels[i*4+2]=src[i*4];pixels[i*4+3]=255;
  }
 }
-static int rgbaRows(unsigned char* pixels,const unsigned char* src,int w,int h,UINT pitch){
+// The conversion is pixel-exact, including the opaque alpha byte. Resolve
+// the CPU path at runtime: neither the build runner nor every client has
+// AVX2, and the original scalar/SSE2 loop remains available on older CPUs.
+typedef void (*RGBAFn)(unsigned char*,const unsigned char*,int);
+#ifdef PIG_SIMD_DISPATCH
+__attribute__((target("ssse3")))
+static void rgbaCopySSSE3(unsigned char* pixels,const unsigned char* src,int n){
+ const __m128i shuffle=_mm_setr_epi8(2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15),alpha=_mm_set1_epi32(0xff000000);
+ int i=0;
+ for(;i+4<=n;i+=4){
+  __m128i v=_mm_loadu_si128((const __m128i*)(src+i*4));
+  _mm_storeu_si128((__m128i*)(pixels+i*4),_mm_or_si128(_mm_shuffle_epi8(v,shuffle),alpha));
+ }
+ if(i<n)rgbaCopyBase(pixels+i*4,src+i*4,n-i);
+}
+__attribute__((target("avx2")))
+static void rgbaCopyAVX2(unsigned char* pixels,const unsigned char* src,int n){
+ const __m256i shuffle=_mm256_setr_epi8(2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15,2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15),alpha=_mm256_set1_epi32(0xff000000);
+ int i=0;
+ for(;i+8<=n;i+=8){
+  __m256i v=_mm256_loadu_si256((const __m256i*)(src+i*4));
+  _mm256_storeu_si256((__m256i*)(pixels+i*4),_mm256_or_si256(_mm256_shuffle_epi8(v,shuffle),alpha));
+ }
+ _mm256_zeroupper();
+ if(i<n)rgbaCopyBase(pixels+i*4,src+i*4,n-i);
+}
+#endif
+static int rgbaMethod(void){
+#ifdef PIG_SIMD_DISPATCH
+ if(__builtin_cpu_supports("avx2"))return 2;
+ if(__builtin_cpu_supports("ssse3"))return 1;
+#endif
+ return 0;
+}
+static RGBAFn rgbaCopier(void){
+#ifdef PIG_SIMD_DISPATCH
+ switch(rgbaMethod()){
+  case 2:return rgbaCopyAVX2;
+  case 1:return rgbaCopySSSE3;
+ }
+#endif
+ return rgbaCopyBase;
+}
+static void rgbaCopy(unsigned char* pixels,const unsigned char* src,int n){
+ rgbaCopier()(pixels,src,n);
+}
+static int rgbaRowsWith(unsigned char* pixels,const unsigned char* src,int w,int h,UINT pitch,RGBAFn copy){
  if(!pixels||!src||w<1||h<1||pitch<(UINT)w*4)return 0;
- if(pitch==(UINT)w*4)rgbaCopy(pixels,src,w*h);
- else for(int y=0;y<h;y++)rgbaCopy(pixels+(size_t)y*w*4,src+(size_t)y*pitch,w);
+ if(pitch==(UINT)w*4)copy(pixels,src,w*h);
+ else for(int y=0;y<h;y++)copy(pixels+(size_t)y*w*4,src+(size_t)y*pitch,w);
  return 1;
+}
+static int rgbaRows(unsigned char* pixels,const unsigned char* src,int w,int h,UINT pitch){
+ return rgbaRowsWith(pixels,src,w,h,pitch,rgbaCopier());
+}
+static int rgbaRowsBase(unsigned char* pixels,const unsigned char* src,int w,int h,UINT pitch){
+ return rgbaRowsWith(pixels,src,w,h,pitch,rgbaCopyBase);
 }
 static void currentArrow(int left,int top,int w,int h,unsigned char* arrow){
  CURSORINFO ci={0};ci.cbSize=sizeof(ci);
@@ -128,12 +184,19 @@ typedef struct {
  ID3D11DeviceContext* ctx;
  IDXGIOutputDuplication* dup;
  ID3D11Texture2D* stage;
- int x,y,w,h,hasPointer,pending;
+ int x,y,w,h,hasPointer,pointerKnown,pending,ownsFrame,inSystemMemory;
  uint32_t attempts,timeouts,noPresent,pointerRejected,readbacks,gpuBusy;
+ uint32_t pointerUnknown,pointerBaked,cursorUnavailable,cursorOutside,shapeRejected,protectedRejected,systemMaps,systemMapFailures;
  LARGE_INTEGER clock;
 } DupStore;
+static HRESULT releaseDupFrame(DupStore* f){
+ if(!f->ownsFrame)return S_OK;
+ f->ownsFrame=0;
+ return IDXGIOutputDuplication_ReleaseFrame(f->dup);
+}
 static void closeDup(DupStore* f){
  if(!f)return;
+ releaseDupFrame(f);
  if(f->stage)ID3D11Texture2D_Release(f->stage);
  if(f->dup)IDXGIOutputDuplication_Release(f->dup);
  if(f->ctx)ID3D11DeviceContext_Release(f->ctx);
@@ -177,6 +240,7 @@ static DupStore* openDup(int x,int y,int w,int h){
      if(FAILED(IDXGIOutput1_DuplicateOutput(ext,(IUnknown*)f->dev,&f->dup)))goto done;
      DXGI_OUTDUPL_DESC d={0};IDXGIOutputDuplication_GetDesc(f->dup,&d);
      if(d.Rotation!=DXGI_MODE_ROTATION_IDENTITY||d.ModeDesc.Width!=(UINT)w||d.ModeDesc.Height!=(UINT)h||d.ModeDesc.Format!=DXGI_FORMAT_B8G8R8A8_UNORM)goto done;
+     f->inSystemMemory=d.DesktopImageInSystemMemory!=0;
      D3D11_TEXTURE2D_DESC desc={0};desc.Width=w;desc.Height=h;desc.MipLevels=1;desc.ArraySize=1;
      desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
      desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -211,21 +275,51 @@ static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* a
   if(FAILED(hr))return -1;
   ID3D11DeviceContext_Unmap(f->ctx,(ID3D11Resource*)f->stage,0);f->pending=0;
  }
+ // Follow DXGI's recommended ownership lifetime. While we encode/send a
+ // captured frame the compositor can track updates instead of repeatedly
+ // copying them into an unowned duplication surface. Release immediately
+ // before acquisition (and on fallback/close), never reuse the old image.
+ if(FAILED(releaseDupFrame(f)))return -1;
  IDXGIResource* resource=NULL;ID3D11Texture2D* frame=NULL;
  DXGI_OUTDUPL_FRAME_INFO info={0};
  HRESULT hr=IDXGIOutputDuplication_AcquireNextFrame(f->dup,0,&info,&resource);
  if(hr==DXGI_ERROR_WAIT_TIMEOUT){f->timeouts++;return 0;}
  if(FAILED(hr))return -1;
+ f->ownsFrame=1;
  int answer=0;
- if(info.LastMouseUpdateTime.QuadPart)f->hasPointer=info.PointerPosition.Visible!=0;
+ if(info.LastMouseUpdateTime.QuadPart){f->pointerKnown=1;f->hasPointer=info.PointerPosition.Visible!=0;}
  // DXGI can bake the cursor into the desktop on some systems. Accept a
  // texture only when DXGI has reported a separate hardware pointer. Keep
  // the existing GDI path for unknown/baked cursors or custom cursor shapes.
  CURSORINFO ci={0};ci.cbSize=sizeof(ci);
  if(!info.LastPresentTime.QuadPart){f->noPresent++;goto release;}
- if(!f->hasPointer||info.ProtectedContentMaskedOut||!GetCursorInfo(&ci)||
-    !(ci.flags&CURSOR_SHOWING)||ci.ptScreenPos.x<f->x||ci.ptScreenPos.x>=f->x+f->w||ci.ptScreenPos.y<f->y||ci.ptScreenPos.y>=f->y+f->h){f->pointerRejected++;goto release;}
- if(!hide&&(ci.flags&CURSOR_SHOWING)&&(!arrow||ci.hCursor!=LoadCursorW(NULL,MAKEINTRESOURCEW(32512)))){f->pointerRejected++;goto release;}
+ if(info.ProtectedContentMaskedOut){f->protectedRejected++;f->pointerRejected++;goto release;}
+ if(!f->pointerKnown){f->pointerUnknown++;f->pointerRejected++;goto release;}
+ if(!f->hasPointer){f->pointerBaked++;f->pointerRejected++;goto release;}
+ if(!GetCursorInfo(&ci)||!(ci.flags&CURSOR_SHOWING)){f->cursorUnavailable++;f->pointerRejected++;goto release;}
+ if(ci.ptScreenPos.x<f->x||ci.ptScreenPos.x>=f->x+f->w||ci.ptScreenPos.y<f->y||ci.ptScreenPos.y>=f->y+f->h){f->cursorOutside++;f->pointerRejected++;goto release;}
+ if(!hide&&(!arrow||ci.hCursor!=LoadCursorW(NULL,MAKEINTRESOURCEW(32512)))){f->shapeRejected++;f->pointerRejected++;goto release;}
+ // If DXGI's desktop image already resides in CPU memory, map that image
+ // directly. This avoids both CopyResource and waiting for the GPU queue.
+ // The standard padded-row conversion and the same cursor checks still
+ // apply; a map failure falls back to the staging texture below.
+ if(f->inSystemMemory){
+  DXGI_MAPPED_RECT mapped={0};
+  hr=IDXGIOutputDuplication_MapDesktopSurface(f->dup,&mapped);
+  if(SUCCEEDED(hr)){
+   if(mapped.pBits&&mapped.Pitch>0&&rgbaRows(pixels,mapped.pBits,f->w,f->h,(UINT)mapped.Pitch)){
+    f->systemMaps++;answer=1;
+   }
+   if(FAILED(IDXGIOutputDuplication_UnMapDesktopSurface(f->dup))){answer=-1;goto release;}
+   if(answer==1)goto cursor;
+   f->systemMapFailures++;answer=-1;goto release;
+  }
+  f->systemMapFailures++;
+  // ACCESS_LOST and other unexpected errors invalidate the acquired
+  // image; only UNSUPPORTED permits the documented staging fallback.
+  if(hr!=DXGI_ERROR_UNSUPPORTED){answer=-1;goto release;}
+  f->inSystemMemory=0; // do not repeat a failed mapping on every capture
+ }
  if(!resource||FAILED(IDXGIResource_QueryInterface(resource,&IID_ID3D11Texture2D,(void**)&frame))){answer=-1;goto release;}
  D3D11_TEXTURE2D_DESC desc={0};ID3D11Texture2D_GetDesc(frame,&desc);
  if(desc.Width!=(UINT)f->w||desc.Height!=(UINT)f->h||desc.Format!=DXGI_FORMAT_B8G8R8A8_UNORM||
@@ -244,11 +338,14 @@ static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* a
  if(hr==DXGI_ERROR_WAS_STILL_DRAWING){f->gpuBusy++;answer=-2;goto release;}
  if(FAILED(hr)){answer=-1;goto release;}
  f->pending=0;
+ if(rgbaRows(pixels,(const unsigned char*)m.pData,f->w,f->h,m.RowPitch))answer=1;
+ ID3D11DeviceContext_Unmap(f->ctx,(ID3D11Resource*)f->stage,0);
+ if(answer!=1)goto release;
+ cursor:
  ci.cbSize=sizeof(ci);
- if(m.pData&&m.RowPitch>=(UINT)f->w*4&&GetCursorInfo(&ci)&&(ci.flags&CURSOR_SHOWING)&&
+ if(GetCursorInfo(&ci)&&(ci.flags&CURSOR_SHOWING)&&
     ci.ptScreenPos.x>=f->x&&ci.ptScreenPos.x<f->x+f->w&&ci.ptScreenPos.y>=f->y&&ci.ptScreenPos.y<f->y+f->h&&
     (hide||(arrow&&ci.hCursor==LoadCursorW(NULL,MAKEINTRESOURCEW(32512))))){
-  rgbaRows(pixels,(const unsigned char*)m.pData,f->w,f->h,m.RowPitch);
   if(!hide&&arrow&&(ci.flags&CURSOR_SHOWING)){
    int x=ci.ptScreenPos.x-f->x,y=ci.ptScreenPos.y-f->y;
    if(x>=0&&x<f->w&&y>=0&&y<f->h){
@@ -258,12 +355,11 @@ static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* a
    }
   }
   answer=1;
- }
- ID3D11DeviceContext_Unmap(f->ctx,(ID3D11Resource*)f->stage,0);
+ }else{f->pointerRejected++;f->cursorUnavailable++;answer=0;}
  release:
  if(frame)ID3D11Texture2D_Release(frame);
  if(resource)IDXGIResource_Release(resource);
- if(FAILED(IDXGIOutputDuplication_ReleaseFrame(f->dup)))answer=-1;
+ if(answer!=1&&FAILED(releaseDupFrame(f)))answer=-1;
  return answer;
 }
 static void event(int op,int x,int y){
@@ -333,6 +429,7 @@ type captureState struct{
  dupChecked,lastFast bool
  dupBusy int
  dupAttempts int
+ dupCounters [14]uint32
  dupPixels []byte
  current,previous,encoded []byte
  dirty uint16
@@ -364,6 +461,7 @@ func startDesktopSetup(d display)*desktopSetup{
  return setup
 }
 func(f *captureState)closeDup(){
+ if f.dup!=nil{for i,v:=range nativeDupCounters(f.dup){f.dupCounters[i]+=v}}
  C.closeDup(f.dup);f.dup=nil;f.dupChecked=false;f.dupAttempts=0;f.dupPixels=nil;f.dupBusy=0;f.dupPause=time.Time{}
 }
 func(f *captureState)releaseSurface(){
@@ -378,9 +476,14 @@ func(f *captureState)observeDup(r C.int){
 // The mapped staging surface may have GPU alignment padding. Test the
 // production row conversion without requiring any particular GPU model.
 func dupRGBA(dst,src []byte,w,h,pitch int)bool{
+ return dupRGBAPath(dst,src,w,h,pitch,false)
+}
+func dupRGBAPath(dst,src []byte,w,h,pitch int,baseline bool)bool{
  if w<1||h<1||w>3840||h>3840||pitch<w*4||pitch>len(src)||h>len(src)/pitch||len(dst)<w*h*4{return false}
+ if baseline{return C.rgbaRowsBase((*C.uchar)(&dst[0]),(*C.uchar)(&src[0]),C.int(w),C.int(h),C.UINT(pitch))!=0}
  return C.rgbaRows((*C.uchar)(&dst[0]),(*C.uchar)(&src[0]),C.int(w),C.int(h),C.UINT(pitch))!=0
 }
+func dupRGBAMethod()int{return int(C.rgbaMethod())}
 func desktopDupEligible(p video)bool{
  return p.fast&&p.width==p.w&&p.height==p.h&&p.width>=2&&p.height>=2&&p.width<=3840&&p.height<=3840&&p.width*p.height<=8294400&&(p.hide||p.cursor!=nil)
 }
@@ -430,6 +533,9 @@ func(f *captureState)readPixels(p video,raw []byte)bool{
  // the comparison threshold and do not opt in on an ambiguous result.
  f.dupPixels=resize(f.dupPixels,len(raw))
  r:=C.dupScreen(f.dup,(*C.uchar)(&f.dupPixels[0]),hide,arrow)
+ // The still-unverified texture is used only as a parity probe. Do not
+ // extend its native ownership across the authoritative GDI capture.
+ if r==1&&C.releaseDupFrame(f.dup)<0{r=-1}
  ok:=gdi()
  if r==1&&ok{
   f.dupBusy=0;f.dupAttempts++
@@ -445,10 +551,14 @@ func(f *captureState)readPixels(p video,raw []byte)bool{
  return ok
 }
 // Capture-only test diagnostics; no desktop pixels or identifiers are kept.
-func(f *captureState)dupDiagnostics()[6]uint32{
- if f.dup==nil{return [6]uint32{}}
- d:=f.dup
- return [6]uint32{uint32(d.attempts),uint32(d.timeouts),uint32(d.noPresent),uint32(d.pointerRejected),uint32(d.readbacks),uint32(d.gpuBusy)}
+func nativeDupCounters(d *C.DupStore)[14]uint32{
+ if d==nil{return [14]uint32{}}
+ return [14]uint32{uint32(d.attempts),uint32(d.timeouts),uint32(d.noPresent),uint32(d.pointerRejected),uint32(d.readbacks),uint32(d.gpuBusy),uint32(d.pointerUnknown),uint32(d.pointerBaked),uint32(d.cursorUnavailable),uint32(d.cursorOutside),uint32(d.shapeRejected),uint32(d.protectedRejected),uint32(d.systemMaps),uint32(d.systemMapFailures)}
+}
+func(f *captureState)dupDiagnostics()[14]uint32{
+ counts:=f.dupCounters
+ for i,v:=range nativeDupCounters(f.dup){counts[i]+=v}
+ return counts
 }
 func(f *captureState)capture(p video)[]byte{
  if p.deferred==nil{

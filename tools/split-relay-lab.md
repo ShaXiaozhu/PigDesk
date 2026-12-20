@@ -186,6 +186,12 @@ this gate.
   changes the whole visible content) and `window-switch` (switch between
   two different full-screen windows). If a path cannot connect, it is
   a failed acceptance condition, not permission to skip that route.
+- For the actual window-switch scene, open the local fixture in two
+  **separate Windows browser windows**, with `?window=A` and `?window=B`
+  appended to the local file URL. Set both windows to browser full-screen
+  (1920×1080) and switch between them using the remote client. Verify all
+  five static markers and the full distinct window content; the in-canvas
+  "Window pattern (diagnostic only)" option is not an OS window switch.
 - Use alternating high-contrast synthetic desktop images with a unique,
   visible frame/scene marker and sharp small text in multiple distributed
   regions. Record **entire** controller display plus touch contact using an

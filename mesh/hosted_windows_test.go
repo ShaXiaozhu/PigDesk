@@ -1,5 +1,5 @@
 package mesh
-import("testing";"time";"os";"runtime";"syscall";"unsafe")
+import("bytes";"sort";"testing";"time";"os";"runtime";"syscall";"unsafe")
 func TestHostedDesktop(t *testing.T){
  if os.Getenv("PIGDESK_LAB")!="1"||os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted"{t.Skip("hosted only")}
  runtime.LockOSThread();defer runtime.UnlockOSThread()
@@ -136,7 +136,7 @@ func TestHostedDup163(t *testing.T){
    }else{samplesFallback=append(samplesFallback,took)}
   }
  }
- t.Logf("CAPTURE163 GH-hosted-VM SYNTHETIC changing native=%dx%d GDI_only=%v DXGI_verified_fresh=%v GDI_fallback=%v DXGI_available=%t exact_parity=%t diagnostics_attempt_timeout_noPresent_pointerRejected_readback_busy=%v",p.width,p.height,samplesGDI,samplesDXGI,samplesFallback,attempt.dup!=nil,attempt.dupChecked,attempt.dupDiagnostics())
+ t.Logf("CAPTURE163 GH-hosted-VM SYNTHETIC changing native=%dx%d GDI_only=%v DXGI_verified_fresh=%v GDI_fallback=%v DXGI_available=%t exact_parity=%t diagnostics_attempt_timeout_noPresent_pointerRejected_readback_busy_unknown_baked_unavailable_outside_shape_protected_systemMap_systemMapFailure=%v",p.width,p.height,samplesGDI,samplesDXGI,samplesFallback,attempt.dup!=nil,attempt.dupChecked,attempt.dupDiagnostics())
 }
 
 func TestRelayDupEligible163(t *testing.T){
@@ -167,4 +167,43 @@ func TestRelayDupStride163(t *testing.T){
   if actual[i]!=byte(120+x+y)||actual[i+1]!=byte(60+y)||actual[i+2]!=byte(10+x)||actual[i+3]!=255{t.Fatalf("wrong RGBA at %d,%d: %v",x,y,actual[i:i+4])}
  }}
  if dupRGBA(actual,input[:pitch],w,h,pitch)||dupRGBA(actual,input,w,h,w*4-1){t.Fatal("invalid staging pitch accepted")}
+}
+
+func TestRelayDupSIMD163(t *testing.T){
+ // Exercise tight/padded and deliberately unaligned rows, with all
+ // alpha values, SIMD groups and scalar tails. Compare each pixel both
+ // to the previous converter and to independently calculated RGBA.
+ for _,w:=range []int{1,5,8,9,17,1920}{
+  for _,pad:=range []int{0,13}{
+   h:=3;pitch:=w*4+pad
+   src:=make([]byte,pitch*h+2);dst:=make([]byte,w*h*4+2);expected:=make([]byte,w*h*4)
+   for i:=range src{src[i]=byte(i*31+i/7)}
+   dst[0]=0xab;dst[len(dst)-1]=0xcd
+   for y:=0;y<h;y++{for x:=0;x<w;x++{
+    s,d:=1+y*pitch+x*4,(y*w+x)*4
+    copy(expected[d:d+4],[]byte{src[s+2],src[s+1],src[s],255})
+   }}
+   baseline:=make([]byte,len(expected))
+   if !dupRGBAPath(baseline,src[1:len(src)-1],w,h,pitch,true)||!dupRGBA(dst[1:len(dst)-1],src[1:len(src)-1],w,h,pitch){t.Fatal("conversion failed")}
+   if !bytes.Equal(expected,baseline)||!bytes.Equal(dst[1:len(dst)-1],baseline)||dst[0]!=0xab||dst[len(dst)-1]!=0xcd{t.Fatalf("RGBA mismatch width=%d padding=%d",w,pad)}
+  }
+ }
+ if os.Getenv("PIGDESK_LAB")!="1"{return}
+ // Same runner, same 1080p padded synthetic source, identical bytes.
+ // Only measure conversion, not decode, capture or physical display.
+ w,h,pitch:=1920,1080,1920*4+64
+ src:=make([]byte,pitch*h);dst,baseline:=make([]byte,w*h*4),make([]byte,w*h*4)
+ for i:=range src{src[i]=byte(i*31+i/7)}
+ var old,new []time.Duration
+ for i:=0;i<40;i++{
+  for j:=0;j<2;j++{
+   ref:=(i+j)%2==0;out:=dst;if ref{out=baseline}
+   start:=time.Now();ok:=dupRGBAPath(out,src,w,h,pitch,ref);elapsed:=time.Since(start)
+   if !ok{t.Fatal("conversion timing failed")}
+   if i>=4{if ref{old=append(old,elapsed)}else{new=append(new,elapsed)}}
+  }
+ }
+ if !bytes.Equal(dst,baseline){t.Fatal("1080p conversion changed pixels")}
+ sort.Slice(old,func(i,j int)bool{return old[i]<old[j]});sort.Slice(new,func(i,j int)bool{return new[i]<new[j]})
+ t.Logf("CAPTURE163 synthetic 1080p BGRA->RGBA exact=true method=%d samples=%d baseline median=%v p95=%v selected median=%v p95=%v (0=base 1=SSSE3 2=AVX2)",dupRGBAMethod(),len(old),old[len(old)/2],old[(len(old)*95+99)/100-1],new[len(new)/2],new[(len(new)*95+99)/100-1])
 }

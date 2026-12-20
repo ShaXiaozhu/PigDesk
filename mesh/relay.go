@@ -203,3 +203,19 @@ func inputDeadline(nominal time.Time,period,slot time.Duration,automatic bool)ti
  if automatic&&period>slot{return nominal.Add(slot-period)}
  return nominal
 }
+
+// A speculative capture that discovers a full-screen update rolls back
+// its reference and emits no video. The existing credit gate still owns
+// admission, but after it opens do not charge this discarded capture a
+// second display interval. Keep explicit/custom capture rates intact.
+func deferredCaptureDeadline(nominal,completed time.Time,automatic bool)time.Time{
+ if automatic&&completed.Before(nominal){return completed}
+ return nominal
+}
+
+// A pressed move may drag a window or select text. Do not let an older
+// full-screen update keep its send slot just because the input has not
+// reached the tagged mouse-up event yet. Idle cursor motion is excluded.
+func repaintInput(op byte,held bool)bool{
+ return op>=2&&op<=7||op==13||op==9||op==1&&held
+}

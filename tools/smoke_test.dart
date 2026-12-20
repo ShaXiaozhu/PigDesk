@@ -167,6 +167,103 @@ void main(){
    expect(()=>frame.append(0,2,(_,__){}),throwsFormatException);
    frame.dispose();
  });
+ test('mixed full frame fuses RGB runs at nonzero row without exposing partial pixels',()async{
+   const w=16,h=12;
+   expect(()=>RelayRgbaFrame(w,h,startRow:-1),throwsFormatException);
+   expect(()=>RelayRgbaFrame(w,h,startRow:h-1),throwsFormatException);
+   final layers=DesktopLayers()..replace(_testSolid(w,h,0xff0000ff));
+   int notifications=0;
+   layers.addListener(()=>notifications++);
+   Future<void> run(int start,int first,int second)async{
+     final frame=RelayRgbaFrame(w,h,startRow:start);
+     try{
+       void add(int y,int red){
+         frame.append(y,2,(dst,size){
+           final raw=dst.asTypedList(size);
+           for(int i=0;i<size;i+=4){
+             raw[i]=red;raw[i+1]=0;raw[i+2]=0;raw[i+3]=255;
+           }
+         });
+       }
+       expect(()=>add(start+2,first),throwsFormatException);
+       add(start,first);add(start+2,second);
+       final image=await frame.image();
+       expect(frame.rows,start+4);expect(image.height,4);
+       layers.stageBand(image,0,frame.startRow,opaque:true);
+     }finally{frame.dispose();}
+   }
+   try{
+     // The two independently decoded image bands model non-RGB codecs;
+     // the second interrupts the first RGB run, not the whole frame.
+     layers.stageBand(_testSolid(w,2,0xff0a0000),0,0);
+     await run(2,20,30);
+     layers.stageBand(_testSolid(w,2,0xff280000),0,6);
+     await run(8,50,60);
+     final before=layers.snapshot();
+     try{
+       final raw=(await before.toByteData(format:ui.ImageByteFormat.rawRgba))!;
+       for(int i=0;i<raw.lengthInBytes;i+=4){expect(raw.getUint32(i),0x0000ffff);}
+     }finally{before.dispose();}
+     expect(notifications,0);
+     layers.commitBands(w,h,reuse:false);
+     expect(notifications,1);
+     final after=layers.snapshot();
+     try{
+       final raw=(await after.toByteData(format:ui.ImageByteFormat.rawRgba))!;
+       for(int y=0;y<h;y++){
+         for(int x=0;x<w;x++){
+           expect(raw.getUint32((y*w+x)*4),((y~/2+1)*10)<<24|255);
+         }
+       }
+     }finally{after.dispose();}
+     layers.stageBand(_testSolid(w,2,0xff000000),0,0);
+     await run(2,70,80);
+     layers.discardBands();
+     expect(notifications,1);
+   }finally{layers.dispose();}
+ });
+ test('mixed 1080p upload benchmark with a predecoded non-RGB lead',()async{
+   const w=1920,h=1080,lead=48;
+   const heights=[240,144,144,144,144,144,72];
+   final old=<int>[],grouped=<int>[];
+   Future<void> sample(bool fused,int round)async{
+     final layers=DesktopLayers();
+     RelayRgbaFrame? tail;
+     try{
+       // Both modes start at the identical predecoded image strip.
+       layers.stageBand(_testSolid(w,lead,0xff112233),0,0);
+       final clock=Stopwatch()..start();
+       if(fused)tail=RelayRgbaFrame(w,h,startRow:lead);
+       int y=lead,uploads=0;
+       for(final bh in heights){
+         final target=tail??RelayRgbaFrame(w,bh);
+         try{
+           target.append(fused?y:0,bh,(dst,size)=>dst.asTypedList(size).fillRange(0,size,255));
+           if(!fused){layers.stageBand(await target.image(),0,y,opaque:true);uploads++;}
+         }finally{if(!fused)target.dispose();}
+         y+=bh;
+       }
+       if(fused){layers.stageBand(await tail!.image(),0,lead,opaque:true);uploads++;}
+       layers.commitBands(w,h,reuse:false);
+       final elapsed=clock.elapsedMicroseconds;
+       expect(y,h);expect(uploads,fused?1:heights.length);
+       final frame=layers.snapshot();
+       try{
+         final raw=(await frame.toByteData(format:ui.ImageByteFormat.rawRgba))!;
+         expect(raw.getUint32((lead*w-1)*4),0x112233ff);
+         expect(raw.getUint32(lead*w*4),0xffffffff);
+         expect(raw.getUint32((w*h-1)*4),0xffffffff);
+       }finally{frame.dispose();}
+       if(round>0)(fused?grouped:old).add(elapsed);
+     }finally{tail?.dispose();layers.dispose();}
+   }
+   for(int i=0;i<6;i++){
+     if(i.isEven){await sample(false,i);await sample(true,i);}
+     else{await sample(true,i);await sample(false,i);}
+   }
+   old.sort();grouped.sort();
+   print('MIXED163 synthetic 1080p upload/composite, no network or display: tail uploads 7 -> 1, median ${old[2]} us -> ${grouped[2]} us');
+ });
  test('RGBA upload benchmark for independent 1080p bands',()async{
    const w=1920,h=1080;
    const heights=[48,240,144,144,144,144,144,72];

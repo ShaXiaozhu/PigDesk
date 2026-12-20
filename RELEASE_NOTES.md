@@ -2,16 +2,24 @@
 
 - 【候选版，未发布】本轮目标为实际操作到控制端整帧显示不超过 50ms。发布前必须完成相同画质的实体手机与电脑测试，任何实验室诊断结果不能代替实际显示验收。
 - 优化输入后的采集唤醒、传输信用处理和低延迟线路的排队限制。保留自定义帧率、最新帧与有效参考之间的约束。
+- 消除未实际发送的整屏预览在传输信用恢复后额外占用的自动采集周期；按下及拖动可触发已协商的过时画面撤销，并保留输入关联标签及 ACK 边界。
 - 优化无损 RGB 区块的解码内存复用及直接读取色彩平面，保持分辨率和质量设置，兼容已有数据格式。
 - 比较独立回传线路和双端共享的中继线路，直连恢复时清除自动中继偏好。尝试可逐像素验证的原生 Windows GPU 采集，验证失败时保留 GDI。
+- 自动选路优先确认整帧解码完成时间稳定低于 50ms 的线路；避免仅因首块权重而淘汰满足目标的候选线路，仍需多帧确认。该指标不等同于物理显示延迟。
+- 尝试直接映射 Windows DXGI 的系统内存画面，减少多余复制；使用运行时 SIMD 选择加速保持像素一致的 BGRA 转换，并细化 GPU 采集不满足安全校验时的诊断。保留严格校验及 GDI 回退。
+- 混合编码整帧的连续新鲜无损 RGB 条带合并上传，减少重复纹理上传次数，保持原始像素、分辨率和完整画面提交。
 - 复用软件解码线程并限制稀疏更新的整屏合成次数，改进实际绘制提交的计时。提交计时不是物理显示时间。
-- 增加同画面多次试验、独立端点诊断和完整显示验收记录；不降低画质，不使用 Oracle VPS，不产生未经授权的费用。
+- 增加同画面多次试验、独立端点诊断和完整显示验收记录；要求候选包的外部校验值，并提供独立 OS 窗口的整帧验收画面。不降低画质，不使用 Oracle VPS，不产生未经授权的费用。
 
 ## English
 
 - [Candidate, not released] The goal is at most 50 ms from actual input to full-frame display on the controller. Physical phone and PC tests at the same image quality are required before publication. Laboratory diagnostics do not substitute for physical display acceptance.
 - Improve capture wakeup after input, transport credit handling and queue limits on low-latency paths. Preserve custom frame rates and valid reference-frame constraints.
+- Remove the extra automatic capture interval charged to an unsent full-screen preview after transport credit recovers; presses and drags can trigger negotiated stale-frame cancellation while preserving input correlation tags and ACK boundaries.
 - Reuse lossless RGB decoding memory and read color planes directly, retaining resolution, quality settings and compatibility with existing data formats.
 - Compare independent return paths and shared relay paths, and clear automatic relay preferences after direct recovery. Attempt pixel-verified native Windows GPU capture with GDI fallback on failed verification.
+- Prefer confirmed routes that consistently complete full-frame decoding within 50 ms; avoid rejecting target candidates solely because of first-strip weighting, while still requiring multiple-frame confirmation. This metric is not physical-display latency.
+- Attempt direct mapping of Windows DXGI system-memory desktop images to reduce extra copies; accelerate pixel-exact BGRA conversion with runtime SIMD selection and improve diagnostics when GPU capture does not satisfy safety checks. Keep strict validation and GDI fallback.
+- Combine consecutive fresh lossless RGB strips in mixed-codec full frames into fewer texture uploads, retaining original pixels, resolution and complete-frame submission.
 - Reuse the software decoder worker and limit full-screen compositions for sparse updates. Improve paint-submission timing, which is not physical display timing.
-- Add repeated same-scene trials, independent endpoint diagnostics and full-display acceptance records. No image-quality reduction, Oracle VPS usage or unauthorized charges.
+- Add repeated same-scene trials, independent endpoint diagnostics and full-display acceptance records; require externally supplied candidate package digests and provide full-frame fixtures in distinct OS windows. No image-quality reduction, Oracle VPS usage or unauthorized charges.
