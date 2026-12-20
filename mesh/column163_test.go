@@ -89,16 +89,27 @@ func decodeFullCodec163(payload,dst []byte,decode func([]byte,[]byte)bool)bool{
  const w,height=1920,1080
  y:=0
  for len(payload)>0{
-  if len(payload)<4||payload[0]!=20{return false}
+  if len(payload)<4{return false}
+  kind:=payload[0]
   size:=int(payload[1])*65536+int(payload[2])*256+int(payload[3])
   payload=payload[4:]
-  if size<11||len(payload)<size{return false}
+  if size<4||len(payload)<size{return false}
   data:=payload[:size]
   payload=payload[size:]
-  row,h:=int(binary.BigEndian.Uint16(data)),int(binary.BigEndian.Uint16(data[4:]))
-  if int(binary.BigEndian.Uint16(data[2:]))!=w||y!=row||h<=0||y+h>height{return false}
-  if !decode(data,dst[y*w*4:(y+h)*w*4]){return false}
-  y+=h
+  if kind==20{
+   if len(data)<11{return false}
+   row,h:=int(binary.BigEndian.Uint16(data)),int(binary.BigEndian.Uint16(data[4:]))
+   if int(binary.BigEndian.Uint16(data[2:]))!=w||y!=row||h<=0||y+h>height{return false}
+   if !decode(data,dst[y*w*4:(y+h)*w*4]){return false}
+   y+=h
+  }else if kind==12||kind==13&&data[0]==12{
+   // The window fixture sometimes chooses ordinary PNG instead of Ink.
+   // Use the same exact-PNG decoder and geometry checks as the split
+   // lab in both A/B modes. Never accept JPEG or dependent strip kinds.
+   h,err:=splitDecodeStrip(kind,data,dst,y,w,height)
+   if err!=nil{return false}
+   y+=h
+  }else{return false}
  }
  return y==height
 }
