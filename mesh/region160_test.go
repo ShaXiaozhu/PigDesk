@@ -13,7 +13,7 @@ import (
 )
 
 func TestRelayAsia160(t *testing.T){
- if os.Getenv("PIGDESK_ASIA_PROBE")!="1"&&(os.Getenv("GITHUB_REF_NAME")!="test/relay-162"||os.Getenv("RUNNER_OS")!="Windows"){t.Skip()}
+ if os.Getenv("PIGDESK_ASIA_PROBE")!="1"&&(os.Getenv("GITHUB_REF_NAME")!="test/relay-162"||os.Getenv("RUNNER_OS")!="Linux"){t.Skip()}
  c:=&http.Client{Timeout:8*time.Second}
  get:=func(path string,v any)bool{
   r,e:=c.Get("https://api.globalping.io/v1/"+path)
@@ -37,21 +37,11 @@ func TestRelayAsia160(t *testing.T){
  // Select the same available carrier networks across all candidate relays.
  // Prefer Guangdong, then fall back to another mainland city. Probe
  // metadata describes only the public test exit, never a user endpoint.
- for _,group:=range [][]int{{9808,56041,56047,56048,24445},{4134,4812,23650},{4837,17621,4808}}{
-  var selected location
-  for _,asn:=range group{
-   for _,p:=range probes{
-    l:=p.Location
-    if l.Country!="CN"||l.ASN!=asn{continue}
-    if selected.ASN==0{selected=l}
-    if l.City=="Shenzhen"||l.City=="Guangzhou"||l.City=="Dongguan"{selected=l;break}
-   }
-   if selected.City=="Shenzhen"||selected.City=="Guangzhou"||selected.City=="Dongguan"{break}
-  }
-  if selected.ASN!=0{locations=append(locations,map[string]any{"country":"CN","asn":selected.ASN,"city":selected.City,"limit":1});t.Log("Asia162 selected",selected.City,selected.ASN)}
+ // A city-pinned mobile probe disappeared in the first run. Use
+ // two carrier-AS alternatives without pinning a city for this repeat.
+ for _,asn:=range []int{9808,56041,4134}{
+  if seen["CN"][asn]{locations=append(locations,map[string]any{"country":"CN","asn":asn,"limit":1})}
  }
- for _,cc:=range []string{"HK","TW"}{if len(seen[cc])>0{locations=append(locations,map[string]any{"country":cc,"limit":1})}}
- 
  if len(locations)==0{return}
  // Use only the public HTTPS latency endpoint. No user or peer data.
  // Test every official node in the closest available regions, rather
@@ -62,7 +52,7 @@ func TestRelayAsia160(t *testing.T){
  e=json.NewDecoder(io.LimitReader(mapRes.Body,2<<20)).Decode(&dm);mapRes.Body.Close()
  if e!=nil||mapRes.StatusCode!=200{return}
  var hosts []string
- for _,code:=range []string{"hkg","tok","sin","tpe","sel"}{
+ for _,code:=range []string{"hkg"}{
   for _,l:=range relayLines(&dm){if l.Code==code{for _,ep:=range l.endpoints{hosts=append(hosts,ep.host)}}}
  }
  t.Log("Asia162 official candidate hosts",len(hosts))

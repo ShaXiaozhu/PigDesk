@@ -155,6 +155,7 @@ func(f *inkWriter)packMasks(raw []byte,w,h int)[]byte{
 // in the same buffer. Reject invalid markers, missing first literals,
 // and truncated columns before touching the caller's output.
 func unpackInkMasks(p []byte,w,h int)([]byte,[]byte,bool){
+ if len(p)<3||w<2||w>3840||h<8||h>3840||h%8!=0||w*h>1500000{return nil,nil,false}
  col:=h/8
  mask:=make([]byte,3+2*w*col)
  copy(mask[:3],p[:3])
@@ -222,6 +223,8 @@ func DecodeInk(data,dst []byte)bool{
   copy(colors,dst[:3*count])
  }
  used:=0
+ bg:=uint32(masks[0])|uint32(masks[1])<<8|uint32(masks[2])<<16|0xff000000
+ rgb:=uint32(0xff000000)
  var r,g,blue byte
  k,bit:=0,0
  for j:=0;j<n;j++{
@@ -234,16 +237,17 @@ func DecodeInk(data,dst []byte)bool{
    if bit>=n{bit-=n-1}
   }
   if masks[3+index/8]&(1<<uint(index%8))!=0{
-   p[0],p[1],p[2],p[3]=masks[0],masks[1],masks[2],255
+   binary.LittleEndian.PutUint32(p,bg)
    continue
   }
   if masks[3+mask+change/8]&(1<<uint(change%8))!=0{
    if used+3>len(colors){return false}
    r+=colors[used];g+=colors[used+1];blue+=colors[used+2]
    used+=3
+   rgb=uint32(r)|uint32(g)<<8|uint32(blue)<<16|0xff000000
   }
   k++
-  p[0],p[1],p[2],p[3]=r,g,blue,255
+  binary.LittleEndian.PutUint32(p,rgb)
  }
  return used==len(colors)
 }

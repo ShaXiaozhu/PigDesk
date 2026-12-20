@@ -269,7 +269,7 @@ func(n *Node)frameSample(ctx context.Context,ch chan int,home string,pair bool)(
  case <-time.After(24*time.Second):
  case v:=<-result:
   n.mu.Lock();defer n.mu.Unlock()
-  return v,v.ms>0&&v.size>0&&n.lineCmd==ch&&frameRoute(n.info,home,pair)
+  return v,ctx.Err()==nil&&v.ms>0&&v.size>0&&n.lineCmd==ch&&frameRoute(n.info,home,pair)
  }
  return frameReply{},false
 }
@@ -389,8 +389,11 @@ func(n *Node)compareRoutes(ctx context.Context,ch chan int,rows []RelayLine,home
   wins:=frameWins(baseline,ms)||fastCrossing(baseline,ms)
   if wins&&cost<best{best=cost;winner=current}
  }
- // A budget or an interaction should preserve completed wins. No
- // incomplete sample is allowed to count, even if it arrived quickly.
+ // A budget or an interaction should preserve completed wins. If
+ // Tailscale has meanwhile established direct or UDP peer relay, undo
+ // the temporary automatic DERP pin instead of restoring an old winner.
+ n.mu.Lock();betterPath:=n.info.Route=="Direct"||n.info.PeerRelayed;n.mu.Unlock()
+ if betterPath{winner=0}
  if current!=winner&&!apply(winner){return "switch"}
  if valid==0{return "unchanged"}
  return "compared"
