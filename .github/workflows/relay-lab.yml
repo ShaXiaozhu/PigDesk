@@ -7,7 +7,28 @@ on:
 permissions:
   contents: read
 jobs:
+  wgc:
+    # Standalone cursor-free Windows capture experiment. The dedicated
+    # branch never launches public relay probes or client publication.
+    if: github.ref_name == 'test/relay-163-wgc'
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compile hosted-only Windows Graphics Capture diagnostic
+        shell: bash
+        run: |
+          cmake -S tools/wgc_probe -B wgc-probe-build -A x64
+          cmake --build wgc-probe-build --config Release --parallel 2
+      - name: Measure exact synthetic WGC monitor capture (VM only)
+        shell: bash
+        env:
+          PIGDESK_WGC_LAB: '1'
+        run: python -c "import subprocess; subprocess.run(['wgc-probe-build/Release/PigDeskWgcProbe.exe'],check=True,timeout=90)"
   lab:
+    if: github.ref_name != 'test/relay-163-wgc'
     strategy:
       fail-fast: false
       matrix:
