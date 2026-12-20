@@ -59,38 +59,28 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  b:=f.raw[:start]
  clear(b)
  binary.LittleEndian.PutUint32(b,bg&0xffffff)
- if columns&&h%8==0{
-  // The negotiated column layout is byte-aligned for ordinary desktop
-  // strips. Advance the mask byte by a constant column stride, rather
-  // than converting two independent bit coordinates on every pixel.
-  // Keep the exact original row-major color stream and wire format.
-  var ok bool
-  b,ok=columnInk(b,src,w,h,bg)
-  if !ok{return nil}
- }else{
-  var r,g,blue byte
-  k,bit:=0,0
-  for j:=0;j<n;j++{
-   p:=src[j*4:][:4]
-   if p[3]!=255{return nil}
-   index,change:=j,k
-   if columns{
-    index=bit
-    change=index
-    bit+=h
-    if bit>=n{bit-=n-1}
-   }
-   if binary.LittleEndian.Uint32(p)==bg{
-    b[3+index/8]|=1<<uint(index%8)
-    continue
-   }
-   if p[0]!=r||p[1]!=g||p[2]!=blue{
-    b[3+mask+change/8]|=1<<uint(change%8)
-    b=append(b,p[0]-r,p[1]-g,p[2]-blue)
-    r,g,blue=p[0],p[1],p[2]
-   }
-   k++
+ var r,g,blue byte
+ k,bit:=0,0
+ for j:=0;j<n;j++{
+  p:=src[j*4:][:4]
+  if p[3]!=255{return nil}
+  index,change:=j,k
+  if columns{
+   index=bit
+   change=index
+   bit+=h
+   if bit>=n{bit-=n-1}
   }
+  if binary.LittleEndian.Uint32(p)==bg{
+   b[3+index/8]|=1<<uint(index%8)
+   continue
+  }
+  if p[0]!=r||p[1]!=g||p[2]!=blue{
+   b[3+mask+change/8]|=1<<uint(change%8)
+   b=append(b,p[0]-r,p[1]-g,p[2]-blue)
+   r,g,blue=p[0],p[1],p[2]
+  }
+  k++
  }
  if len(b)>start+2*n{return nil}
  f.out.Reset()
@@ -138,36 +128,6 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  }else{(*z).Reset(&f.out)}
  if _,err:=(*z).Write(b);err!=nil||(*z).Close()!=nil||f.out.Len()>2097152{return nil}
  return f.out.Bytes()
-}
-
-// columnInk fills the already reserved masks and appends exactly the
-// same RGB deltas as the general bit-coordinate implementation. It is
-// only called with a byte-aligned column height and a preallocated
-// buffer of at least len(b)+3*w*h. No source samples are skipped.
-func columnInk(b,src []byte,w,h int,bg uint32)([]byte,bool){
- col:=h/8
- mask:=w*col
- background,changes:=b[3:3+mask],b[3+mask:]
- previous:=uint32(0xff000000)
- for y:=0;y<h;y++{
-  row:=src[y*w*4:(y+1)*w*4]
-  bit:=byte(1<<uint(y&7))
-  at:=y/8
-  for x:=0;x<w;x++{
-   v:=binary.LittleEndian.Uint32(row[x*4:])
-   // Reject alpha before checking the sampled background.
-   if v>>24!=255{return nil,false}
-   if v==bg{
-    background[at]|=bit
-   }else if v!=previous{
-    changes[at]|=bit
-    b=append(b,byte(v)-byte(previous),byte(v>>8)-byte(previous>>8),byte(v>>16)-byte(previous>>16))
-    previous=v
-   }
-   at+=col
-  }
- }
- return b,true
 }
 
 // Both masks in the v161 layout use complete column coordinates.
@@ -298,9 +258,6 @@ func DecodeInk(data,dst []byte)bool{
   }
   copy(colors,dst[:3*count])
  }
- if columns&&h%8==0{
-  return decodeColumnInk(masks,colors,dst,w,h)
- }
  used:=0
  bg:=uint32(masks[0])|uint32(masks[1])<<8|uint32(masks[2])<<16|0xff000000
  rgb:=uint32(0xff000000)
@@ -327,39 +284,6 @@ func DecodeInk(data,dst []byte)bool{
   }
   k++
   binary.LittleEndian.PutUint32(p,rgb)
- }
- return used==len(colors)
-}
-
-// The byte-aligned path avoids bit-coordinate divisions and wrapping
-// for every decoded pixel. RGBA writes still follow the original
-// row-major order, so this is compatible with all v161/v162 packets.
-func decodeColumnInk(masks,colors,dst []byte,w,h int)bool{
- col:=h/8
- mask:=w*col
- background,changes:=masks[3:3+mask],masks[3+mask:]
- bg:=uint32(masks[0])|uint32(masks[1])<<8|uint32(masks[2])<<16|0xff000000
- rgb:=uint32(0xff000000)
- var r,g,b byte
- used:=0
- for y:=0;y<h;y++{
-  row:=dst[y*w*4:(y+1)*w*4]
-  bit:=byte(1<<uint(y&7))
-  at:=y/8
-  for x:=0;x<w;x++{
-   value:=rgb
-   if background[at]&bit!=0{
-    value=bg
-   }else if changes[at]&bit!=0{
-    if len(colors)-used<3{return false}
-    r+=colors[used];g+=colors[used+1];b+=colors[used+2]
-    used+=3
-    rgb=uint32(r)|uint32(g)<<8|uint32(b)<<16|0xff000000
-    value=rgb
-   }
-   binary.LittleEndian.PutUint32(row[x*4:],value)
-   at+=col
-  }
  }
  return used==len(colors)
 }

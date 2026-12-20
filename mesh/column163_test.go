@@ -2,133 +2,158 @@ package mesh
 
 import(
  "bytes"
+ "compress/zlib"
  "encoding/binary"
- "math/rand"
+ "io"
+ "sort"
  "testing"
  "time"
 )
 
-// Original v162 column loop, retained only as an independent oracle.
-func baselineColumn162(b,src []byte,w,h int,bg uint32)([]byte,bool){
+// Keep the original v162 decoder here for same-process A/B tests only.
+// Production encoding is restored to the exact v162 loop; this compares
+// the remaining scratch/inflater pooling change against its baseline.
+func decodeInkUnpooled162(data,dst []byte)bool{
+ if len(data)<11||len(data)>2097152{return false}
+ w,h:=int(binary.BigEndian.Uint16(data[2:])),int(binary.BigEndian.Uint16(data[4:]))
  n:=w*h
+ if w<2||w>3840||h<2||h>3840||n>1500000||len(dst)!=4*n{return false}
  mask:=(n+7)/8
- var r,g,blue byte
- bit:=0
- for j:=0;j<n;j++{
-  p:=src[j*4:][:4]
-  if p[3]!=255{return nil,false}
-  index:=bit
-  bit+=h
-  if bit>=n{bit-=n-1}
-  if binary.LittleEndian.Uint32(p)==bg{
-   b[3+index/8]|=1<<uint(index%8)
-   continue
+ at:=3+2*mask
+ header:=binary.BigEndian.Uint32(data[6:])
+ planar:=header>>31!=0
+ columns:=header&(1<<30)!=0
+ if columns&&binary.BigEndian.Uint16(data)==0{return false}
+ compact:=header&(1<<29)!=0
+ size:=int(header&0x1fffffff)
+ if size>at+2*n{return false}
+ if compact{
+  if !columns||h%8!=0||size<3+2*w+2*(h/8){return false}
+ }else if size<at||(size-at)%3!=0{return false}
+ input:=bytes.NewReader(data[10:])
+ z,e:=zlib.NewReader(input)
+ if e!=nil{return false}
+ defer z.Close()
+ b:=make([]byte,size)
+ if _,e=io.ReadFull(z,b);e!=nil{return false}
+ var extra [1]byte
+ if m,e:=z.Read(extra[:]);m!=0||e!=io.EOF||input.Len()!=0{return false}
+ var masks,colors []byte
+ if compact{
+  var ok bool
+  masks,colors,ok=unpackInkMasks(b,w,h)
+  if !ok||len(colors)>2*n||len(colors)%3!=0{return false}
+ }else{masks,colors=b[:at],b[at:]}
+ if planar{
+  count:=len(colors)/3
+  if count<16384||binary.BigEndian.Uint16(data)==0{return false}
+  // dst is at least 4*n bytes. Use it as temporary storage before
+  // constructing RGBA to avoid a second allocation in the decoder.
+  for i:=0;i<count;i++{
+   dst[i*3],dst[i*3+1],dst[i*3+2]=colors[i],colors[count+i],colors[2*count+i]
   }
-  if p[0]!=r||p[1]!=g||p[2]!=blue{
-   b[3+mask+index/8]|=1<<uint(index%8)
-   b=append(b,p[0]-r,p[1]-g,p[2]-blue)
-   r,g,blue=p[0],p[1],p[2]
-  }
+  copy(colors,dst[:3*count])
  }
- return b,true
-}
-func baselineDecode162(masks,colors,dst []byte,w,h int)bool{
- mask:=(w*h+7)/8
+ used:=0
  bg:=uint32(masks[0])|uint32(masks[1])<<8|uint32(masks[2])<<16|0xff000000
  rgb:=uint32(0xff000000)
- var r,g,b byte
- used,bit:=0,0
- for i:=0;i<w*h;i++{
-  index:=bit
-  bit+=h
-  if bit>=w*h{bit-=w*h-1}
-  p:=dst[i*4:][:4]
+ var r,g,blue byte
+ k,bit:=0,0
+ for j:=0;j<n;j++{
+  p:=dst[j*4:][:4]
+  index,change:=j,k
+  if columns{
+   index=bit
+   change=index
+   bit+=h
+   if bit>=n{bit-=n-1}
+  }
   if masks[3+index/8]&(1<<uint(index%8))!=0{
    binary.LittleEndian.PutUint32(p,bg)
    continue
   }
-  if masks[3+mask+index/8]&(1<<uint(index%8))!=0{
+  if masks[3+mask+change/8]&(1<<uint(change%8))!=0{
    if used+3>len(colors){return false}
-   r+=colors[used];g+=colors[used+1];b+=colors[used+2]
+   r+=colors[used];g+=colors[used+1];blue+=colors[used+2]
    used+=3
-   rgb=uint32(r)|uint32(g)<<8|uint32(b)<<16|0xff000000
+   rgb=uint32(r)|uint32(g)<<8|uint32(blue)<<16|0xff000000
   }
+  k++
   binary.LittleEndian.PutUint32(p,rgb)
  }
  return used==len(colors)
 }
 
-func TestAlignedInk163(t *testing.T){
- bg:=uint32(0xffa1b2c3)
- rng:=rand.New(rand.NewSource(163))
- for _,dims:=range [][2]int{{2,8},{7,8},{13,120},{171,64},{1920,144},{3840,16}}{
-  w,h:=dims[0],dims[1]
-  n:=w*h
-  start:=3+n/4
-  src:=make([]byte,n*4)
-  c:=uint32(0xff000000)
-  for i:=0;i<n;i++{
-   switch rng.Intn(5){
-   case 0:c=bg
-   case 1:c=uint32(rng.Intn(0x1000000))|0xff000000
-   case 2:c=0xff000000
-   }
-   binary.LittleEndian.PutUint32(src[i*4:],c)
-  }
-  var raw [2][]byte
-  for k:=range raw{
-   raw[k]=make([]byte,start,start+3*n)
-   raw[k][0],raw[k][1],raw[k][2]=byte(bg),byte(bg>>8),byte(bg>>16)
-  }
-  old,ok:=baselineColumn162(raw[0],src,w,h,bg)
-  if !ok{t.Fatal("baseline")}
-  got,ok:=columnInk(raw[1],src,w,h,bg)
-  if !ok||!bytes.Equal(old,got){t.Fatal("wire mismatch",dims)}
-  dst:=make([]byte,len(src))
-  if !decodeColumnInk(got[:start],got[start:],dst,w,h)||!bytes.Equal(dst,src){t.Fatal("pixels",dims)}
-  if len(got)>start&&decodeColumnInk(got[:start],got[start:len(got)-1],dst,w,h){t.Fatal("truncated colors",dims)}
-  if decodeColumnInk(got[:start],append(got[start:],1,2,3),dst,w,h){t.Fatal("extra colors",dims)}
-  // Transparent samples must never bypass opacity validation, including
-  // the case where the sampled background itself is transparent.
-  src[3]=0
-  clear(raw[1])
-  if _,ok:=columnInk(raw[1],src,w,h,bg);ok{t.Fatal("alpha accepted",dims)}
-  if _,ok:=columnInk(raw[1],src,w,h,binary.LittleEndian.Uint32(src));ok{t.Fatal("alpha background accepted",dims)}
+
+func decodeFullCodec163(payload,dst []byte,decode func([]byte,[]byte)bool)bool{
+ const w,height=1920,1080
+ y:=0
+ for len(payload)>0{
+  if len(payload)<4||payload[0]!=20{return false}
+  size:=int(payload[1])*65536+int(payload[2])*256+int(payload[3])
+  payload=payload[4:]
+  if size<11||len(payload)<size{return false}
+  data:=payload[:size]
+  payload=payload[size:]
+  row,h:=int(binary.BigEndian.Uint16(data)),int(binary.BigEndian.Uint16(data[4:]))
+  if int(binary.BigEndian.Uint16(data[2:]))!=w||y!=row||h<=0||y+h>height{return false}
+  if !decode(data,dst[y*w*4:(y+h)*w*4]){return false}
+  y+=h
  }
+ return y==height
 }
 
-// Compare raw mask and RGBA work alone using production synthetic editor
-// pixels. Reuse destination storage; report timings rather than a
-// flaky wall-clock assertion on shared CI machines.
+// Aggregate long, paired intervals before dividing by iteration count.
+// On Windows hosted runners per-strip time.Now measurements can round
+// to zero. Both modes run the production encoder, decode a full frame
+// to the same destination and verify every pixel. Neither covers the
+// network, screen capture, graphics upload or actual display.
 func TestColumnWork163(t *testing.T){
- const w,h=1920,144
- image:=editorFixture()
- src:=image.Pix[432*w*4:576*w*4]
- bg,ok:=inkBackground(src)
- if !ok{t.Fatal("background")}
- n:=w*h
- start:=3+n/4
- b:=make([]byte,start,start+3*n)
- dst:=make([]byte,n*4)
- var enc,dec [2]time.Duration
- for i:=0;i<22;i++{
-  for j:=0;j<2;j++{
-   k:=(i+j)%2
-   clear(b)
-   b[0],b[1],b[2]=byte(bg),byte(bg>>8),byte(bg>>16)
-   st:=time.Now()
-   var data []byte
-   if k==0{data,ok=baselineColumn162(b,src,w,h,bg)}else{data,ok=columnInk(b,src,w,h,bg)}
-   elapsed:=time.Since(st)
-   if !ok{t.Fatal("encode")}
-   st=time.Now()
-   if k==0{ok=baselineDecode162(data[:start],data[start:],dst,w,h)}else{ok=decodeColumnInk(data[:start],data[start:],dst,w,h)}
-   delay:=time.Since(st)
-   if !ok||!bytes.Equal(src,dst){t.Fatal("decode")}
-   if i>=2{enc[k]+=elapsed;dec[k]+=delay}
+ p:=editorVideo()
+ p.bands.ink,p.bands.force,p.bands.lead,p.bands.planar,p.bands.vertical,p.bands.fastMasks=true,true,true,true,true,true
+ var writer relayWriter
+ var sink wireSink
+ dst:=make([]byte,len(p.bands.pixels))
+ emit:=func(){
+  sink.payload.Reset()
+  p.bands.encode=0
+  size,err:=writer.bands(&sink,&videoWriter{},p)
+  if err!=nil||size!=sink.payload.Len(){t.Fatal("production encode",size,err)}
+ }
+ decoders:=[2]func([]byte,[]byte)bool{decodeInkUnpooled162,DecodeInk}
+ run:=func(mode int,encode bool){
+  if encode{emit()}
+  if !decodeFullCodec163(sink.payload.Bytes(),dst,decoders[mode])||!bytes.Equal(dst,p.bands.pixels){
+   t.Fatal("full exact decode",mode)
   }
  }
- t.Logf("column163 mean encode old=%v new=%v decode old=%v new=%v",enc[0]/20,enc[1]/20,dec[0]/20,dec[1]/20)
+ emit()
+ for k:=0;k<2;k++{for i:=0;i<3;i++{run(k,true)}}
+ const blocks=7
+ for _,encode:=range []bool{false,true}{
+  reps:=50
+  if encode{reps=16}
+  var timings [2][]int64
+  for i:=0;i<blocks;i++{
+   for j:=0;j<2;j++{
+    k:=(i+j)%2
+    st:=time.Now()
+    for n:=0;n<reps;n++{run(k,encode)}
+    elapsed:=time.Since(st).Microseconds()
+    if elapsed<=0{t.Fatal("invalid aggregate clock")}
+    timings[k]=append(timings[k],elapsed)
+   }
+  }
+  for k:=0;k<2;k++{sort.Slice(timings[k],func(i,j int)bool{return timings[k][i]<timings[k][j]})}
+  t.Logf("codec163 paired blocks fullEncodeDecode=%t reps=%d oldBlockUs=%v pooledBlockUs=%v oldMedianFrameUs=%d pooledMedianFrameUs=%d",
+   encode,reps,timings[0],timings[1],timings[0][blocks/2]/int64(reps),timings[1][blocks/2]/int64(reps))
+ }
+ for k,decoder:=range decoders{
+  allocs:=testing.AllocsPerRun(10,func(){
+   if !decodeFullCodec163(sink.payload.Bytes(),dst,decoder){panic("decode")}
+  })
+  t.Logf("codec163 frame allocation count mode=%d allocs=%v",k,allocs)
+ }
 }
 
 // The reusable inflater/mask buffers must produce the same exact pixels

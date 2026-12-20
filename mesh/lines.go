@@ -227,6 +227,7 @@ func(n *Node)Line(cmd int)bool{
   return true
  }
  if n.lineCmd==nil||cmd< -4{return false}
+ if cmd== -4&&n.lineResetPending{return true}
  if n.info.PeerRelayed&&(cmd== -3||cmd>0){return false}
  if n.info.LineBusy&&cmd== -2&&n.info.LineNotice=="scan"{return true}
  if cmd< -2&&n.info.ManualLine!=0{return false}
@@ -234,6 +235,7 @@ func(n *Node)Line(cmd int)bool{
  if n.info.LineBusy&&cmd!= -4{return false}
  select{
  case n.lineCmd<-cmd:
+  if cmd== -4{n.lineResetPending=true}
   if n.cancelCompare!=nil{n.cancelCompare()}
   n.info.LineBusy=true;n.info.LineError=false;n.info.LineNotice=""
   if cmd== -2||cmd== -3{n.info.LineNotice="scan"}
@@ -463,7 +465,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
  defer func(){
   if lc!=nil&&pinned.id!=0{preferLine(context.Background(),lc,0)}
   n.mu.Lock()
-  if n.lineCmd==ch{n.lineCmd=nil;n.info.PairRegion=0;n.info.LineBusy=false;n.info.Comparing=false;n.info.ManualLine=0;n.info.PreferredLine=0;n.info.FrameTicket=0}
+  if n.lineCmd==ch{n.lineCmd=nil;n.lineResetPending=false;n.info.PairRegion=0;n.info.LineBusy=false;n.info.Comparing=false;n.info.ManualLine=0;n.info.PreferredLine=0;n.info.FrameTicket=0}
   n.mu.Unlock()
  }()
  apply:=func(c homeChoice)bool{
@@ -583,7 +585,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
    n.info.ManualLine=manual;n.info.PreferredLine=pinned.id
    n.info.Comparing=false;n.info.LineBusy=len(ch)>0
    if !n.info.LineBusy{n.info.LineNotice=notice;n.info.LineError=notice=="map"||notice=="switch"}
-   if cmd== -4{n.nextCompare=time.Time{};n.info.Lines=nil}
+   if cmd== -4{n.lineResetPending=false;n.nextCompare=time.Time{};n.info.Lines=nil}
   }
   n.mu.Unlock()
  }

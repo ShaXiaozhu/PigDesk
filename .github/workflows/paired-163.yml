@@ -1,0 +1,62 @@
+name: PigDesk 163 same-runner A/B diagnostics
+on:
+  push:
+    branches: ['test/relay-163-paired']
+permissions:
+  contents: read
+jobs:
+  paired:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: go1.25.5
+      PIGDESK_LAB: '1'
+      PIGDESK_SPLIT163_LAB: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: aaadb6fbe75bb9441a8991956bc8988fd648c927
+          path: baseline162
+          persist-credentials: false
+      - name: Compile baseline and candidate with identical diagnostic harness
+        run: |
+          git config --global core.longpaths true
+          mkdir -p paired-out
+          cp mesh/split162_test.go mesh/split163_test.go baseline162/mesh/
+          go test -mod=mod -c -o paired-out/candidate.exe ./mesh
+          (cd baseline162 && go test -mod=mod -c -o ../paired-out/baseline.exe ./mesh)
+      - name: Interleave measurements on the same hosted machine (not physical display)
+        run: |
+          set -o pipefail
+          for name in baseline candidate candidate baseline; do
+            run=1
+            if test -f "paired-out/$name-1.txt"; then run=2; fi
+            "./paired-out/$name.exe" -test.v -test.run '^TestRelaySplitHosted163$' -test.timeout=6m | tee "paired-out/$name-$run.txt"
+          done
+      - name: Preserve comparable sample summaries
+        if: always()
+        run: |
+          python - <<'PY'
+          import glob,re
+          for f in sorted(glob.glob('paired-out/*.txt')):
+              print(f)
+              for line in open(f,encoding='utf-8',errors='replace'):
+                  if 'SPLIT163_RESULT' in line:print(line.strip())
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-diagnostic-${{ runner.os }}
+          path: paired-out/*.txt
+          if-no-files-found: warn
+          retention-days: 7

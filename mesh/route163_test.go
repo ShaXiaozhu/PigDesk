@@ -79,9 +79,10 @@ func TestRelayRejectMixedPath163(t *testing.T){
 }
 
 func TestRelayDirectRelease163(t *testing.T){
- n:=Node{info:Info{Route:"Relay",PreferredLine:20,PairRegion:20},pathWake:make(chan struct{},1)}
+ n:=Node{info:Info{Route:"Relay",PreferredLine:20,PairRegion:20},pathWake:make(chan struct{},1),lineCmd:make(chan int,1)}
  n.setRouteLocked("Direct")
  if !n.releaseDirectPreferenceLocked()||len(n.pathWake)!=1{t.Fatal("direct recovery retained automatic pin")}
+ if !n.Line(-4)||<-n.lineCmd!= -4||!n.Line(-4)||len(n.lineCmd)!=0{t.Fatal("automatic reset not coalesced")}
  n.info.ManualLine=20
  if n.releaseDirectPreferenceLocked(){t.Fatal("manual fallback discarded")}
  n.info.ManualLine=0;n.info.PairRegion=0;n.info.PreferredLine=20

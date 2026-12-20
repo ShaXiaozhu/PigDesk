@@ -49,8 +49,11 @@ jobs:
                       versions[int(match[1])]=release.get("body") or ""
           last=max(versions)
           previous=versions[last].replace("\r\n","\n").split("<details>",1)[0].strip()
-          if previous==release_notes():
+          notes=release_notes()
+          if previous==notes:
               raise SystemExit("Update RELEASE_NOTES.md for this release")
+          if "[Candidate, not released]" in notes or "【候选版，未发布】" in notes:
+              raise SystemExit("Physical latency acceptance pending: candidate must not be released")
           with open(os.environ["GITHUB_OUTPUT"],"a") as out:
               print(f"version=0.1.{last+1}",file=out)
           PY

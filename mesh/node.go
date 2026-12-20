@@ -50,6 +50,7 @@ type Node struct{
  nextCompare time.Time
  lineLock sync.Mutex
  lineCmd chan int
+ lineResetPending bool
  pathSeq uint64
  pathWake chan struct{}
  nextDiscovery,nextHandoff time.Time
