@@ -183,12 +183,23 @@ func(p video)fitsPreview(data []byte)bool{
  return len(data)<=4096||p.panCredit&&data[1]=='S'&&len(data)<=5120
 }
 
-// Never advance capture past congestion control. A quiet relay may
-// sample one isolated click at 4 ms. Sustained scrolling stays capped at 60 Hz.
+// Never advance capture past congestion control. A quiet direct path or
+// relay may sample one isolated click at 4 ms. Previously this was
+// restricted to relays, adding an unnecessary 30 Hz wait on direct links.
+// Sustained scrolling stays capped at 60 Hz.
 func inputSlot(g linkGuard,w *frameWindow,since time.Duration)time.Duration{
- if g.enabled&&g.relay&&g.level<=2&&since>=150*time.Millisecond&&w.count==0&&!w.congested&&w.pace.cooldown==0&&w.motion.cool==0{
+ if g.enabled&&g.level<=2&&since>=150*time.Millisecond&&w.count==0&&!w.congested&&w.pace.cooldown==0&&w.motion.cool==0{
   if g.level<=1&&since>=300*time.Millisecond{return 4*time.Millisecond}
   return 8*time.Millisecond
  }
  return time.Second/60
+}
+
+
+// Shorten only the current capture interval. No catch-up frames, and
+// custom frame rates remain authoritative. The nominal timestamp is
+// anchored to the last actual capture, not to when a wake/ACK arrived.
+func inputDeadline(nominal time.Time,period,slot time.Duration,automatic bool)time.Time{
+ if automatic&&period>slot{return nominal.Add(slot-period)}
+ return nominal
 }

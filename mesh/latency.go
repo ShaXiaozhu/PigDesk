@@ -132,9 +132,23 @@ func(p *motionPace) observe(sent,ack time.Time)bool{
  }
  if p.cool>0{p.cool--;return false}
  p.bad=0
+ // A low-latency control path needs just enough credits to cover the
+ // measured ACK round trip at the current cadence. Cap speculative
+ // frames on this class of links; six queued desktop frames can erase
+ // their latency advantage. Keep the original ceiling for longer paths.
+ limit:=motionCreditLimit(p.baseline,gap)
+ p.limit=min(p.limit,limit)
  if overlapping&&gap>0&&gap<=60*time.Millisecond&&arrival>0&&arrival<=gap+4*time.Millisecond{
   p.good++
-  if p.good>=2{p.limit=min(6,p.limit+1);p.good=0}
+  if p.good>=2{p.limit=min(limit,p.limit+1);p.good=0}
  }
  return false
+}
+
+
+// Round up the observed propagation/serialization/decode span plus
+// one sender slot. Use only plausible samples and an explicit 2..6 cap.
+func motionCreditLimit(baseline,gap time.Duration)int{
+ if baseline<=0||baseline>50*time.Millisecond||gap<=0||gap>60*time.Millisecond{return 6}
+ return min(6,max(2,1+int((baseline+gap-1)/gap)))
 }

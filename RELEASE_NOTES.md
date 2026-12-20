@@ -1,13 +1,13 @@
 ## 简体中文
 
-- 优先保留已经建立的同一 Tailscale 网络 UDP 对等中继（Peer Relay），避免自动 DERP 选路干扰，并继续探测直连。直连退回中继时更快刷新地址；比较 DERP 线路时确认两端已知的中继区域。获得网络管理员授权的自定义区域也可以参与选路。
-- 符合条件的整屏刷新可把首块从 80 行缩至 48 行，并无损压缩后续背景和颜色变化标记中的重复列。分辨率和 JPEG 质量保持不变，旧版设备使用原格式。
-- 连续的独立 RGB 块可以直接解码到一张完整 RGBA 画面，减少图像转换与合成。收到大部分紧凑整帧、且链路未积压时，允许一次受限回传重叠，减少等待最终确认的时间。
-- 建议两端升级到 0.1.162，使用低延迟自适应、软件解码和自动选路。本版支持利用已经授权的国内 UDP 对等中继，但未新增实际部署的中国大陆中继服务器。移动手机控制电信电脑的国内实体设备测试仍未完成，无法保证操作到显示在 50 毫秒以内。
+- 【候选版，未发布】本轮目标为实际操作到控制端整帧显示不超过 50ms。发布前必须完成相同画质的实体手机与电脑测试，任何实验室诊断结果不能代替实际显示验收。
+- 优化输入后的采集唤醒、传输信用处理和低延迟线路的排队限制。保留自定义帧率、最新帧与有效参考之间的约束。
+- 优化无损 RGB 区块的编码与解码，保持分辨率和质量设置，兼容已有数据格式。
+- 增加同画面多次试验、独立端点诊断和完整显示验收记录；不降低画质，不使用 Oracle VPS，不产生未经授权的费用。
 
 ## English
 
-- Preserve an established same-tailnet UDP Peer Relay to avoid disrupting it with automatic DERP selection while continuing direct discovery. Refresh addresses sooner after direct-path fallback and confirm the known relay regions at both ends during DERP trials. Custom regions approved by the network administrator can also participate in routing.
-- Eligible full refreshes can reduce the first strip from 80 to 48 rows and losslessly compress repeated columns in later background and color-change masks. Resolution and JPEG quality are unchanged. Older devices keep the previous format.
-- Consecutive independent RGB strips can decode directly into one complete RGBA image to reduce image conversions and compositing. A compact full frame with most data delivered and no growing queue can allow one bounded overlapping transfer to reduce final acknowledgement waits.
-- Update both devices to 0.1.162 and use adaptive low latency, software decoding and automatic routing. This build supports already-authorized mainland UDP peer relays but does not add a newly deployed mainland relay server. Physical testing of a China Mobile phone controlling a China Telecom PC remains incomplete. Input-to-display latency within 50 ms is not guaranteed.
+- [Candidate, not released] The goal is at most 50 ms from actual input to full-frame display on the controller. Physical phone and PC tests at the same image quality are required before publication. Laboratory diagnostics do not substitute for physical display acceptance.
+- Improve capture wakeup after input, transport credit handling and queue limits on low-latency paths. Preserve custom frame rates and valid reference-frame constraints.
+- Optimize lossless RGB block encoding and decoding, retaining resolution, quality settings and compatibility with existing data formats.
+- Add repeated same-scene trials, independent endpoint diagnostics and full-display acceptance records. No image-quality reduction, Oracle VPS usage or unauthorized charges.

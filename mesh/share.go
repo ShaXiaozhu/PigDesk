@@ -219,6 +219,11 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     if b[0]>=3&&b[0]<=7||b[0]==13{
      inputSequence++
      if allowSparse{refreshToken=0}
+    }
+    // Pressed motion and the down transition can repaint before release.
+    // Give them the same bounded early capture without tagging ordinary
+    // pointer moves or changing the on-wire correlation ID format.
+    if b[0]>=2&&b[0]<=7||b[0]==13||b[0]==9||b[0]==1&&held{
      select{case interaction<-struct{}{}:default:}
     }
     select{case changed<-struct{}{}:default:}
@@ -250,6 +255,16 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var lastVideo,lastBurst time.Time
  var idle,forceDrain,canPreview bool
  var maxGate,maxCapture time.Duration
+ // Apply final ACKs at their measured arrival times, including while
+ // waiting for the next capture. This avoids treating a delivered frame
+ // as outstanding during an input wake and delaying a quiet click.
+ acknowledge:=func(at time.Time){
+  forceDrain=false
+  slot:=window.slots[window.head]
+  if guard.relay{alert.observe(slot.sent,at)}
+  guard.observe(slot.sent,at,slot.size)
+  window.pop(at)
+ }
  for frame:=0;;frame++{
   gateStart:=time.Now()
   preview,interactive:=false,false
@@ -326,53 +341,60 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
      continue
     }
    }
-   forceDrain=false
-   slot:=window.slots[window.head]
-   if guard.relay{alert.observe(slot.sent,at)}
-   guard.observe(slot.sent,at,slot.size)
-   window.pop(at)
+   acknowledge(at)
   }
   maxGate=max(maxGate,time.Since(gateStart))
-  // Permit one early input slot per burst, respecting custom FPS.
-  // Keep the user's custom frame interval and the normal cadence for
-  // background changes. Do not let a burst create a catch-up loop.
+  n.mu.Lock()
+  automatic:=requested.fps==0
+  n.mu.Unlock()
+  // Permit one early input slot per burst, on both verified direct and
+  // relay paths. Consume final ACKs even during the cadence wait so a
+  // previously sent but already delivered image does not occupy credit.
+  // The deadline is always based on the last actual capture.
   slot:=inputSlot(guard,&window,time.Since(lastBurst))
-  if interactive{
-   n.mu.Lock()
-   automatic:=requested.fps==0
-   n.mu.Unlock()
-   if automatic&&period>slot{next=next.Add(slot-period)}
-  }
-  if wait:=time.Until(next);wait>0{
-   // An unchanged capture used no video bandwidth. Wake on the first
-   // new input. Reserve a 60 Hz slot for a relay click during motion.
-   var wake <-chan struct{}
-   if idle&&!interactive&&time.Since(lastVideo)>=period{wake=changed}
-   if wake==nil&&!interactive&&guard.relay&&period>slot{
-    n.mu.Lock()
-    if requested.fps==0{wake=interaction}
-    n.mu.Unlock()
+  target:=next
+  if interactive{target=inputDeadline(next,period,slot,automatic)}
+  woke:=false
+  for wait:=time.Until(target);wait>0;wait=time.Until(target){
+   var wake,click <-chan struct{}
+   if automatic&&!interactive{
+    if idle&&!woke&&time.Since(lastVideo)>=period{wake=changed}
+    if guard.enabled&&period>slot{click=interaction}
    }
+   var delivered <-chan deliveryNotice
+   if window.count>0{delivered=ack}
+   timer:=time.NewTimer(wait)
    select{
-   case <-time.After(wait):
+   case <-timer.C:
+   case notice:=<-delivered:
+    // A progress report may promote an already admitted preview,
+    // but never retires credit. Final ACKs can remove the need for
+    // a preview completely before the capture starts.
+    if notice.units==0&&!notice.at.IsZero(){
+     acknowledge(notice.at)
+     if preview&&!window.blocked()&&!guard.drain(&window){preview=false}
+    }else if preview&&guard.advance(&window,notice){preview=false;forceDrain=false}
+    slot=inputSlot(guard,&window,time.Since(lastBurst))
+    if interactive{target=inputDeadline(next,period,slot,automatic)}
+   case <-click:
+    interactive=true
+    slot=inputSlot(guard,&window,time.Since(lastBurst))
+    target=inputDeadline(next,period,slot,automatic)
    case <-wake:
-    if wake==interaction{interactive=true}else{
-     select{case <-interaction:interactive=true;default:}
-     n.mu.Lock()
-     if requested.fps!=0||!interactive{slot=time.Second/60}
-     n.mu.Unlock()
-    }
-    // Bound extra idle probes even when a mouse reports at 1000 Hz.
-    if delay:=time.Until(next.Add(-period+slot));delay>0{
-     select{case <-time.After(delay):case <-stopped:return}
-    }
-   case <-stopped:return
+    woke=true
+    select{case <-interaction:interactive=true;default:}
+    slot=time.Second/60
+    if interactive{slot=inputSlot(guard,&window,time.Since(lastBurst))}
+    target=inputDeadline(next,period,slot,automatic)
+   case <-stopped:timer.Stop();return
    }
+   timer.Stop()
+   // A timed out wait exits because target is now in the past.
   }
   select{case <-changed:default:}
   n.mu.Lock()
   select{case <-interaction:interactive=true;default:}
-  if interactive&&slot<time.Second/60{lastBurst=time.Now()}
+  if interactive&&automatic&&slot<time.Second/60&&slot<period{lastBurst=time.Now()}
   if interactive&&preview&&guard.inputFrame(&window,time.Now()){preview=false}
   capturedSequence:=inputSequence
   feedback:=inputID
@@ -487,7 +509,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if len(img)==0{
    // A desktop application may repaint just after the click. Check once
    // more within a display interval instead of sleeping a full frame.
-   if interactive&&relay&&opts.fps==0&&p.scroll&&!deferred&&window.count==0&&period>time.Second/60{
+   if interactive&&guard.enabled&&opts.fps==0&&p.scroll&&!deferred&&window.count==0&&period>time.Second/60{
     next=next.Add(time.Second/60-period)
    }
    if !p.fast||p.avc||frame==0{return}

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PigDesk — 50 ms verification fixture</title>
+<style>html,body{margin:0;background:#111827;color:#fff;font:16px system-ui,sans-serif;width:100%;height:100%;overflow:hidden}#setup{position:absolute;top:0;left:0;right:0;padding:16px;background:#1f2937;z-index:1;display:flex;align-items:center;gap:18px;flex-wrap:wrap}select,button{font:inherit;padding:8px 12px}canvas{display:block;width:100vw;height:100vh;touch-action:none}#setup[hidden]{display:none}</style></head>
+<body><canvas id="screen" width="1920" height="1080" aria-label="Synthetic latency test scene"></canvas>
+<div id="setup"><strong>PigDesk 50 ms 验收测试 / Display latency</strong><label>场景 / Scene <select id="scene"><option value="editor-full">整屏文本 / Editor full</option><option value="scroll">滚动文字 / Scroll</option><option value="window-switch">窗口切换 / Window switch</option></select></label><button id="start">开始全屏 / Start fullscreen</button><span>点击（或滚动）更新整帧；Esc 退出。仅合成数据。</span></div>
+<script>
+'use strict';
+const cvs=document.getElementById('screen'),ctx=cvs.getContext('2d',{alpha:false}),setup=document.getElementById('setup'),sel=document.getElementById('scene');
+let sequence=0,scene='editor-full',active=false,
+    W=1920,H=1080;const fg=['#17335b','#eaf4ff'], bg=['#f5f7fb','#202a39'];
+const rect=(x,y,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(x,y,w,h)};
+const txt=(s,x,y,size,c)=>{ctx.font=`${size}px monospace`;ctx.fillStyle=c;ctx.fillText(s,x,y)};
+function markers(id,b){
+  const f=b?'#ffd400':'#004cff',g=b?'#151515':'#fff';
+  // Five widely separated markers change together with the content. A camera
+  // must see all of them; a first-strip measurement is not a full-frame pass.
+  for(const [x,y] of [[0,0],[W-222,0],[0,H-90],[W-222,H-90],[W/2-111,H-90]]){
+    rect(x,y,222,90,f);txt(String(id).padStart(5,'0'),x+18,y+61,48,g);
+  }
+}
+function draw(){
+  const b=sequence%2, color=fg[b];
+  rect(0,0,W,H,bg[b]);rect(0,90,W,88,b?'#162f50':'#c9e0f5');
+  txt(`PIGDESK  |  ${scene.toUpperCase()}  |  FRAME ${sequence}`,242,149,34,color);
+  if(scene==='window-switch'){
+    const x=b?160:630,y=b?255:210,w=1110,h=680;
+    rect(100,236,520,650,b?'#45586d':'#dae3ea');
+    rect(x,y,w,h,b?'#384c63':'#eef4ff');rect(x,y,w,58,b?'#91bde3':'#2c5273');
+    for(let j=0;j<12;j++){
+      const yy=y+84+j*45;rect(x+25,yy,180+j%5*100,18,b?'#b4d9f5':'#56758d');
+      rect(x+625,yy,360-j%4*45,18,b?'#b8bac0':'#899faf');
+    }
+  } else {
+    for(let i=0;i<23;i++){
+      const line=scene==='scroll'?i+sequence*3:i+1;
+      const y=213+i*33;rect(112,y-27,1696,32,(i+sequence)%2?bg[b]:(b?'#303d4d':'#e7edf5'));
+      txt(`${String(line).padStart(5,'0')}  Synthetic document: 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ [${sequence}]`,124,y,24,color);
+      rect(1410,y-20,100+((line*47)%340),14,b?'#9fd6fc':'#52739b');
+    }
+  }
+  markers(sequence,b);
+}
+function next(){if(!active)return;sequence++;draw()}
+function start(){scene=sel.value;sequence=0;active=true;setup.hidden=true;draw();document.documentElement.requestFullscreen?.().catch(()=>{});}
+document.getElementById('start').addEventListener('click',start);
+cvs.addEventListener('pointerdown',e=>{if(e.button===0){e.preventDefault();next()}});
+cvs.addEventListener('wheel',e=>{if(!active)return;e.preventDefault();next()},{passive:false});
+window.addEventListener('keydown',e=>{if(e.key==='Escape'){active=false;setup.hidden=false;}else if(active&&(e.key===' '||e.key==='Enter'||e.key==='ArrowDown')){e.preventDefault();next();}});
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement){active=false;setup.hidden=false;}});
+draw();
+</script></body></html>
