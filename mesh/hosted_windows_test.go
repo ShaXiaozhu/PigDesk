@@ -93,23 +93,74 @@ func TestHostedDup163(t *testing.T){
  hwnd,_,e:=u.NewProc("CreateWindowExW").Call(0x08000088,uintptr(unsafe.Pointer(name)),0,0x80000000,uintptr(d.x),uintptr(d.y),uintptr(d.w),uintptr(d.h),0,0,instance,0)
  if hwnd==0{t.Skipf("cannot create hosted test window: %v",e)}
  defer u.NewProc("DestroyWindow").Call(hwnd)
+ getCursorPos := u.NewProc("GetCursorPos")
+ setCursorPos := u.NewProc("SetCursorPos")
+ getCursorInfo := u.NewProc("GetCursorInfo")
+ peekMessage := u.NewProc("PeekMessageW")
+ dispatchMessage := u.NewProc("DispatchMessageW")
  var prior [2]int32
- if ok,_,_:=u.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&prior[0])));ok!=0{
-  defer u.NewProc("SetCursorPos").Call(uintptr(prior[0]),uintptr(prior[1]))
+ savedCursor, _, _ := getCursorPos.Call(uintptr(unsafe.Pointer(&prior)))
+ if savedCursor != 0 {
+  defer setCursorPos.Call(uintptr(prior[0]), uintptr(prior[1]))
  }
+ // MSG from winuser.h. Drain only this fixture window's messages and
+ // bound dispatch work so neither capture timer measures GUI processing.
+ var message struct {
+  window uintptr
+  id uint32
+  wParam, lParam uintptr
+  time uint32
+  point [2]int32
+  private uint32
+ }
+ var cursorInfo struct {
+  size, flags uint32
+  handle uintptr
+  position [2]int32
+ }
+ var cursorMoves, cursorMatches, cursorVisibleArrow, fixtureMessages int
  if ok,_,_:=u.NewProc("SetWindowPos").Call(hwnd,^uintptr(0),0,0,0,0,0x0053);ok==0{t.Skip("cannot show hosted test window")}
  flush:=dwm.NewProc("DwmFlush")
  if err:=flush.Find();err!=nil{t.Skip("cannot synchronize hosted compositor")}
- rgbs:=[2][3]byte{{25,85,165},{190,55,105}}
- phase:=0
+ sequence := 0
  paintAndSync:=func()[3]byte{
-  phase^=1;c:=rgbs[phase];color=uintptr(c[0])|(uintptr(c[1])<<8)|(uintptr(c[2])<<16)
-  u.NewProc("SetCursorPos").Call(uintptr(d.x+d.w/2+phase*8),uintptr(d.y+d.h/2))
+  // Unique colors make a frame from any earlier sample fail exactness.
+  sequence++
+  c := [3]byte{byte(sequence * 71), byte(sequence * 89), byte(sequence * 109)}
+  color = uintptr(c[0]) | uintptr(c[1])<<8 | uintptr(c[2])<<16
+  target := [2]int32{int32(d.x + d.w/2 + sequence%2*8), int32(d.y + d.h/2)}
+  if savedCursor != 0 {
+   if ok, _, _ := setCursorPos.Call(uintptr(target[0]), uintptr(target[1])); ok != 0 {
+    cursorMoves++
+   }
+  }
   u.NewProc("RedrawWindow").Call(hwnd,0,0,0x0101)
+  for i := 0; i < 32; i++ {
+   if present, _, _ := peekMessage.Call(uintptr(unsafe.Pointer(&message)), hwnd, 0, 0, 1); present == 0 {
+    break
+   }
+   dispatchMessage.Call(uintptr(unsafe.Pointer(&message)))
+   fixtureMessages++
+  }
   g.NewProc("GdiFlush").Call()
   flush.Call()
+  var pos [2]int32
+  if ok, _, _ := getCursorPos.Call(uintptr(unsafe.Pointer(&pos))); ok != 0 && pos == target {
+   cursorMatches++
+  }
+  cursorInfo.size = uint32(unsafe.Sizeof(cursorInfo))
+  if ok, _, _ := getCursorInfo.Call(uintptr(unsafe.Pointer(&cursorInfo))); ok != 0 &&
+   cursorInfo.flags&1 != 0 && cursor != 0 && cursorInfo.handle == cursor && cursorInfo.position == target {
+   cursorVisibleArrow++
+  }
   return c
  }
+ // Publish aggregate fixture diagnostics, including when the desktop cannot
+ // produce a valid baseline. Never log positions, handles, or desktop data.
+ defer func() {
+  t.Logf("CAPTURE163 hosted cursor fixture frames=%d prior_cursor_readable=%t moves_accepted=%d positions_confirmed=%d visible_arrow_confirmed=%d window_messages_dispatched=%d",
+   sequence, savedCursor != 0, cursorMoves, cursorMatches, cursorVisibleArrow, fixtureMessages)
+ }()
  exact:=func(c [3]byte)bool{
   for i:=0;i<len(raw);i+=4{if raw[i]!=c[0]||raw[i+1]!=c[1]||raw[i+2]!=c[2]||raw[i+3]!=255{return false}}
   return true
