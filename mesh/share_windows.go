@@ -187,6 +187,8 @@ typedef struct {
  int x,y,w,h,hasPointer,pointerKnown,pending,ownsFrame,inSystemMemory;
  uint32_t attempts,timeouts,noPresent,pointerRejected,readbacks,gpuBusy;
  uint32_t pointerUnknown,pointerBaked,cursorUnavailable,cursorOutside,shapeRejected,protectedRejected,systemMaps,systemMapFailures;
+ int64_t diagnosticLastPresent;
+ int diagnosticLastTransfer;
  LARGE_INTEGER clock;
 } DupStore;
 static HRESULT releaseDupFrame(DupStore* f){
@@ -267,8 +269,9 @@ static DupStore* openDup(int x,int y,int w,int h){
 // a busy GPU temporarily while ordinary GDI capture continues. -3 marks
 // an unusable acquired frame (pointer, color or row validation); 0 means
 // no new desktop presentation, which is not an admission failure.
-static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* arrow){
+static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* arrow,int diagnosticForceStaging){
  if(!f)return 0;
+ f->diagnosticLastPresent=0;f->diagnosticLastTransfer=0;
  f->attempts++;
  D3D11_MAPPED_SUBRESOURCE m={0};
  if(f->pending){
@@ -288,6 +291,7 @@ static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* a
  if(hr==DXGI_ERROR_WAIT_TIMEOUT){f->timeouts++;return 0;}
  if(FAILED(hr))return -1;
  f->ownsFrame=1;
+ f->diagnosticLastPresent=info.LastPresentTime.QuadPart;
  int answer=0;
  if(info.LastMouseUpdateTime.QuadPart){f->pointerKnown=1;f->hasPointer=info.PointerPosition.Visible!=0;}
  // DXGI can bake the cursor into the desktop on some systems. Accept a
@@ -305,12 +309,12 @@ static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* a
  // directly. This avoids both CopyResource and waiting for the GPU queue.
  // The standard padded-row conversion and the same cursor checks still
  // apply; a map failure falls back to the staging texture below.
- if(f->inSystemMemory){
+ if(f->inSystemMemory&&!diagnosticForceStaging){
   DXGI_MAPPED_RECT mapped={0};
   hr=IDXGIOutputDuplication_MapDesktopSurface(f->dup,&mapped);
   if(SUCCEEDED(hr)){
    if(mapped.pBits&&mapped.Pitch>0&&rgbaRows(pixels,mapped.pBits,f->w,f->h,(UINT)mapped.Pitch)){
-    f->systemMaps++;answer=1;
+    f->systemMaps++;f->diagnosticLastTransfer=1;answer=1;
    }
    if(FAILED(IDXGIOutputDuplication_UnMapDesktopSurface(f->dup))){answer=-1;goto release;}
    if(answer==1)goto cursor;
@@ -340,7 +344,9 @@ static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* a
  if(hr==DXGI_ERROR_WAS_STILL_DRAWING){f->gpuBusy++;answer=-2;goto release;}
  if(FAILED(hr)){answer=-1;goto release;}
  f->pending=0;
- if(rgbaRows(pixels,(const unsigned char*)m.pData,f->w,f->h,m.RowPitch))answer=1;
+ if(rgbaRows(pixels,(const unsigned char*)m.pData,f->w,f->h,m.RowPitch)){
+  f->diagnosticLastTransfer=2;answer=1;
+ }
  ID3D11DeviceContext_Unmap(f->ctx,(ID3D11Resource*)f->stage,0);
  if(answer!=1){answer=-3;goto release;}
  cursor:
@@ -429,6 +435,7 @@ type captureState struct{
  dupDisplay display
  dupRetry,dupPause time.Time
  dupChecked,lastFast bool
+ diagnosticForceStaging bool
  dupBusy int
  dupAttempts,dupProbeMisses int
  dupCounters [14]uint32
@@ -578,8 +585,10 @@ func(f *captureState)readPixels(p video,raw []byte)bool{
   return ok
  }
  if time.Now().Before(f.dupPause){return gdi()}
+ var forceStaging C.int
+ if f.diagnosticForceStaging{forceStaging=1}
  if f.dupChecked{
-  r:=C.dupScreen(f.dup,(*C.uchar)(&raw[0]),hide,arrow)
+  r:=C.dupScreen(f.dup,(*C.uchar)(&raw[0]),hide,arrow,forceStaging)
   if r==1{f.dupBusy=0;f.lastFast=true;return true}
   f.observeDup(r)
   return gdi()
@@ -589,7 +598,7 @@ func(f *captureState)readPixels(p video,raw []byte)bool{
  // A moving desktop may make two consecutive captures differ; do not lower
  // the comparison threshold and do not opt in on an ambiguous result.
  f.dupPixels=resize(f.dupPixels,len(raw))
- r:=C.dupScreen(f.dup,(*C.uchar)(&f.dupPixels[0]),hide,arrow)
+ r:=C.dupScreen(f.dup,(*C.uchar)(&f.dupPixels[0]),hide,arrow,forceStaging)
  // The still-unverified texture is used only as a parity probe. Do not
  // extend its native ownership across the authoritative GDI capture.
  if r==1&&C.releaseDupFrame(f.dup)<0{r=-1}
@@ -614,6 +623,11 @@ func(f *captureState)dupDiagnostics()[14]uint32{
  counts:=f.dupCounters
  for i,v:=range nativeDupCounters(f.dup){counts[i]+=v}
  return counts
+}
+// Hosted diagnostics retain only relative timing and the readback route.
+func(f *captureState)dupDiagnosticPresent()(ticks int64, transfer int){
+ if f.dup==nil{return 0,0}
+ return int64(f.dup.diagnosticLastPresent),int(f.dup.diagnosticLastTransfer)
 }
 func(f *captureState)capture(p video)[]byte{
  if p.deferred==nil{

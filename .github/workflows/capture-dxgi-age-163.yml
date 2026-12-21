@@ -1,0 +1,20 @@
+name: Windows DXGI frame-age experiment
+on:
+  push:
+    branches: ['test/relay-163-gpu-age']
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: go1.25.5
+      PIGDESK_LAB: '1'
+      PIGDESK_DXGI_STAGE163: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compare default and forced staging with identical desktop repaints
+        run: go test -mod=mod -count=1 -v -run '^TestHostedDup163$' ./mesh

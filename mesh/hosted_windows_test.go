@@ -55,18 +55,23 @@ func TestHostedDesktop(t *testing.T){
 // proof of physical-GPU performance, and never save captured screen pixels.
 func TestHostedDup163(t *testing.T){
  if os.Getenv("PIGDESK_LAB")!="1"||os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted"{t.Skip("hosted only")}
- t.Run("changing",func(t *testing.T){testHostedDup163(t,1)})
- t.Run("settled",func(t *testing.T){testHostedDup163(t,3)})
+ t.Run("changing",func(t *testing.T){testHostedDup163(t,1,false)})
+ if os.Getenv("PIGDESK_DXGI_STAGE163")=="1"{
+  t.Run("changing-staging",func(t *testing.T){testHostedDup163(t,1,true)})
+  t.Run("settled-staging",func(t *testing.T){testHostedDup163(t,3,true)})
+ }
+ t.Run("settled",func(t *testing.T){testHostedDup163(t,3,false)})
 }
 
-func testHostedDup163(t *testing.T, flushCount int){
+func testHostedDup163(t *testing.T, flushCount int, forceStaging bool){
  runtime.LockOSThread();defer runtime.UnlockOSThread()
  list,desktop:=screens();if len(list)==0{t.Skip("no interactive display")}
  d:=list[0]
  p:=video{display:d,width:d.w,height:d.h,hide:true,fast:true}
  if !desktopDupEligible(p){t.Skip("not an eligible native capture size")}
  raw:=make([]byte,p.width*p.height*4)
- var baseline,attempt captureState
+ var baseline captureState
+ attempt:=captureState{diagnosticForceStaging:forceStaging}
  defer baseline.releaseSurface();defer attempt.releaseSurface()
  // Create a temporary, opaque topmost test window covering just the hosted
  // primary monitor. Produce alternating synthetic color fields; compare all
@@ -148,8 +153,16 @@ func testHostedDup163(t *testing.T, flushCount int){
  if ok,_,_:=u.NewProc("SetWindowPos").Call(hwnd,^uintptr(0),0,0,0,0,0x0053);ok==0{t.Skip("cannot show hosted test window")}
  flush:=dwm.NewProc("DwmFlush")
  if err:=flush.Find();err!=nil{t.Skip("cannot synchronize hosted compositor")}
+ readQPC:=func(proc *syscall.LazyProc) int64{
+  var ticks int64
+  if ok,_,_:=proc.Call(uintptr(unsafe.Pointer(&ticks)));ok==0||ticks<=0{return 0}
+  return ticks
+ }
+ qpc:=k.NewProc("QueryPerformanceCounter")
+ frequency:=readQPC(k.NewProc("QueryPerformanceFrequency"))
+ redraw:=u.NewProc("RedrawWindow")
  sequence := 0
- paintAndSync:=func()[3]byte{
+ paintAndSync:=func()([3]byte,int64){
   // Unique colors make a frame from any earlier sample fail exactness.
   sequence++
   c := [3]byte{byte(sequence * 71), byte(sequence * 89), byte(sequence * 109)}
@@ -167,7 +180,8 @@ func testHostedDup163(t *testing.T, flushCount int){
     cursorMoves++
    }
   }
-  u.NewProc("RedrawWindow").Call(hwnd,0,0,0x0101)
+  redrawQPC:=readQPC(qpc)
+  redraw.Call(hwnd,0,0,0x0101)
   for i := 0; i < 32; i++ {
    if present, _, _ := peekMessage.Call(uintptr(unsafe.Pointer(&message)), hwnd, 0, 0, 1); present == 0 {
     break
@@ -197,7 +211,7 @@ func testHostedDup163(t *testing.T, flushCount int){
     }
    }
   }
-  return c
+  return c,redrawQPC
  }
  // Publish aggregate fixture diagnostics, including when the desktop cannot
  // produce a valid baseline. Never log positions, handles, or desktop data.
@@ -212,10 +226,34 @@ func testHostedDup163(t *testing.T, flushCount int){
   return true
  }
  gdi:=p;gdi.fast=false
- want:=paintAndSync()
+ want,_:=paintAndSync()
  if !baseline.readPixels(gdi,raw)||!exact(raw,want){t.Skip("synthetic pattern not fully visible in hosted desktop; no capture comparison")}
  earlier:=map[[3]byte]bool{want:true}
  var mismatching, previousUniform, currentCorner int
+ var wrongAccepted,wrongGDI,unexpectedTransfer int
+ const current,earlierUniform,otherUniform,mixed=0,1,2,3
+ routes:=[3]string{"unknown","system-map","staging"}
+ classes:=[4]string{"current","earlier-uniform","other-uniform","mixed-or-nonopaque"}
+ var ages [3][4]struct{
+  accepted,beforeRedraw int
+  relativeNs []int64
+ }
+ defer func(){
+  t.Logf("CAPTURE163_AGE flushes=%d force_staging=%t qpc_frequency_hz=%d wrong_accepted=%d wrong_gdi=%d unexpected_transfer=%d",flushCount,forceStaging,frequency,wrongAccepted,wrongGDI,unexpectedTransfer)
+  for route,classesByRoute:=range ages{
+   for shape,stats:=range classesByRoute{
+    if stats.accepted==0{continue}
+    n:=len(stats.relativeNs)
+    if n==0{
+     t.Logf("CAPTURE163_AGE route=%s class=%s accepted=%d QPC_samples=0",routes[route],classes[shape],stats.accepted)
+     continue
+    }
+    sort.Slice(stats.relativeNs,func(i,j int)bool{return stats.relativeNs[i]<stats.relativeNs[j]})
+    t.Logf("CAPTURE163_AGE route=%s class=%s accepted=%d QPC_samples=%d before_redraw=%d at_or_after_redraw=%d present_minus_redraw_ns_min_p50_p95_max=%d/%d/%d/%d",
+     routes[route],classes[shape],stats.accepted,n,stats.beforeRedraw,n-stats.beforeRedraw,stats.relativeNs[0],stats.relativeNs[(n-1)/2],stats.relativeNs[(95*n+99)/100-1],stats.relativeNs[n-1])
+   }
+  }
+ }()
  var samplesGDI,samplesDXGI,samplesFallback []time.Duration
  // Alternate order and change the pattern before every acquisition. Same
  // pacing and presentation barrier for GDI and candidate. DwmFlush and GUI
@@ -223,12 +261,33 @@ func testHostedDup163(t *testing.T, flushCount int){
  for i:=0;i<20;i++{
   for j:=0;j<2;j++{
    useFast:=(i+j)%2==1
-   want:=paintAndSync();start:=time.Now()
+   want,redrawQPC:=paintAndSync();start:=time.Now()
    cap,config:=&baseline,gdi;if useFast{cap,config=&attempt,p}
    before:=cap.dupAttempts
    if !cap.readPixels(config,raw){t.Fatal("capture lost fallback")}
    took:=time.Since(start)
-   if !exact(raw,want){t.Fatalf("wrong synthetic color field fast=%t gpu=%t",useFast,cap.lastFast)}
+   isCurrent:=exact(raw,want)
+   if cap.lastFast{
+    present,route:=cap.dupDiagnosticPresent()
+    if route<0||route>=len(routes){route=0}
+    if route==0||forceStaging&&route!=2{unexpectedTransfer++}
+    shape:=current
+    if !isCurrent{
+     wrongAccepted++
+     corner:=[3]byte{raw[0],raw[1],raw[2]}
+     shape=mixed
+     if exact(raw,corner){
+      shape=otherUniform
+      if earlier[corner]{shape=earlierUniform}
+     }
+    }
+    stat:=&ages[route][shape];stat.accepted++
+    if present>0&&redrawQPC>0&&frequency>0{
+     diff:=present-redrawQPC
+     if diff<0{stat.beforeRedraw++}
+     stat.relativeNs=append(stat.relativeNs,int64(float64(diff)*float64(time.Second)/float64(frequency)))
+    }
+   }else if !isCurrent{wrongGDI++}
    // Observe only already-rejected synthetic samples still owned by
    // this probe. Never save desktop pixels or alter the parity decision.
    if cap.dupAttempts>before&&len(cap.dupPixels)==len(raw){
@@ -242,13 +301,16 @@ func testHostedDup163(t *testing.T, flushCount int){
    if !useFast{samplesGDI=append(samplesGDI,took)
    }else if cap.lastFast{
     if !cap.dupChecked{t.Fatal("DXGI accepted without exact GDI pixel parity")}
-    samplesDXGI=append(samplesDXGI,took)
+    if isCurrent{samplesDXGI=append(samplesDXGI,took)}
    }else{samplesFallback=append(samplesFallback,took)}
   }
  }
  t.Logf("CAPTURE163 hosted parity flushes=%d mismatching_observed=%d earlier_uniform=%d current_corner=%d",flushCount,mismatching,previousUniform,currentCorner)
  t.Logf("CAPTURE163 GH-hosted-VM SYNTHETIC changing native=%dx%d GDI_only=%v DXGI_verified_fresh=%v GDI_fallback=%v DXGI_available=%t exact_parity=%t diagnostics_attempt_timeout_noPresent_pointerRejected_readback_busy_unknown_baked_unavailable_outside_shape_protected_systemMap_systemMapFailure=%v",p.width,p.height,samplesGDI,samplesDXGI,samplesFallback,attempt.dup!=nil,attempt.dupChecked,attempt.dupDiagnostics())
- t.Logf("CAPTURE163 unverified duplicate probe misses=%d (cap=4), checked=%t; exact GDI fallback maintained",attempt.dupProbeMisses,attempt.dupChecked)
+ t.Logf("CAPTURE163 unverified duplicate probe misses=%d (cap=4), checked=%t GDI_wrong_frames=%d",attempt.dupProbeMisses,attempt.dupChecked,wrongGDI)
+ if wrongAccepted!=0||wrongGDI!=0||unexpectedTransfer!=0{
+  t.Errorf("capture fixture failed: wrong GPU accepted=%d wrong GDI=%d unexpected GPU transfer=%d",wrongAccepted,wrongGDI,unexpectedTransfer)
+ }
 }
 
 func TestRelayDupEligible163(t *testing.T){
