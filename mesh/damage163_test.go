@@ -109,21 +109,38 @@ func TestDamageRowsAB163(t *testing.T){
   now:=bytes.Clone(base)
   for _,r:=range scene.rects{for y:=r.Min.Y;y<r.Max.Y;y++{for x:=r.Min.X;x<r.Max.X;x++{now[(y*w+x)*4+2]^=255}}}
   want:=damageOracle163(base,now,w,h)
-  var sums [2][]int64
+  var frameNs [2][]int64
   for _,fn:=range funcs{if fn(base,now,w,h)!=want{t.Fatal(scene.name,"initial mismatch")}}
-  for i:=0;i<blocks;i++{
-   for j:=0;j<2;j++{
-    k:=(i+j)%2
-    start:=time.Now()
-    for n:=0;n<reps;n++{
-     if funcs[k](base,now,w,h)!=want{t.Fatal(scene.name,"damage mismatch")}
+  var unavailable int
+  for i := 0; i < blocks; i++ {
+   samples := [2]int64{}
+   count := reps
+   // The Windows VM may report a zero or discontinuous interval for
+   // a short sample. Retry both algorithms with the same longer batch.
+   for attempt := 0; attempt < 3; attempt++ {
+    for j := 0; j < 2; j++ {
+     k := (i+j)%2
+     start := time.Now()
+     for n := 0; n < count; n++ {
+      if funcs[k](base,now,w,h)!=want{t.Fatal(scene.name,"damage mismatch")}
+     }
+     samples[k] = time.Since(start).Nanoseconds()
     }
-    ns:=time.Since(start).Nanoseconds()
-    if ns<=0{t.Fatal("invalid aggregate clock")}
-    sums[k]=append(sums[k],ns)
+    if samples[0] > 0 && samples[1] > 0 {
+     for k := range frameNs {
+      frameNs[k] = append(frameNs[k], samples[k]/int64(count))
+     }
+     break
+    }
+    if attempt == 2 {unavailable++}
+    count *= 2
    }
   }
-  for k:=range sums{sort.Slice(sums[k],func(i,j int)bool{return sums[k][i]<sums[k][j]})}
-  t.Logf("damage163 case=%s bounds=%v exact=true reps=%d baselineBlocksNs=%v candidateBlocksNs=%v medianPerFrameNs=%d/%d slowestBlockPerFrameNs=%d/%d",scene.name,want,reps,sums[0],sums[1],sums[0][blocks/2]/int64(reps),sums[1][blocks/2]/int64(reps),sums[0][blocks-1]/int64(reps),sums[1][blocks-1]/int64(reps))
+  if unavailable > 0 {
+   t.Logf("damage163 case=%s bounds=%v exact=true timingUnavailable=true invalidPairs=%d",scene.name,want,unavailable)
+   continue
+  }
+  for k:=range frameNs{sort.Slice(frameNs[k],func(i,j int)bool{return frameNs[k][i]<frameNs[k][j]})}
+  t.Logf("damage163 case=%s bounds=%v exact=true pairedBlocks=%d baselineFrameNs=%v candidateFrameNs=%v medianPerFrameNs=%d/%d slowestBlockPerFrameNs=%d/%d",scene.name,want,blocks,frameNs[0],frameNs[1],frameNs[0][blocks/2],frameNs[1][blocks/2],frameNs[0][blocks-1],frameNs[1][blocks-1])
  }
 }
