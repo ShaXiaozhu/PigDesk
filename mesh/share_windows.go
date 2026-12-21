@@ -399,7 +399,7 @@ static int focusedEdit(int x,int y){
 }
 */
 import "C"
-import("bytes";"image";"image/jpeg";"time")
+import("bytes";"image";"image/jpeg";"sync";"time")
 
 func init(){
  readLiveArrow=func(d display)(a [5]byte){
@@ -443,31 +443,74 @@ func resize(b []byte,n int)[]byte{
  if cap(b)<n{return make([]byte,n)}
  return b[:n]
 }
-// D3D device creation can take tens of milliseconds. Never do it in the
-// serial capture/input pipeline; keep at most one native setup in flight
-// across all sessions and let cancellation release any late result.
+type desktopDuplication = C.DupStore
+
+// The setup worker owns the native handle until it buffers the result.
+// After that, the capture loop takes it or cancellation disposes of it.
 type desktopSetup struct{
- d display
- ready chan *C.DupStore
- stop chan struct{}
+ d        display
+ ready    chan *desktopDuplication
+ dispose  func(*desktopDuplication)
+ mu       sync.Mutex
+ canceled bool
 }
+
 var desktopSetupSlot=make(chan struct{},1)
+
 func startDesktopSetup(d display)*desktopSetup{
- select{case desktopSetupSlot<-struct{}{}:default:return nil}
- setup:=&desktopSetup{d:d,ready:make(chan *C.DupStore),stop:make(chan struct{})}
+ return enqueueDesktopSetup(d, desktopSetupSlot, func(d display) *desktopDuplication {
+  return C.openDup(C.int(d.x), C.int(d.y), C.int(d.w), C.int(d.h))
+ }, func(dup *desktopDuplication) {
+  C.closeDup(dup)
+ })
+}
+
+// Serialize native D3D initialization across sessions, but do not reserve
+// the slot while an initialized session waits for its next capture credit.
+func enqueueDesktopSetup(d display, slot chan struct{}, open func(display) *desktopDuplication, dispose func(*desktopDuplication)) *desktopSetup {
+ select {
+ case slot <- struct{}{}:
+ default:
+  return nil
+ }
+ setup := &desktopSetup{d: d, ready: make(chan *desktopDuplication, 1), dispose: dispose}
  go func(){
-  defer func(){<-desktopSetupSlot}()
-  dup:=C.openDup(C.int(d.x),C.int(d.y),C.int(d.w),C.int(d.h))
-  select{case setup.ready<-dup:case <-setup.stop:C.closeDup(dup)}
+  defer func() { <-slot }()
+  dup := open(d)
+  setup.mu.Lock()
+  if !setup.canceled {
+   setup.ready <- dup
+   setup.mu.Unlock()
+   return
+  }
+  setup.mu.Unlock()
+  if dup != nil {
+   setup.dispose(dup)
+  }
  }()
  return setup
 }
+
+func (s *desktopSetup) cancel() {
+ s.mu.Lock()
+ s.canceled = true
+ var dup *desktopDuplication
+ select {
+ case dup = <-s.ready:
+ default:
+ }
+ s.mu.Unlock()
+ if dup != nil {
+  s.dispose(dup)
+ }
+}
+
 func(f *captureState)closeDup(){
  if f.dup!=nil{for i,v:=range nativeDupCounters(f.dup){f.dupCounters[i]+=v}}
  C.closeDup(f.dup);f.dup=nil;f.dupChecked=false;f.dupAttempts=0;f.dupProbeMisses=0;f.dupPixels=nil;f.dupBusy=0;f.dupPause=time.Time{}
 }
 func(f *captureState)releaseSurface(){
- if f.dupSetup!=nil{close(f.dupSetup.stop);f.dupSetup=nil}
+ if f.dupSetup!=nil{f.dupSetup.cancel();f.dupSetup=nil}
  f.closeDup();C.clearStore(&f.surface)
 }
 func(f *captureState)observeDup(r C.int){

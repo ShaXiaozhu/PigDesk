@@ -72,7 +72,12 @@ func TestHostedDup163(t *testing.T){
  name,_:=syscall.UTF16PtrFromString("PigDeskSyntheticCapture163")
  instance,_,_:=k.NewProc("GetModuleHandleW").Call(0)
  cursor,_,_:=u.NewProc("LoadCursorW").Call(0,32512)
+ setCursor := u.NewProc("SetCursor")
  wndProc:=syscall.NewCallback(func(hwnd,msg,wp,lp uintptr)uintptr{
+  if msg == 0x20 && cursor != 0 { // WM_SETCURSOR for the synthetic window.
+   setCursor.Call(cursor)
+   return 1
+  }
   if msg==0x14{return 1} // WM_ERASEBKGND: the paint covers the client area.
   if msg==0xf{
    var paint [16]uintptr;var rect [4]int32
@@ -98,6 +103,20 @@ func TestHostedDup163(t *testing.T){
  getCursorInfo := u.NewProc("GetCursorInfo")
  peekMessage := u.NewProc("PeekMessageW")
  dispatchMessage := u.NewProc("DispatchMessageW")
+ showCursor := u.NewProc("ShowCursor")
+ // Windows can start with a negative display count when a VM has no
+ // mouse installed. Balance all calls on this locked fixture thread.
+ visibleCalls, displayCount := 0, int32(-1)
+ for visibleCalls < 8 && displayCount < 0 {
+  count, _, _ := showCursor.Call(1)
+  displayCount = int32(count)
+  visibleCalls++
+ }
+ defer func() {
+  for i := 0; i < visibleCalls; i++ {
+   showCursor.Call(0)
+  }
+ }()
  var prior [2]int32
  savedCursor, _, _ := getCursorPos.Call(uintptr(unsafe.Pointer(&prior)))
  if savedCursor != 0 {
@@ -119,6 +138,7 @@ func TestHostedDup163(t *testing.T){
   position [2]int32
  }
  var cursorMoves, cursorMatches, cursorVisibleArrow, fixtureMessages int
+ var cursorInfoRead, cursorShowing, cursorSuppressed, cursorArrowHandle int
  if ok,_,_:=u.NewProc("SetWindowPos").Call(hwnd,^uintptr(0),0,0,0,0,0x0053);ok==0{t.Skip("cannot show hosted test window")}
  flush:=dwm.NewProc("DwmFlush")
  if err:=flush.Find();err!=nil{t.Skip("cannot synchronize hosted compositor")}
@@ -149,9 +169,20 @@ func TestHostedDup163(t *testing.T){
    cursorMatches++
   }
   cursorInfo.size = uint32(unsafe.Sizeof(cursorInfo))
-  if ok, _, _ := getCursorInfo.Call(uintptr(unsafe.Pointer(&cursorInfo))); ok != 0 &&
-   cursorInfo.flags&1 != 0 && cursor != 0 && cursorInfo.handle == cursor && cursorInfo.position == target {
-   cursorVisibleArrow++
+  if ok, _, _ := getCursorInfo.Call(uintptr(unsafe.Pointer(&cursorInfo))); ok != 0 {
+   cursorInfoRead++
+   if cursorInfo.flags&1 != 0 {
+    cursorShowing++
+   }
+   if cursorInfo.flags&2 != 0 {
+    cursorSuppressed++
+   }
+   if cursor != 0 && cursorInfo.handle == cursor {
+    cursorArrowHandle++
+    if cursorInfo.flags&1 != 0 && cursorInfo.position == target {
+     cursorVisibleArrow++
+    }
+   }
   }
   return c
  }
@@ -160,6 +191,8 @@ func TestHostedDup163(t *testing.T){
  defer func() {
   t.Logf("CAPTURE163 hosted cursor fixture frames=%d prior_cursor_readable=%t moves_accepted=%d positions_confirmed=%d visible_arrow_confirmed=%d window_messages_dispatched=%d",
    sequence, savedCursor != 0, cursorMoves, cursorMatches, cursorVisibleArrow, fixtureMessages)
+  t.Logf("CAPTURE163 hosted cursor visibility show_calls=%d display_count=%d info_read=%d showing=%d suppressed=%d arrow_handle=%d",
+   visibleCalls, displayCount, cursorInfoRead, cursorShowing, cursorSuppressed, cursorArrowHandle)
  }()
  exact:=func(c [3]byte)bool{
   for i:=0;i<len(raw);i+=4{if raw[i]!=c[0]||raw[i+1]!=c[1]||raw[i+2]!=c[2]||raw[i+3]!=255{return false}}
