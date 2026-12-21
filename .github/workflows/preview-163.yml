@@ -1,0 +1,109 @@
+name: PigDesk 0.1.163 test preview
+on:
+  push:
+    branches: [release/pigdesk-163-preview]
+    paths: [.github/workflows/preview-163.yml]
+permissions:
+  contents: read
+concurrency:
+  group: pigdesk-163-preview-8e12da8
+  cancel-in-progress: false
+env:
+  GH_REPO: ShaXiaozhu/PigDesk
+  SOURCE_SHA: 8e12da8524ec741e2b27cdf74d6ce73bf26973b6
+  TAG: pigdesk-v0.1.163-test.1
+  VERSION: 0.1.163
+  APK_SHA: 643a4f2a0c700a6485c8ce2bc343d49b6478e1c8e39df6b0644b513bf114e205
+  ZIP_SHA: d9bccd14af55f32708faa8023c1ef4dc3d9535b03af13f01be4315b78934c547
+jobs:
+  preview:
+    if: github.repository == 'ShaXiaozhu/PigDesk' && github.ref == 'refs/heads/release/pigdesk-163-preview' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the candidate and retrieve its build outputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/50770767140" |
+            jq -e --arg sha "$SOURCE_SHA" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/candidate-163.yml"' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/50770769632" |
+            jq -e --arg sha "$SOURCE_SHA" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/relay-lab.yml"' >/dev/null
+          gh api "repos/$GH_REPO/actions/artifacts/17424823173/zip" > android.zip
+          gh api "repos/$GH_REPO/actions/artifacts/17423848891/zip" > windows.zip
+          sha256sum -c <<'CHECKSUMS'
+          f1aac7f316abf23585afed441e4a748abf9901e5a7d33673885943d103ddbddc  android.zip
+          b0c5ec098805e5261992993ac938cdcb0cbeee6128dfa16be8f004ea89943086  windows.zip
+          CHECKSUMS
+          unzip -p android.zip PigDesk.apk.part > PigDesk.apk.part
+          unzip -p windows.zip PigDesk-windows-x64.zip.part > PigDesk-windows-x64.zip.part
+          gh api "repos/$GH_REPO/contents/tools/sign.py?ref=$SOURCE_SHA" -H 'Accept: application/vnd.github.raw+json' > sign.py
+          test "$(git hash-object sign.py)" = 937f308f8ba5914c3ed8fe254b641c115c1ea2b1
+          gh api "repos/$GH_REPO/contents/RELEASE_NOTES.md?ref=$SOURCE_SHA" -H 'Accept: application/vnd.github.raw+json' > RELEASE_NOTES.md
+          python3 - <<'PY'
+          from pathlib import Path
+          file = Path("RELEASE_NOTES.md")
+          text = file.read_text(encoding="utf8").replace(
+              "- 【候选版，未发布】本轮目标为实际操作到控制端整帧显示不超过 50ms。发布前必须完成相同画质的实体手机与电脑测试，任何实验室诊断结果不能代替实际显示验收。",
+              "- v0.1.163 真机测试预览。Android 和 Windows 构建及中继实验室测试已通过。国内跨运营商的操作到整帧显示 50 ms 目标仍待真机验证。请从本页手动下载安装。",
+          ).replace(
+              "- [Candidate, not released] The goal is at most 50 ms from actual input to full-frame display on the controller. Physical phone and PC tests at the same image quality are required before publication. Laboratory diagnostics do not substitute for physical display acceptance.",
+              "- v0.1.163 preview for physical device testing. Android and Windows builds and relay lab tests passed. The 50 ms input-to-full-frame-display target on Chinese cross-carrier networks still awaits physical testing. Download and install manually from this page.",
+          )
+          if "候选版，未发布" in text or "[Candidate, not released]" in text or text.count("50 ms") < 2:
+              raise SystemExit("Expected preview notes")
+          file.write_text(text, encoding="utf8")
+          PY
+      - name: Set up the existing signing tools
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/sign"
+          "$RUNNER_TEMP/sign/bin/pip" install --only-binary=:all: cryptography==45.0.7
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0"
+      - name: Apply the existing release signatures
+        env:
+          PIGDESK_SIGNING_SEED: ${{ secrets.PIGDESK_SIGNING_SEED }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/sign/bin/python" -I sign.py
+          grep -Fx 'Android SHA256: 78c3a8c79dc1a55c9cdfa487ad95f9b5f131a245d6852c46b562840d38c18707' release.md
+          sed -i 's/PigDesk-Asset-v1/PigDesk-Preview-Asset-v1/g' release.md
+      - name: Publish the preview after verifying both assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          id=$(gh api "repos/$GH_REPO/releases" -f tag_name="$TAG" -f target_commitish="$SOURCE_SHA" -f name='PigDesk v0.1.163 测试预览 / Test Preview 1' -F body=@release.md -F draft=true -F prerelease=true --jq .id)
+          [[ "$id" =~ ^[0-9]+$ ]]
+          echo "PREVIEW_ID=$id" >> "$GITHUB_ENV"
+          gh release upload "$TAG" signed/PigDesk.apk signed/PigDesk-windows-x64.zip
+          gh api "repos/$GH_REPO/releases/$id" > uploaded.json
+          jq -e --arg sha "$SOURCE_SHA" --arg tag "$TAG" --rawfile body release.md '
+            .draft and .prerelease and .target_commitish==$sha and .tag_name==$tag and
+            .body==$body and (.assets|length==2)' uploaded.json >/dev/null
+          for file in signed/*; do
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "$(basename "$file")" --arg digest "sha256:$digest" '
+              any(.assets[]; .name==$name and .digest==$digest and .state=="uploaded")' uploaded.json >/dev/null
+          done
+          gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -F prerelease=true > published.json
+          jq -e --arg sha "$SOURCE_SHA" --arg tag "$TAG" --rawfile body release.md '
+            (.draft|not) and .prerelease and .target_commitish==$sha and .tag_name==$tag and
+            .body==$body and (.assets|length==2)' published.json >/dev/null
+          jq -r .html_url published.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove this run's unpublished draft if publication fails
+        if: failure() && env.PREVIEW_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$PREVIEW_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$PREVIEW_ID" > final.json
+          if jq -e --arg sha "$SOURCE_SHA" --arg tag "$TAG" '
+            .draft and .target_commitish==$sha and .tag_name==$tag and .author.login=="github-actions[bot]"' final.json >/dev/null; then
+            gh api -X DELETE "repos/$GH_REPO/releases/$PREVIEW_ID"
+          fi
