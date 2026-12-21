@@ -132,6 +132,6 @@ func TestDamageRowsAB163(t *testing.T){
    }
   }
   for k:=range sums{sort.Slice(sums[k],func(i,j int)bool{return sums[k][i]<sums[k][j]})}
-  t.Logf("damage163 case=%s bounds=%v exact=true reps=%d baselineBlocksNs=%v candidateBlocksNs=%v medianPerFrameNs=%d/%d slowestBlockPerFrameNs=%d/%d",scene.name,want,reps,sums[0],sums[1],sums[0][blocks/2]/reps,sums[1][blocks/2]/reps,sums[0][blocks-1]/reps,sums[1][blocks-1]/reps)
+  t.Logf("damage163 case=%s bounds=%v exact=true reps=%d baselineBlocksNs=%v candidateBlocksNs=%v medianPerFrameNs=%d/%d slowestBlockPerFrameNs=%d/%d",scene.name,want,reps,sums[0],sums[1],sums[0][blocks/2]/int64(reps),sums[1][blocks/2]/int64(reps),sums[0][blocks-1]/int64(reps),sums[1][blocks-1]/int64(reps))
  }
 }
