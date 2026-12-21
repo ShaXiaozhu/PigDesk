@@ -51,3 +51,28 @@ func TestRelayDetour164(t *testing.T) {
         }
     }
 }
+
+func TestRelayRecoveryAfterStall164(t *testing.T) {
+    now := time.Unix(100,0)
+    var g linkGuard
+    g.configure(true,true,now)
+    sample:=func(ms,size int){
+        ack:=now.Add(time.Duration(ms)*time.Millisecond)
+        g.observe(now,ack,size)
+        now=ack.Add(100*time.Millisecond)
+    }
+    sample(6505,200000)
+    for i:=0;i<6;i++ { sample(675,512) }
+    if g.level!=4 { t.Fatal("cursor ACK relaxed guard") }
+    for _,ms:=range []int{510,560,610,660,710,760,810} { sample(ms,32768) }
+    if g.level!=4 { t.Fatal("growing queue relaxed guard") }
+    for _,want:=range []int{3,2,2} {
+        for _,ms:=range []int{675,689,682,673,677} { sample(ms,32768) }
+        if g.level!=want { t.Fatalf("got level %d, want %d",g.level,want) }
+    }
+    var w frameWindow
+    w.push(0,32768,true,now)
+    if g.drain(&w) { t.Fatal("stable relay still blocks on one 32 KiB frame") }
+    sample(3600,32768)
+    if g.level!=4 || !g.drain(&w) { t.Fatal("new stall must immediately restore the strict budget") }
+}

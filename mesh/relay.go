@@ -9,8 +9,28 @@ import (
 // ACK must not turn a timely ACK into a slow-link sample.
 type linkGuard struct{
  level,healthy int
+ steady relayRecovery
  changed time.Time
  enabled,relay bool
+}
+
+// An isolated multi-second stall used to lock a 500–800 ms relay in
+// its strictest mode even after substantial frames resumed a stable pace.
+type relayRecovery struct {
+ count int
+ minRTT, lastRTT time.Duration
+ lastACK time.Time
+}
+
+func (r *relayRecovery) sample(ack time.Time, elapsed time.Duration) bool {
+ if r.count==0 || ack.Sub(r.lastACK)>3*time.Second || !ack.After(r.lastACK) ||
+    elapsed>r.minRTT+60*time.Millisecond || elapsed>r.lastRTT+30*time.Millisecond {
+  *r=relayRecovery{minRTT:elapsed}
+ }
+ r.minRTT=min(r.minRTT,elapsed)
+ r.lastRTT,r.lastACK=elapsed,ack
+ r.count++
+ return r.count>=5
 }
 
 func(g *linkGuard) configure(enabled,relay bool,now time.Time){
@@ -18,11 +38,25 @@ func(g *linkGuard) configure(enabled,relay bool,now time.Time){
  if relay&&!g.relay&&g.level==0{
   g.level=2;g.changed=now;g.healthy=0
  }
+ if relay!=g.relay{g.steady=relayRecovery{}}
  g.enabled=true;g.relay=relay
 }
 func(g *linkGuard) observe(sent,ack time.Time,size int){
  if !g.enabled||ack.Before(sent)||ack.Before(g.changed){return}
  elapsed:=ack.Sub(sent)
+ // Recover one step at a time, never beyond the initial relay budget.
+ // Exclude ACKs for data already queued before the stall or last change.
+ if g.relay && g.level>2 && elapsed>450*time.Millisecond && elapsed<=800*time.Millisecond &&
+    !sent.Before(g.changed) && size>=16384 {
+  g.healthy=0
+  if g.steady.sample(ack,elapsed) && ack.Sub(g.changed)>=3*time.Second {
+   g.level--
+   g.changed=ack
+   g.steady=relayRecovery{}
+  }
+  return
+ }
+ g.steady=relayRecovery{}
  // The ACK includes network, serialization and decode time. One multi-
  // second stall is sufficient even when frames are several seconds apart.
  if elapsed>=900*time.Millisecond{
