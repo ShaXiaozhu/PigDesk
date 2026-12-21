@@ -1,0 +1,20 @@
+name: PigDesk 163 ARM64 exact decoder A/B
+on:
+  push:
+    branches: [test/relay-163-next]
+    paths: [mesh/ink.go, mesh/ink_groups163_test.go, .github/workflows/relay-arm64-163.yml]
+permissions:
+  contents: read
+jobs:
+  codec:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    env:
+      GOTOOLCHAIN: go1.25.5
+      PIGDESK_LAB: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compare pixel-exact production Go decoding on ARM64
+        run: go test -mod=mod -count=2 -v -run '^TestRelayInkGrouped(Columns|Timing)163$' ./mesh

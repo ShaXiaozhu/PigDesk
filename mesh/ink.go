@@ -217,6 +217,10 @@ func(s *inkDecodeScratch)release(){
 
 // Validate both input and output sizes before allocating or writing.
 func DecodeInk(data,dst []byte)bool{
+ return decodeInk(data,dst,true)
+}
+
+func decodeInk(data,dst []byte,groupedColumns bool)bool{
  if len(data)<11||len(data)>2097152{return false}
  w,h:=int(binary.BigEndian.Uint16(data[2:])),int(binary.BigEndian.Uint16(data[4:]))
  n:=w*h
@@ -248,9 +252,12 @@ func DecodeInk(data,dst []byte)bool{
   if !ok||len(colors)>2*n||len(colors)%3!=0{return false}
   scratch.masks=masks
  }else{masks,colors=b[:at],b[at:]}
+ count:=len(colors)/3
+ if planar&&(count<16384||binary.BigEndian.Uint16(data)==0){return false}
+ if groupedColumns&&columns&&w%8==0&&h%8==0&&n>=64*1024{
+  return decodeInkColumnGroups(masks,colors,dst,w,h,planar)
+ }
  if planar{
-  count:=len(colors)/3
-  if count<16384||binary.BigEndian.Uint16(data)==0{return false}
   return decodeInkPlanes(masks,colors,dst,w,h,columns,count,mask)
  }
  used:=0
@@ -281,6 +288,99 @@ func DecodeInk(data,dst []byte)bool{
   binary.LittleEndian.PutUint32(p,rgb)
  }
  return used==len(colors)
+}
+
+// Transpose one eight-by-eight tile of bits. The low byte starts as the
+// first column and ends as the first row. Color deltas stay in wire order.
+func transposeInkMask(tile uint64) uint64 {
+ exchange := (tile ^ (tile >> 7)) & 0x00aa00aa00aa00aa
+ tile ^= exchange ^ (exchange << 7)
+ exchange = (tile ^ (tile >> 14)) & 0x0000cccc0000cccc
+ tile ^= exchange ^ (exchange << 14)
+ exchange = (tile ^ (tile >> 28)) & 0x00000000f0f0f0f0
+ return tile ^ exchange ^ (exchange << 28)
+}
+
+func gatherInkRows(rows, columns []byte, start, stride, rowBytes int) {
+ for x := 0; x < rowBytes; x++ {
+  i := start + x*8*stride
+  c := columns[i:i+7*stride+1]
+  tile := uint64(c[0]) | uint64(c[stride])<<8 | uint64(c[2*stride])<<16 | uint64(c[3*stride])<<24 |
+   uint64(c[4*stride])<<32 | uint64(c[5*stride])<<40 | uint64(c[6*stride])<<48 | uint64(c[7*stride])<<56
+  tile = transposeInkMask(tile)
+  for y := 0; y < 8; y++ {
+   rows[x+y*rowBytes] = byte(tile)
+   tile >>= 8
+  }
+ }
+}
+
+func fillInkPixels8(pixels []byte, color uint32) {
+ pair := uint64(color) | uint64(color)<<32
+ binary.LittleEndian.PutUint64(pixels[0:8], pair)
+ binary.LittleEndian.PutUint64(pixels[8:16], pair)
+ binary.LittleEndian.PutUint64(pixels[16:24], pair)
+ binary.LittleEndian.PutUint64(pixels[24:32], pair)
+}
+
+// Decode both aligned column formats in eight-row groups, with only two
+// row-group buffers. Long runs of paper or unchanged color take four
+// contiguous writes per eight pixels. Mixed groups read the same delta
+// triplets in the same order as the general reader.
+func decodeInkColumnGroups(masks, colors, dst []byte, width, height int, planar bool) bool {
+ stride, rowBytes := height/8, width/8
+ maskSize := width * stride
+ backgrounds, changes := masks[3:3+maskSize], masks[3+maskSize:]
+ const maxWidth = 3840
+ var scratch [2 * maxWidth]byte
+ bgRows, changeRows := scratch[:width], scratch[width:2*width]
+ bg := uint32(masks[0]) | uint32(masks[1])<<8 | uint32(masks[2])<<16 | 0xff000000
+ rgb := uint32(0xff000000)
+ var r, g, b byte
+ used, count := 0, len(colors)/3
+ greenOffset, blueOffset := count, 2*count
+ for y := 0; y < stride; y++ {
+  gatherInkRows(bgRows, backgrounds, y, stride, rowBytes)
+  gatherInkRows(changeRows, changes, y, stride, rowBytes)
+  rows := dst[y*width*32 : (y+1)*width*32]
+  for group, paper := range bgRows {
+   pixels := rows[group*32 : (group+1)*32]
+   if paper == 0xff {
+    fillInkPixels8(pixels, bg)
+    continue
+   }
+   changed := changeRows[group] &^ paper
+   if paper|changed == 0 {
+    fillInkPixels8(pixels, rgb)
+    continue
+   }
+   for x := 0; x < 8; x++ {
+    value := bg
+    if paper&1 == 0 {
+     if changed&1 != 0 {
+      if used >= count {
+       return false
+      }
+      if planar {
+       r += colors[used]
+       g += colors[greenOffset+used]
+       b += colors[blueOffset+used]
+      } else {
+       delta := colors[3*used : 3*used+3]
+       r, g, b = r+delta[0], g+delta[1], b+delta[2]
+      }
+      used++
+      rgb = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+     }
+     value = rgb
+    }
+    binary.LittleEndian.PutUint32(pixels[x*4:x*4+4], value)
+    paper >>= 1
+    changed >>= 1
+   }
+  }
+ }
+ return used == count
 }
 
 // Read the negotiated planar RGB delta streams directly. The original

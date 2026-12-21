@@ -34,14 +34,16 @@ func TestRelayBandHistoryAfterWrite163(t *testing.T) {
 	lead := video.bands.pixels[:leadRows*video.width*4]
 
 	for _, tc := range []struct {
-		name    string
-		short   bool
-		staleAt int
+		name              string
+		short             bool
+		staleAt           int
+		sentBeforeDiscard int
 	}{
 		{name: "success"},
 		{name: "partial-first-write", short: true},
-		{name: "discard-before-first-write", staleAt: 1},
-		{name: "discard-after-first-write", staleAt: 2},
+		{name: "discard-before-first-encode", staleAt: 1},
+		{name: "discard-before-first-write", staleAt: 2},
+		{name: "discard-after-first-write", staleAt: 3, sentBeforeDiscard: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var relay relayWriter
@@ -57,7 +59,7 @@ func TestRelayBandHistoryAfterWrite163(t *testing.T) {
 				}
 				bands.rollback = func() {
 					rolledBack = true
-					if relay.history.next != tc.staleAt-1 || relay.spare.history.next != 0 {
+					if relay.history.next != tc.sentBeforeDiscard || relay.spare != nil && relay.spare.history.next != 0 {
 						t.Error("sent history not settled before capture rollback")
 					}
 				}
@@ -71,7 +73,7 @@ func TestRelayBandHistoryAfterWrite163(t *testing.T) {
 						t.Error("raw first-strip cache copy ran before write")
 					}
 					want := byte(21) // newly stored independent strip
-					if tc.staleAt == 1 {
+					if tc.staleAt != 0 && tc.sentBeforeDiscard == 0 {
 						want = 19
 					}
 					if len(data) < 5 || data[0] != want {
@@ -80,17 +82,20 @@ func TestRelayBandHistoryAfterWrite163(t *testing.T) {
 				},
 			}
 			total, err := relay.bands(sink, &videoWriter{}, p)
-			if tc.short || tc.staleAt == 1 {
+			if tc.short || tc.staleAt != 0 && tc.sentBeforeDiscard == 0 {
 				if tc.short && !errors.Is(err, io.ErrShortWrite) ||
-					tc.staleAt == 1 && (err != nil || !rolledBack || !bands.aborted) {
+					tc.staleAt != 0 && (err != nil || !rolledBack || !bands.aborted) {
 					t.Fatalf("incorrect partial/discard result: %v", err)
 				}
-				if total != 0 || relay.history.next != 0 || relay.spare.history.next != 0 {
+				if total != 0 || relay.history.next != 0 || relay.spare != nil && relay.spare.history.next != 0 {
 					t.Fatal("unsent encodings cached")
+				}
+				if tc.staleAt == 1 && (relay.spare != nil || bands.encode != 0) {
+					t.Fatal("obsolete capture started an encoder")
 				}
 				return
 			}
-			if tc.staleAt == 2 {
+			if tc.sentBeforeDiscard == 1 {
 				if err != nil || !rolledBack || !bands.aborted || total == 0 ||
 					total+5 != sink.payload.Len() || sink.payload.Bytes()[total] != 19 {
 					t.Fatalf("incorrect discard of a partially sent frame: %v", err)

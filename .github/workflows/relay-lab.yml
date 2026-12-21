@@ -35,7 +35,7 @@ jobs:
           go test -mod=mod -count=1 -v -run 'Test(Relay|EarlyProfile|Hosted|ScrollMatches|.*163$|DirectInputStream163/|MotionFIFO$)' ./mesh
       - name: Check band ownership under the race detector
         if: runner.os == 'Linux'
-        run: go test -mod=mod -race -count=1 -run '^TestRelay(InterruptedPipeline|Lossless|Palette|FlatRGB|BandReference|NarrowReference|TailLane(Wire|Ownership)163)$' ./mesh
+        run: go test -mod=mod -race -count=1 -run '^TestRelay(InterruptedPipeline|Lossless|Palette|FlatRGB|BandReference|NarrowReference|TailLane(Wire|Ownership)163|EarlyDiscardWire163|StripStoreWire163|BandHistoryAfterWrite163|InkGroupedColumns163)$' ./mesh
       - name: Check Windows capture setup ownership under the race detector
         if: runner.os == 'Windows'
         shell: bash

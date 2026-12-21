@@ -8,22 +8,21 @@ import "bytes"
 type stripStore struct{
  slots [24][]byte
  next int
- scratch []byte
 }
 func(s *stripStore)wrap(kind byte,data []byte)(byte,[]byte){
  if kind!=12&&kind!=13&&kind!=20||len(data)<128||len(data)>131072{return kind,data}
- for i,b:=range s.slots{
-  if len(b)==len(data)+1&&b[0]==kind&&bytes.Equal(b[1:],data){
-   return 21,[]byte{byte(i)}
+ for _,b:=range s.slots{
+  if len(b)==len(data)+2&&b[1]==kind&&bytes.Equal(b[2:],data){
+   return 21,b[:1]
   }
  }
  i:=s.next
  s.next=(i+1)%len(s.slots)
- b:=append(s.slots[i][:0],kind)
+ // The ordered writer finishes sending before the next wrap. Keep the
+ // slot's wire prefix in its own buffer and avoid copying the payload again.
+ b:=append(s.slots[i][:0],byte(i),kind)
  s.slots[i]=append(b,data...)
- s.scratch=append(s.scratch[:0],byte(i))
- s.scratch=append(s.scratch,s.slots[i]...)
- return 21,s.scratch
+ return 21,s.slots[i]
 }
 
 // One small ring per encoding lane. Reuse only complete independent

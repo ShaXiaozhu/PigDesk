@@ -52,9 +52,37 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
 }
 
 func(r *relayWriter)bandsWithLanes(c net.Conn,wire *videoWriter,p video,procs,maxLanes int)(int,error){
- img:=&image.RGBA{Pix:p.bands.pixels,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
  // Bound decoder work on tall displays. Avoid a one-row final image.
  rows:=max(96,((p.height+127)/128)*16)
+ // A smaller first packet can leave while the second lane encodes
+ // the remainder of the first two strips. Keep later boundaries intact.
+ first:=rows
+ // The rebalanced second strip can overlap both original damage bits.
+ // Retain canonical boundaries whenever either carries a patch.
+ if p.bands.lead&&rows>96&&rows<=240&&(!p.bands.reuse||p.bands.force||p.bands.dirty&3==0){
+  first=96
+  if p.bands.vertical&&rows<=192{first=80}
+  if p.bands.fastMasks&&rows>=128&&rows<=192{first=48}
+ }
+ stale:=func(end int)bool{
+  return end<p.height&&p.bands.stale!=nil&&p.bands.rollback!=nil&&
+   (p.bands.force||end*2<=p.height)&&p.bands.stale()
+ }
+ discard:=func(settle func())error{
+  // Send the marker in order immediately. Encoder lanes do not touch
+  // the writer, so their teardown can overlap this write.
+  if err:=wire.send(c,19,[]byte{1});err!=nil{return err}
+  if settle!=nil{settle()}
+  p.bands.rollback()
+  p.bands.aborted=true
+  return nil
+ }
+ // Catch input that arrived while this frame was still being captured.
+ // All encoders merge a final fragment shorter than 16 rows, so such a
+ // one-band frame remains ineligible for a discard.
+ if first+16<=p.height&&stale(first){return 0,discard(nil)}
+
+ img:=&image.RGBA{Pix:p.bands.pixels,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
  // Keep the first strip contending with at most one other encoder. Once
  // its bytes are written, add tail workers for independent ink frames.
  // Leave cached/revisit frames on the same two lanes to retain cache ownership.
@@ -94,17 +122,8 @@ func(r *relayWriter)bandsWithLanes(c net.Conn,wire *videoWriter,p video,procs,ma
  }
  // All encoder jobs have joined on every return. The final records can
  // wait until their actual writes, and the capture remains pinned here.
- defer func(){join();flushHistory()}()
- // A smaller first packet can leave while the second lane encodes
- // the remainder of the first two strips. Keep later boundaries intact.
- first:=rows
- // The rebalanced second strip can overlap both original damage bits.
- // Retain canonical boundaries whenever either carries a patch.
- if p.bands.lead&&rows>96&&rows<=240&&(!p.bands.reuse||p.bands.force||p.bands.dirty&3==0){
-  first=96
-  if p.bands.vertical&&rows<=192{first=80}
-  if p.bands.fastMasks&&rows>=128&&rows<=192{first=48}
- }
+ settle:=func(){join();flushHistory()}
+ defer settle()
  launch:=func(i,y int){
   height:=rows
   if y==first{height=2*rows-first}
@@ -137,17 +156,7 @@ func(r *relayWriter)bandsWithLanes(c net.Conn,wire *videoWriter,p video,procs,ma
   err:=band.err
   // Stop only at a packet boundary and join the other encoder before
   // restoring the capture reference. The discarded frame earns no credit.
-  if err==nil&&more&&p.bands.stale!=nil&&p.bands.rollback!=nil&&
-      (p.bands.force||band.end*2<=p.height)&&p.bands.stale(){
-   join()
-   // If cancelled before the first strip, flush its staged tag(s) with
-   // the discard marker in the same stream order as standalone packets.
-   if err:=wire.send(c,19,[]byte{1});err!=nil{return total,err}
-   flushHistory()
-   p.bands.rollback()
-   p.bands.aborted=true
-   return total,nil
-  }
+  if err==nil&&stale(band.end){return total,discard(settle)}
   kind,data:=band.kind,band.data
   if err==nil&&p.bands.revisit&&!p.bands.force{kind,data=r.store.wrap(kind,data)}
   if err==nil{err=r.sendBand(c,wire,kind,data)}
