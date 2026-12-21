@@ -146,12 +146,13 @@ jobs:
           for i in {1..100}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
           adb shell getprop ro.product.cpu.abilist
           app=io.github.shaxiaozhu.pigdesk.directory
-          adb install old.apk
+          adb install --abi arm64-v8a old.apk
           adb shell dumpsys package "$app" > before.txt
           grep 'versionName=0.1.165' before.txt
-          adb install -r signed/PigDesk.apk
+          adb install -r --abi arm64-v8a signed/PigDesk.apk
           adb shell dumpsys package "$app" > after.txt
           grep 'versionName=0.1.167' after.txt
+          grep primaryCpuAbi after.txt
           echo 'UPGRADE167 Android package replacement passed'
           adb shell am start -W -n "$app/io.github.shaxiaozhu.pigdesk.MainActivity"
           sleep 10
