@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
       - name: Loopback stream, exact cache and route ownership regressions
         shell: bash
-        run: go test -mod=mod -count=1 -v -run '^Test(Relay(BandHistoryAfterWrite163|ReturnToPage|InterruptedPipeline|Bands|BandReference|NarrowReference|ProbeCache163|PathCommandOwner163|LineSessionCooldown163|SlowBaselineFirstPass163|DeferredSlowFallback163|PeerRelay162)|SelectedPath)$' ./mesh
+        run: go test -mod=mod -count=1 -v -run '^Test(Relay(BandHistoryAfterWrite163|ReturnToPage|InterruptedPipeline|Bands|BandReference|NarrowReference|ProbeCache163|PathCommandOwner163|LineSessionCooldown163|SlowBaselineFirstPass163|DeferredSlowFallback163|PeerRelay162)|SelectedPath|DamageRows(Exact|AB)163)$' ./mesh
       - name: Check encoder and route ownership under the race detector
         if: runner.os == 'Linux'
         run: go test -mod=mod -race -count=1 -run '^Test(Relay(BandHistoryAfterWrite163|ReturnToPage|InterruptedPipeline|ProbeCache163|PathCommandOwner163|LineSessionCooldown163)|SelectedPath)$' ./mesh
