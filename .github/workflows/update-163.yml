@@ -1,0 +1,107 @@
+name: PigDesk 0.1.163 in-app test update
+on:
+  push:
+    branches: [release/pigdesk-163-preview]
+    paths: [.github/workflows/update-163.yml]
+permissions:
+  contents: read
+concurrency:
+  group: pigdesk-163-in-app-test-update
+  cancel-in-progress: false
+env:
+  GH_REPO: ShaXiaozhu/PigDesk
+  SOURCE_SHA: 8e12da8524ec741e2b27cdf74d6ce73bf26973b6
+  PREVIEW_TAG: pigdesk-v0.1.163-test.1
+  TAG: pigdesk-v0.1.163
+  APK_DIGEST: 09224c750e35434155bc62f1bc370b64abaf736a1dad2c0da098c111aa81bc07
+  ZIP_DIGEST: 955e520df0f6099ba4cc135bc07516dfa42d5aebdddf69efba9aa236399a14da
+jobs:
+  publish:
+    if: github.repository == 'ShaXiaozhu/PigDesk' && github.ref == 'refs/heads/release/pigdesk-163-preview' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check and reuse the published signed packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$PREVIEW_TAG" --jq .object.sha)" == "$SOURCE_SHA" ]]
+          gh api "repos/$GH_REPO/releases/491090037" > preview.json
+          jq -e --arg sha "$SOURCE_SHA" --arg tag "$PREVIEW_TAG" '
+            (.draft|not) and .prerelease and .target_commitish==$sha and .tag_name==$tag and (.assets|length==2)
+          ' preview.json >/dev/null
+          gh release download "$PREVIEW_TAG" --pattern PigDesk.apk --pattern PigDesk-windows-x64.zip --dir packages
+          sha256sum -c <<DIGESTS
+          $APK_DIGEST  packages/PigDesk.apk
+          $ZIP_DIGEST  packages/PigDesk-windows-x64.zip
+          DIGESTS
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          note = json.loads(Path("preview.json").read_text(encoding="utf8"))["body"]
+          zh = "请从本页手动下载安装。"
+          en = "Download and install manually from this page."
+          assert note.count(zh) == note.count(en) == 1
+          assert note.count("PigDesk-Preview-Asset-v1 ") == 2
+          signature = re.search(r"^PigDesk-Windows-Ed25519: ([A-Za-z0-9+/]{86}==)$", note, re.M)
+          assert signature is not None
+          android = "78c3a8c79dc1a55c9cdfa487ad95f9b5f131a245d6852c46b562840d38c18707"
+          assert f"Android SHA256: {android}" in note
+          assets = (("PigDesk.apk", "APK_DIGEST", "-"), ("PigDesk-windows-x64.zip", "ZIP_DIGEST", signature[1]))
+          for name, var, proof in assets:
+              size = (Path("packages") / name).stat().st_size
+              assert f"PigDesk-Preview-Asset-v1 0.1.163 {name} {size} {os.environ[var]} {proof}" in note
+          note = note.replace(zh, "旧版 Android 和 Windows 客户端可通过「检查更新」下载安装，也可从本页手动下载。")
+          note = note.replace(en, "Use Check for Updates in an older Android or Windows client to install this build, or download from this page.")
+          note = note.replace("PigDesk-Preview-Asset-v1 ", "PigDesk-Asset-v1 ")
+          Path("release.md").write_text(note, encoding="utf8")
+          PY
+      - name: Publish the test release for in-app updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" |
+            jq -e --arg ref "refs/tags/$TAG" 'all(.[]; .ref!=$ref)' >/dev/null
+          id=$(gh api "repos/$GH_REPO/releases" -f tag_name="$TAG" -f target_commitish="$SOURCE_SHA" -f name='PigDesk v0.1.163 测试版 / Test Release' -F body=@release.md -F draft=true -F prerelease=true --jq .id)
+          [[ "$id" =~ ^[0-9]+$ ]]
+          echo "RELEASE_ID=$id" >> "$GITHUB_ENV"
+          gh release upload "$TAG" packages/PigDesk.apk packages/PigDesk-windows-x64.zip
+          gh api "repos/$GH_REPO/releases/$id" > uploaded.json
+          jq -e --arg sha "$SOURCE_SHA" --arg tag "$TAG" --rawfile note release.md '
+            .draft and .prerelease and .target_commitish==$sha and .tag_name==$tag and .body==$note and (.assets|length==2)
+          ' uploaded.json >/dev/null
+          for file in packages/*; do
+            size=$(stat -c %s "$file")
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "$(basename "$file")" --arg digest "sha256:$digest" --argjson size "$size" '
+              any(.assets[]; .name==$name and .state=="uploaded" and .digest==$digest and .size==$size)
+            ' uploaded.json >/dev/null
+          done
+          gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -F prerelease=true > published.json
+          jq -e --slurpfile previous uploaded.json '
+            (.draft|not) and .prerelease and .tag_name==$previous[0].tag_name and
+            .target_commitish==$previous[0].target_commitish and .body==$previous[0].body and
+            ([.assets[]|{id,name,state,digest,size}]|sort_by(.id))==
+            ([$previous[0].assets[]|{id,name,state,digest,size}]|sort_by(.id))
+          ' published.json >/dev/null
+          jq -r .html_url published.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean up this run's unpublished draft on failure
+        if: failure() && env.RELEASE_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$RELEASE_ID" > final.json
+          if jq -e --arg sha "$SOURCE_SHA" --arg tag "$TAG" '
+            .draft and .target_commitish==$sha and .tag_name==$tag and .author.login=="github-actions[bot]"
+          ' final.json >/dev/null; then
+            gh api -X DELETE "repos/$GH_REPO/releases/$RELEASE_ID"
+          fi
