@@ -60,9 +60,9 @@ func(r *relayWriter)bandsWithLanes(c net.Conn,wire *videoWriter,p video,procs,ma
  // Leave cached/revisit frames on the same two lanes to retain cache ownership.
  if r.spare==nil{r.spare=&relayWriter{}}
  count:=2
- if maxLanes==4&&procs>=4&&p.screenPNG&&p.bands.ink&&(p.bands.force||!p.bands.reuse&&!p.bands.revisit)&&3*rows+16<=p.height{
-  count=4
-  for i:=range r.tail{
+ if maxLanes>=3&&procs>=4&&p.screenPNG&&p.bands.ink&&(p.bands.force||!p.bands.reuse&&!p.bands.revisit)&&3*rows+16<=p.height{
+  count=min(maxLanes,4)
+  for i:=range count-2{
    if r.tail[i]==nil{r.tail[i]=&relayWriter{}}
   }
  }
