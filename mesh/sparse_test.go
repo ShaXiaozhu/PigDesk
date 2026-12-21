@@ -45,11 +45,13 @@ func TestRelaySparse(t *testing.T){
 func TestRelaySuperseded(t *testing.T){
  p:=editorVideo()
  p.bands.force=true
- checks,restored:=0,0
- p.bands.stale=func()bool{checks++;return checks==2}
+ restored:=0
+ var sink wireSink
+ // Simulate a new input after the first actual write, independently of
+ // how many opportunities the sender has to observe it.
+ p.bands.stale=func()bool{return sink.calls>0}
  p.bands.rollback=func(){restored++}
  var writer relayWriter
- var sink wireSink
  size,e:=writer.bands(&sink,&videoWriter{},p)
  if e!=nil||!p.bands.aborted||restored!=1||size<4||sink.payload.Len()!=size+5||!bytes.Equal(sink.payload.Bytes()[size:],[]byte{19,0,0,1,1}){t.Fatal(size,restored,e)}
  t.Logf("superseded frame stopped at %d bytes",size)
