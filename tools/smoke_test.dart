@@ -1,4 +1,5 @@
-import 'dart:io' show zlib;
+import 'dart:io' show zlib,Directory,File;
+import 'package:crypto/crypto.dart' show sha256;
 import 'dart:convert' show base64Decode;
 import 'dart:async' show Completer,StreamController,StreamIterator;
 import 'package:flutter/foundation.dart' show compute;
@@ -52,6 +53,51 @@ class _CopyPacketBaseline{
  Future<void> close()=>it.cancel();
 }
 void main(){
+ test('update races package bytes and cancels slow and failed sources',()async{
+   final dir=await Directory.systemTemp.createTemp();
+   addTearDown(()=>dir.delete(recursive:true));
+   final file=File('${dir.path}/test.apk');
+   final bytes=Uint8List(300000)..last=42;
+   final slow=StreamController<List<int>>();
+   var lost=false,opens=0;
+   final progress=<double>[];
+   await downloadFastestUpdate([
+     ()=>UpdateSource(()async=>slow.stream,(){lost=true;if(!slow.isClosed)slow.close();}),
+     ()=>UpdateSource(()async=>throw StateError('offline'),(){}),
+     ()=>UpdateSource(()async{
+       opens++;
+       return Stream.fromIterable([bytes.sublist(0,262144),bytes.sublist(262144)]);
+     },(){}),
+   ],file,bytes.length,sha256.convert(bytes).toString(),progress.add);
+   expect(lost,isTrue);
+   expect(opens,1);
+   expect(progress.last,1);
+   expect(await file.readAsBytes(),bytes);
+ });
+ test('update replaces failed partial or corrupt winner before install',()async{
+   final dir=await Directory.systemTemp.createTemp();
+   addTearDown(()=>dir.delete(recursive:true));
+   final file=File('${dir.path}/test.zip');
+   final bytes=Uint8List(300000)..last=11;
+   for(final bad in [Uint8List(262144),Uint8List(300000),Uint8List(300001)]){
+     int attempts=0;
+     await downloadFastestUpdate([
+       ()=>UpdateSource(()async=>Stream.value(bad),(){}),
+       ()=>UpdateSource(()async{
+         attempts++;
+         await Future<void>.delayed(const Duration(milliseconds:25));
+         return Stream.value(bytes);
+       },(){}),
+     ],file,bytes.length,sha256.convert(bytes).toString(),(_){});
+     expect(attempts,bad.length>bytes.length?1:2);
+     expect(await file.readAsBytes(),bytes);
+   }
+   await expectLater(downloadFastestUpdate([
+     ()=>UpdateSource(()async=>Stream.value(Uint8List(bytes.length)),(){}),
+   ],file,bytes.length,sha256.convert(bytes).toString(),(_){}),throwsStateError);
+   expect(await file.exists(),isFalse);
+ });
+
  test('elapsed refresh timeout is not a decode, paint or lifecycle stall',(){
    bool stalled({bool complete=false,bool waiting=true,int us=18000000,bool foreground=true})=>
      relayReceiveStall(complete:complete,waiting:waiting,wireWaitUs:us,foreground:foreground);

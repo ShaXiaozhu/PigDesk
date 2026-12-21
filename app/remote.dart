@@ -147,7 +147,11 @@ int timedBandProgress(int before,int after,int height,int bytes,int elapsedUs){
   if(after==0||after>=height||bytes<8192||bytes>384*1024||elapsedUs<=0||elapsedUs>240000)return 0;
   final early=before*5<height*2&&after*5>=height*2&&bytes>=16384;
   final compact=before*100<height*65&&after*100>=height*65&&bytes>=8192&&bytes<49152;
-  if(!early&&!compact)return 0;
+  // At high RTT, the 40% sample may leave too much unsent data and
+  // the untimed 55% sample can expire in transit. Give the existing
+  // single-use credit gate one more measured, bounded tail observation.
+  final tail=before*5<height*4&&after*5>=height*4&&bytes>=49152&&elapsedUs<=160000;
+  if(!early&&!compact&&!tail)return 0;
   return (bytes~/2048)<<8|((elapsedUs+3999)~/4000);
 }
 
@@ -754,6 +758,19 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
     pendingRouteUntil=clock.elapsedMilliseconds+30000;
   }
   int lastPair=0,lastPairAt=-4000;
+  Timer? trialPoll;
+  void pollRoute(){
+    final status=_bridge?.read();
+    if(status==null){trialPoll?.cancel();trialPoll=null;return;}
+    lineTick(status);
+    if(status['Comparing']==true && status['Route']=='Relay' && frameCapable &&
+        WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed){
+      trialPoll??=Timer.periodic(const Duration(milliseconds:100),(_)=>pollRoute());
+    }else{
+      trialPoll?.cancel();
+      trialPoll=null;
+    }
+  }
   void lineTick(Map<String,dynamic> s){
     final now=clock.elapsedMilliseconds;
     final peerRelay=s['PeerRelayed']==true;
@@ -1077,7 +1094,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
       config.custom=true;config.w=_prefs['width']!;config.h=_prefs['height']!;config.fps=_prefs['fps']!;
     }
   }
-  @override void dispose(){WidgetsBinding.instance.removeObserver(this);probeTimeout?.cancel();if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();arrow.dispose();hw.close();softwareDecoder.close();ping?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
+  @override void dispose(){WidgetsBinding.instance.removeObserver(this);probeTimeout?.cancel();if(full)fullscreen(false);moveTimer?.cancel();clearPreview?.cancel();pointerPreview.dispose();arrow.dispose();hw.close();softwareDecoder.close();ping?.cancel();trialPoll?.cancel();transform.dispose();_play(null);ime.removeListener(imeEdit);ime.dispose();imeFocus.dispose();keys.dispose();socket?.destroy();layers.dispose();super.dispose();}
   Future<void> run()async{
     final strips=RelayStrips();
     RelayRgbaFrame? fused;
@@ -1102,8 +1119,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
       if(!mounted)return;
       ready=true;
       ping=Timer.periodic(const Duration(milliseconds:500),(t){
-        final s=_bridge?.read();
-        if(s!=null)lineTick(s);
+        if(trialPoll==null)pollRoute();
         if(t.tick%4==0)syncOptions();
       });
       void validatePacket(int kind,int length){
@@ -1397,7 +1413,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
     finally{
       fused?.dispose();
       strips.dispose();softwareDecoder.close();
-      if(mounted){saveClip();if(full)fullscreen(false);}hw.close();ping?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;unawaited(packets?.close());
+      if(mounted){saveClip();if(full)fullscreen(false);}hw.close();ping?.cancel();trialPoll?.cancel();if(mounted)_play(null);socket?.destroy();ready=false;unawaited(packets?.close());
       if(mounted){layers.discardBands();setState((){picture=null;});}
     }
   }

@@ -232,49 +232,133 @@ Future<_Result> _checkSources(bool encrypted)async{
   return answer;
 }
 
-Future<void> _download(HttpClient client, _Release v, File file, void Function(double) progress) async {
-  Future<HttpClientResponse> open(bool direct)async{
-    final uri=direct?Uri.parse('$pigReleases/download/pigdesk-v${v.version}/$_asset')
-      :Uri.https('api.github.com','/repos/$_repo/releases/assets/${v.id}');
-    final req=await client.getUrl(uri);
+// Each route owns its socket. Race actual package bytes and keep the
+// winning connection open, including when the web feed has no API ID.
+class UpdateSource {
+  final Future<Stream<List<int>>> Function() open;
+  final void Function() close;
+  UpdateSource(this.open,this.close);
+}
+
+Future<Stream<List<int>>> _openAsset(HttpClient client,_Release v,bool api) async {
+  final uri=api
+      ? Uri.https('api.github.com','/repos/$_repo/releases/assets/${v.id}')
+      : Uri.parse('$pigReleases/download/pigdesk-v${v.version}/$_asset');
+  Future<HttpClientResponse> request(Uri url) async {
+    final req=await client.getUrl(url);
     req.followRedirects=false;
     req.headers.set('Accept','application/octet-stream');
     return req.close();
   }
-  HttpClientResponse response;
-  try{
-    response=await open(true).timeout(const Duration(seconds:15));
-    if(response.statusCode!=302&&response.statusCode!=200)throw const HttpException('download');
-  }catch(_){
-    if(v.id==0)rethrow;
-    response=await open(false);
-  }
-  if (response.statusCode == 302) {
-    final uri = Uri.parse(response.headers.value(HttpHeaders.locationHeader)!);
-    if (!pigAssetHost(uri)) throw StateError('redirect');
+  var response=await request(uri);
+  if(response.statusCode==302){
+    final target=Uri.parse(response.headers.value(HttpHeaders.locationHeader)!);
+    if(!pigAssetHost(target))throw StateError('redirect');
     await response.drain<void>();
-    final next = await client.getUrl(uri);
-    next.followRedirects = false;
-    response = await next.close();
+    response=await request(target);
   }
-  if (response.statusCode != 200) throw StateError('http');
-  var received = 0;
-  var percent = -1;
-  final sink = file.openWrite();
-  try {
-    await sink.addStream(response.timeout(const Duration(seconds:45)).map((chunk) {
-      received += chunk.length;
-      if (received > v.size) throw StateError('size');
-      if (received*100~/v.size != percent) {
-        percent = received*100~/v.size;
-        progress(received/v.size);
+  if(response.statusCode!=200 || response.contentLength>=0 && response.contentLength!=v.size){
+    throw const HttpException('invalid package response');
+  }
+  return response;
+}
+
+UpdateSource _source(_Release release,bool encrypted,{bool api=false,InternetAddressType? family}){
+  HttpClient? active;
+  bool closed=false;
+  return UpdateSource(()async{
+    final client=await _client(encrypted);
+    if(closed){client.close(force:true);throw StateError('cancelled');}
+    active=client;
+    if(family!=null){
+      client.connectionFactory=(uri,proxy,port)async{
+        if(proxy!=null)throw const HttpException('use configured proxy');
+        if(uri.scheme!='https'||uri.port!=443||!updateHostAllowed(uri.host))throw StateError('update host');
+        final addresses=await InternetAddress.lookup(uri.host,type:family);
+        if(closed||addresses.isEmpty)throw const SocketException('unavailable');
+        return Socket.startConnect(addresses.first,443);
+      };
+    }
+    return _openAsset(client,release,api);
+  },(){
+    closed=true;
+    active?.close(force:true);
+  });
+}
+
+Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File file,
+    int size,String digest,void Function(double) progress) async {
+  final remaining=routes.toList();
+  final deadline=Stopwatch()..start();
+  const limit=Duration(minutes:15);
+  while(remaining.isNotEmpty && deadline.elapsed<limit){
+    final sources=remaining.map((factory)=>factory()).toList();
+    final winner=Completer<int>();
+    final finished=Completer<void>();
+    var pending=sources.length;
+    Future<void> attempt(int index)async{
+      final source=sources[index];
+      StreamIterator<List<int>>? reader;
+      bool selected=false;
+      try{
+        final stream=await source.open().timeout(const Duration(seconds:15));
+        if(winner.isCompleted)return;
+        final input=StreamIterator(stream);
+        reader=input;
+        final prefix=BytesBuilder(copy:true);
+        final trial=Stopwatch()..start();
+        while(prefix.length<256*1024 && prefix.length<size){
+          if(!await input.moveNext().timeout(const Duration(seconds:12)))throw StateError('truncated');
+          if(winner.isCompleted)return;
+          if(prefix.length+input.current.length>size)throw StateError('size');
+          prefix.add(input.current);
+          if(trial.elapsed>const Duration(seconds:30))throw TimeoutException('sample');
+        }
+        if(winner.isCompleted)return;
+        selected=true;
+        winner.complete(index);
+        for(int i=0;i<sources.length;i++){
+          if(i!=index)sources[i].close();
+        }
+        final output=await file.open(mode:FileMode.write);
+        try{
+          int received=prefix.length;
+          await output.writeFrom(prefix.takeBytes());
+          progress(received/size);
+          while(await input.moveNext().timeout(const Duration(seconds:12))){
+            final chunk=input.current;
+            final previous=received;
+            received+=chunk.length;
+            if(received>size||deadline.elapsed>=limit)throw StateError('size or deadline');
+            await output.writeFrom(chunk);
+            if(received*100~/size!=previous*100~/size)progress(received/size);
+          }
+          if(received!=size)throw StateError('incomplete');
+        }finally{await output.close();}
+        if((await sha256.bind(file.openRead()).first).toString()!=digest)throw StateError('checksum');
+        finished.complete();
+      }catch(e,stack){
+        if(selected)finished.completeError(e,stack);
+      }finally{
+        source.close();
+        if(--pending==0&&!winner.isCompleted)winner.complete(-1);
+        try{await reader?.cancel();}catch(_){}
       }
-      return chunk;
-    }));
-  } finally { await sink.close(); }
-  if (received != v.size || (await sha256.bind(file.openRead()).first).toString() != v.digest) {
-    throw StateError('checksum');
+    }
+    for(int i=0;i<sources.length;i++){unawaited(attempt(i));}
+    final index=await winner.future;
+    if(index<0)break;
+    try{
+      await finished.future;
+      return;
+    }catch(_){
+      if(await file.exists())await file.delete();
+      remaining.removeAt(index);
+      if(remaining.isEmpty)rethrow;
+      progress(0);
+    }
   }
+  throw const HttpException('download unavailable');
 }
 
 bool _checked = false, _showing = false;
@@ -302,15 +386,19 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
         });
         Future<void> install(_Release release) async {
           change(() { busy = true; status = Msg.preparing.text; });
-          final client = await _client(encrypted);
           try {
             final dir = Directory('${(await getTemporaryDirectory()).path}/pig-updates');
             await dir.create(recursive:true);
             final file = cached ?? File('${dir.path}/${release.version}-$_asset');
             if (cached == null) {
-              await _download(client,release,file,(p) {
+              await downloadFastestUpdate([
+                ()=>_source(release,encrypted),
+                if(release.id>0)()=>_source(release,encrypted,api:true),
+                if(!encrypted)()=>_source(release,false,family:InternetAddressType.IPv4),
+                if(!encrypted)()=>_source(release,false,family:InternetAddressType.IPv6),
+              ],file,release.size,release.digest,(p) {
                 if (ctx.mounted) change(() {progress=p;status=Msg.downloading.fmt((p*100).floor());});
-              }).timeout(const Duration(minutes:15));
+              });
               cached = file;
             }
             if (!ctx.mounted) return;
@@ -333,7 +421,6 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
             status = cached == null ? Msg.downloadError.text : Msg.installError.text;
             cached = null;
           } finally {
-            client.close(force:true);
             if (ctx.mounted) change(() {busy=false;progress=null;});
           }
         }

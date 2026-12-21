@@ -7,6 +7,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ test('late progress crosses 80 percent once with bounded measured time',(){
+   expect(timedBandProgress(720,864,1080,196608,144000),(96<<8)|36);
+   expect(timedBandProgress(864,1008,1080,215040,150000),0);
+   expect(timedBandProgress(720,864,1080,196608,160001),0);
+   expect(timedBandProgress(720,864,1080,48000,80000),0);
+ });
  testWidgets('pointer size and hotspots survive viewer zoom and pan',(tester)async{
    await tester.pumpWidget(MaterialApp(home:fixture()));
    final dynamic remote=tester.state(find.byType(fixture().runtimeType));

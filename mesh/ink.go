@@ -433,7 +433,13 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
   src:=img.Pix[lo:hi]
   // Keep the cheap unchanged-strip marker ahead of a cache lookup.
   clean:=f.reuse&&len(f.prior)==len(img.Pix)&&f.dirty&(1<<uint(y/rows))==0
-  if len(src)<=1536*1024&&(!clean||!bytes.Equal(src,f.prior[lo:hi])){
+  // Reuse the exact comparison here. Falling through would sample the
+  // strip and then scan it a second time before sending the same marker.
+  if clean && bytes.Equal(src,f.prior[lo:hi]){
+   height:=end-y
+   return encodedBand{end:end,kind:15,data:[]byte{byte(y>>8),byte(y),byte(height>>8),byte(height)},started:start,finished:time.Now()}
+  }
+  if len(src)<=1536*1024{
    if kind,data:=r.history.lookup(src,y,p.width,p.quality);kind!=0{
     return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
    }
