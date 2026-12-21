@@ -144,7 +144,7 @@ Future<InternetAddress> _resolveVia(String host,String server)async{
   }finally{dns.close(force:true);}
 }
 Future<HttpClient> _client(bool encrypted)async{
-  final client=HttpClient()..userAgent='PigDesk/$pigVersion'..connectionTimeout=const Duration(seconds:7);
+  final client=HttpClient()..userAgent='PigDesk/$pigVersion'..connectionTimeout=const Duration(seconds:15);
   if(Platform.isAndroid&&!encrypted){
     try{
       final proxy=await const MethodChannel('pigdesk/update').invokeMethod<String>('proxy').timeout(const Duration(seconds:2));
@@ -190,6 +190,7 @@ Future<_Result> _query({bool encrypted=false}){
 
 Future<_Result> _checkSources(bool encrypted)async{
   final result=Completer<_Result>();
+  _Result? current;
   final reasons=<String>[];
   final clients=<HttpClient>{};
   Future<void> attempt(bool web,bool native)async{
@@ -206,9 +207,14 @@ Future<_Result> _checkSources(bool encrypted)async{
         client=await _client(encrypted);
         if(result.isCompleted)return;
         clients.add(client);
-        value=await _read(client,web).timeout(Duration(seconds:encrypted?14:8));
+        value=await _read(client,web).timeout(Duration(seconds:encrypted?20:15));
       }
-      if(!result.isCompleted)result.complete(value);
+      // A cached up-to-date page must not suppress a newer API response.
+      if(value.release==null){
+        current=value;
+      }else if(!result.isCompleted){
+        result.complete(value);
+      }
     }catch(e){
       final reason='$host · '+_failure(e);
       if(!reasons.contains(reason))reasons.add(reason);
@@ -221,10 +227,11 @@ Future<_Result> _checkSources(bool encrypted)async{
     // Use different stacks concurrently. Only try the opposite pairing after failure.
     final android=Platform.isAndroid&&!encrypted;
     await Future.wait([attempt(false,android),attempt(true,false)]);
-    if(!result.isCompleted&&android){
-      await Future.wait([attempt(false,false),attempt(true,true)]);
+    if(!result.isCompleted&&current==null){
+      await Future<void>.delayed(const Duration(milliseconds:600));
+      await Future.wait([attempt(false,false),attempt(true,android)]);
     }
-    if(!result.isCompleted)result.complete(_Result(reasons.join('\n'),null,true));
+    if(!result.isCompleted)result.complete(current??_Result(reasons.join('\n'),null,true));
   }
   unawaited(run());
   final answer=await result.future;
@@ -296,12 +303,28 @@ UpdateSource _source(_Release release,bool encrypted,{bool api=false,InternetAdd
   });
 }
 
+List<UpdateSource Function()> _routes(_Release release,bool encrypted)=>[
+                ()=>_source(release,encrypted),
+                ()=>_source(release,encrypted,api:true),
+                if(!encrypted)()=>_source(release,false,family:InternetAddressType.IPv4),
+                if(!encrypted)()=>_source(release,false,family:InternetAddressType.IPv6),
+              ];
+
 Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File file,
     int size,String digest,void Function(double) progress) async {
-  final remaining=routes.toList();
+  // Race the official URL and API only. Family overrides are independent
+  // recovery attempts, so they never crowd out a slow system connection.
+  final remaining=routes.take(2).toList();
+  final recovery=[...routes.skip(2),...routes.take(2)];
+  Object? failure;
   final deadline=Stopwatch()..start();
   const limit=Duration(minutes:15);
-  while(remaining.isNotEmpty && deadline.elapsed<limit){
+  while((remaining.isNotEmpty||recovery.isNotEmpty)&&deadline.elapsed<limit){
+    if(remaining.isEmpty){
+      progress(0);
+      remaining.add(recovery.removeAt(0));
+    }
+    final racing=remaining.length>1;
     final sources=remaining.map((factory)=>factory()).toList();
     final winner=Completer<int>();
     final finished=Completer<void>();
@@ -311,18 +334,19 @@ Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File fil
       StreamIterator<List<int>>? reader;
       bool selected=false;
       try{
-        final stream=await source.open().timeout(const Duration(seconds:15));
+        final stream=await source.open().timeout(Duration(seconds:racing?20:60));
         if(winner.isCompleted)return;
         final input=StreamIterator(stream);
         reader=input;
         final prefix=BytesBuilder(copy:true);
         final trial=Stopwatch()..start();
-        while(prefix.length<256*1024 && prefix.length<size){
-          if(!await input.moveNext().timeout(const Duration(seconds:12)))throw StateError('truncated');
+        while(prefix.length<(racing?65536:1) && prefix.length<size){
+          if(!await input.moveNext().timeout(const Duration(seconds:45)))throw StateError('truncated');
           if(winner.isCompleted)return;
           if(prefix.length+input.current.length>size)throw StateError('size');
           prefix.add(input.current);
-          if(trial.elapsed>const Duration(seconds:30))throw TimeoutException('sample');
+          if(deadline.elapsed>=limit)throw TimeoutException('download');
+          if(prefix.length>0&&trial.elapsed>=const Duration(seconds:3))break;
         }
         if(winner.isCompleted)return;
         selected=true;
@@ -335,7 +359,7 @@ Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File fil
           int received=prefix.length;
           await output.writeFrom(prefix.takeBytes());
           progress(received/size);
-          while(await input.moveNext().timeout(const Duration(seconds:12))){
+          while(await input.moveNext().timeout(const Duration(seconds:45))){
             final chunk=input.current;
             final previous=received;
             received+=chunk.length;
@@ -348,6 +372,7 @@ Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File fil
         if((await sha256.bind(file.openRead()).first).toString()!=digest)throw StateError('checksum');
         finished.complete();
       }catch(e,stack){
+        failure=e;
         if(selected)finished.completeError(e,stack);
       }finally{
         source.close();
@@ -357,18 +382,19 @@ Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File fil
     }
     for(int i=0;i<sources.length;i++){unawaited(attempt(i));}
     final index=await winner.future;
-    if(index<0)break;
+    if(index<0){remaining.clear();continue;}
     try{
       await finished.future;
       return;
-    }catch(_){
+    }catch(e){
       if(await file.exists())await file.delete();
+      if(e is FileSystemException)rethrow;
+      failure=e;
       remaining.removeAt(index);
-      if(remaining.isEmpty)rethrow;
-      progress(0);
+      if(remaining.isNotEmpty)progress(0);
     }
   }
-  throw const HttpException('download unavailable');
+  throw failure??const HttpException('download unavailable');
 }
 
 bool _checked = false, _showing = false;
@@ -401,12 +427,7 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
             await dir.create(recursive:true);
             final file = cached ?? File('${dir.path}/${release.version}-$_asset');
             if (cached == null) {
-              await downloadFastestUpdate([
-                ()=>_source(release,encrypted),
-                ()=>_source(release,encrypted,api:true),
-                if(!encrypted)()=>_source(release,false,family:InternetAddressType.IPv4),
-                if(!encrypted)()=>_source(release,false,family:InternetAddressType.IPv6),
-              ],file,release.size,release.digest,(p) {
+              await downloadFastestUpdate(_routes(release,encrypted),file,release.size,release.digest,(p) {
                 if (ctx.mounted) change(() {progress=p==0?null:p;
                   status=p==0?Msg.retryDownload.text:Msg.downloading.fmt((p*100).floor());});
               });
@@ -428,8 +449,11 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
               await Process.start(helper.path,['apply',...args],mode:ProcessStartMode.detached,workingDirectory:temp.path);
               exit(0);
             }
-          } catch (_) {
-            status = cached == null ? Msg.downloadError.text : Msg.installError.text;
+          } catch (e) {
+            status = cached != null ? Msg.installError.text :
+                e is FileSystemException ? Msg.updateStorage.text :
+                e is StateError && e.message=='checksum' ? Msg.updateHash.text :
+                Msg.downloadError.text+' ('+_failure(e)+')';
             cached = null;
           } finally {
             if (ctx.mounted) change(() {busy=false;progress=null;});
@@ -440,7 +464,7 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
           content: Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Text(Msg.current.fmt(pigVersion)), const SizedBox(height:12),
             if (!waiting) Text(s.data?.message ?? Msg.checkFailed.text),
-            if(!waiting&&s.data?.failed==true)...[
+            if(!waiting&&(s.data?.failed==true||(!busy&&status.isNotEmpty&&cached==null)))...[
               TextButton(onPressed:busy?null:()async{
                 try{if(await launchUrl(Uri.parse(pigReleases),mode:LaunchMode.externalApplication))return;}catch(_){}
                 if(ctx.mounted)change(()=>status=pigReleases);

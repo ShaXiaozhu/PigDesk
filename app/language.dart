@@ -241,6 +241,8 @@ enum Msg {
   validating("正在验证安装包…", "正在驗證安裝套件…", "Verifying package…"),
   confirm("请在系统窗口确认安装。", "請在系統視窗確認安裝。", "Confirm installation in the system dialog."),
   permission("请允许安装此来源的应用，返回后点「继续安装」。", "請允許此來源安裝應用程式，返回後點選「繼續安裝」。", "Allow installs from this source, then return and select Continue installation."),
+  updateStorage("无法写入安装包，请检查磁盘空间和权限。","無法寫入安裝包，請檢查磁碟空間和權限。","Cannot save update. Check free space and permissions."),
+  updateHash("安装包校验不符，已阻止安装。","安裝包校驗不符，已阻止安裝。","Package checksum mismatch. Installation blocked."),
   downloadError("下载或校验失败，请检查网络后重试。", "下載或驗證失敗，請檢查網路後重試。", "Download or verification failed. Check your network and try again."),
   installError("安装失败，请检查签名、磁盘空间和安装权限。", "安裝失敗，請檢查簽章、磁碟空間及安裝權限。", "Installation failed. Check the signature, disk space and permissions."),
   checkTitle("PigDesk · 检查更新", "PigDesk · 檢查更新", "PigDesk · Updates"),

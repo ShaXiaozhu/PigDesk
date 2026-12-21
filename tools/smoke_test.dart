@@ -63,7 +63,7 @@ void main(){
    final progress=<double>[];
    await downloadFastestUpdate([
      ()=>UpdateSource(()async=>slow.stream,(){lost=true;if(!slow.isClosed)slow.close();}),
-     ()=>UpdateSource(()async=>throw StateError('offline'),(){}),
+
      ()=>UpdateSource(()async{
        opens++;
        return Stream.fromIterable([bytes.sublist(0,262144),bytes.sublist(262144)]);
@@ -96,6 +96,48 @@ void main(){
      ()=>UpdateSource(()async=>Stream.value(Uint8List(bytes.length)),(){}),
    ],file,bytes.length,sha256.convert(bytes).toString(),(_){}),throwsStateError);
    expect(await file.exists(),isFalse);
+ });
+
+ test('update retries a failed race serially and accepts a slow stream',()async{
+   final dir=await Directory.systemTemp.createTemp();
+   addTearDown(()=>dir.delete(recursive:true));
+   final file=File('${dir.path}/package');
+   final bytes=Uint8List(100000)..last=42;
+   final order=<int>[];
+   Stream<List<int>> slow()async*{
+     yield bytes.sublist(0,1);
+     await Future<void>.delayed(const Duration(seconds:13));
+     yield bytes.sublist(1);
+   }
+   await downloadFastestUpdate([
+     for(int i=0;i<3;i++) ()=>UpdateSource(()async{
+       order.add(i);
+       if(order.length<4)throw StateError('offline');
+       return slow();
+     },(){}),
+   ],file,bytes.length,sha256.convert(bytes).toString(),(_){});
+   expect(order,[0,1,2,0]);
+   expect(await file.readAsBytes(),bytes);
+ });
+ test('update switches after winner disconnects mid-transfer',()async{
+   final dir=await Directory.systemTemp.createTemp();
+   addTearDown(()=>dir.delete(recursive:true));
+   final file=File('${dir.path}/package');
+   final bytes=Uint8List(300000)..last=9;
+   Stream<List<int>> broken()async*{
+     yield bytes.sublist(0,80000);
+     throw StateError('disconnect');
+   }
+   final events=<double>[];
+   await downloadFastestUpdate([
+     ()=>UpdateSource(()async=>broken(),(){}),
+     ()=>UpdateSource(()async{
+       await Future<void>.delayed(const Duration(milliseconds:50));
+       return Stream.value(bytes);
+     },(){}),
+   ],file,bytes.length,sha256.convert(bytes).toString(),events.add);
+   expect(events,contains(0.0));
+   expect(await file.readAsBytes(),bytes);
  });
 
  test('elapsed refresh timeout is not a decode, paint or lifecycle stall',(){
