@@ -1,0 +1,121 @@
+name: PigDesk 163 carrier-to-official-DERP diagnostic
+on:
+  push:
+    branches: [test/relay-163-carriers]
+    paths: [.github/workflows/relay-carriers-163.yml]
+permissions:
+  contents: read
+jobs:
+  carrier-probes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compare the same mainland public probes against official regional nodes
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures
+          import json
+          import re
+          import time
+          import urllib.error
+          import urllib.request
+
+          MAP = 'https://login.tailscale.com/derpmap/default'
+          API = 'https://api.globalping.io/v1/measurements'
+          REGIONS = ('hkg', 'tok', 'osa', 'sin', 'lax', 'nyc')
+          CARRIERS = (9808, 4134)
+          HOSTNAME = re.compile(r'derp[a-z0-9-]+[.]tailscale[.]com')
+          MEASUREMENT = re.compile(r'[a-zA-Z0-9_-]{8,64}')
+
+          def json_request(url, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              request = urllib.request.Request(url, data=data, headers={
+                  'Accept': 'application/json', 'Content-Type': 'application/json',
+                  'User-Agent': 'PigDesk-hosted-carrier-diagnostic/1',
+              })
+              with urllib.request.urlopen(request, timeout=8) as response:
+                  return json.load(response)
+
+          def probe(host, locations):
+              document = json_request(API, {
+                  'type': 'http', 'target': host, 'locations': locations,
+                  'measurementOptions': {'protocol': 'HTTPS', 'port': 443,
+                                         'request': {'method': 'GET', 'path': '/derp/latency-check'}},
+              })
+              identifier = document.get('id', '')
+              if not MEASUREMENT.fullmatch(identifier):
+                  raise ValueError('invalid measurement identifier')
+              deadline = time.monotonic() + 33
+              while time.monotonic() < deadline:
+                  time.sleep(2)
+                  result = json_request(f'{API}/{identifier}')
+                  if result.get('status') == 'finished':
+                      return identifier, result.get('results', [])
+              raise TimeoutError('measurement deadline')
+
+          def report(region, host, trial, results):
+              totals = {asn: 0 for asn in CARRIERS}
+              topology = []
+              for sample in results:
+                  location = sample.get('probe', {})
+                  asn = location.get('asn')
+                  if location.get('country') != 'CN' or asn not in totals:
+                      continue
+                  city = location.get('city', '')
+                  topology.append((asn, city))
+                  result = sample.get('result', {})
+                  status = result.get('status')
+                  http = result.get('statusCode')
+                  times = result.get('timings', {})
+                  valid = status == 'finished' and http in (200, 204) and isinstance(times.get('tcp'), int) and times['tcp'] > 0
+                  totals[asn] += int(valid)
+                  measured = {k: times.get(k) for k in ('tcp', 'tls', 'firstByte', 'total')} if valid else {}
+                  print(json.dumps({'region': region, 'host': host, 'trial': trial,
+                                    'asn': asn, 'city': city, 'status': status,
+                                    'http': http, 'timingsMs': measured}, ensure_ascii=False))
+              if not all(totals.values()):
+                  print('Incomplete carrier coverage', region, trial, totals)
+              return topology
+
+          hosts = {}
+          for region in json_request(MAP)['Regions'].values():
+              code = region.get('RegionCode')
+              if code not in REGIONS or region.get('Avoid') or region.get('NoMeasureNoHome'):
+                  continue
+              nodes = sorted(n['HostName'] for n in region.get('Nodes', [])
+                             if HOSTNAME.fullmatch(n.get('HostName', '')) and not n.get('STUNOnly')
+                             and not n.get('InsecureForTests') and n.get('DERPPort', 443) in (0, 443))
+              if nodes:
+                  hosts[code] = nodes[0]
+          print('Official regions available:', ', '.join(code for code in REGIONS if code in hosts))
+          print('Scope: anonymous HTTPS measurements only; no PigDesk session or physical display.')
+          if 'hkg' not in hosts:
+              raise SystemExit('Official Hong Kong node not available')
+
+          locations = [{'country': 'CN', 'asn': asn, 'limit': 2} for asn in CARRIERS]
+          try:
+              anchor, results = probe(hosts['hkg'], locations)
+          except urllib.error.HTTPError as error:
+              raise SystemExit(f'Anchor measurement returned HTTP {error.code}') from None
+          anchor_topology = report('hkg', hosts['hkg'], 0, results)
+          if sorted({asn for asn, _ in anchor_topology}) != sorted(CARRIERS):
+              raise SystemExit('One or both mainland ASNs had no published probe in the anchor measurement')
+
+          cases = [(trial, code, hosts[code]) for trial in (1, 2) for code in REGIONS if code in hosts]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+              futures = [pool.submit(probe, host, anchor) for _, _, host in cases]
+              for (trial, code, host), future in zip(cases, futures):
+                  try:
+                      _, results = future.result()
+                  except (OSError, ValueError) as error:
+                      detail = error.code if isinstance(error, urllib.error.HTTPError) else type(error).__name__
+                      print('Probe unavailable', trial, code, detail)
+                      continue
+                  current_topology = [(s.get('probe', {}).get('asn'), s.get('probe', {}).get('city', ''))
+                                      for s in results if s.get('probe', {}).get('country') == 'CN'
+                                      and s.get('probe', {}).get('asn') in CARRIERS]
+                  if current_topology != anchor_topology:
+                      print('Different reporting probe order or coverage', trial, code)
+                      continue
+                  report(code, host, trial, results)
+          PY
