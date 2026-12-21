@@ -429,6 +429,7 @@ type captureState struct{
  dupDisplay display
  dupRetry,dupPause time.Time
  dupChecked,lastFast bool
+ diagnosticDup bool
  dupBusy int
  dupAttempts,dupProbeMisses int
  dupCounters [14]uint32
@@ -555,7 +556,10 @@ func(f *captureState)readPixels(p video,raw []byte)bool{
   if p.cursor!=nil{*p.cursor=[5]byte{}}
   return C.screen(&f.surface,(*C.uchar)(&raw[0]),C.int(p.x),C.int(p.y),C.int(p.w),C.int(p.h),C.int(p.width),C.int(p.height),hide,arrow)!=0
  }
- eligible:=desktopDupEligible(p)
+ // A previously matching DXGI image can lag a later desktop repaint.
+ // Keep production capture authoritative through GDI while the hosted
+ // fixture checks DXGI freshness on a separate capture state.
+ eligible:=f.diagnosticDup&&desktopDupEligible(p)
  if f.dupSetup!=nil{
   select{
   case result:=<-f.dupSetup.ready:
