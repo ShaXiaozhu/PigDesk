@@ -1332,7 +1332,12 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
             meter.rtt=rtt;
             // Detect queueing even when the first byte is late but the remaining bands arrive quickly.
             if(frameCapable&&lineTicket==0&&rtt>=180){
-              if(++slowReplies>=3){slowReplies=0;scheduleRouteCheck();}
+              // Start an idle comparison on the first severely delayed session
+              // reply corroborated by a slow relay probe. Keep the ordinary
+              // three-reply filter for isolated queueing spikes.
+              final pathMs=_bridge?.read()?['PathMS'];
+              final detour=rtt>=500&&pathMs is int&&pathMs>=300;
+              if(detour||++slowReplies>=3){slowReplies=0;scheduleRouteCheck();}
             }else{slowReplies=0;}
             if(listen&&data[1]<=3)soundStatus=data[1];
           }
@@ -1501,6 +1506,26 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
     batchOps((){for(final unit in text.codeUnits){send(6,unit);}});
     }finally{typing=false;if(mounted)focusRemote();}
   }
+  // The viewer moves the desktop anchor. Cancel its scale only around
+  // the glyph hotspot so zoom and pan preserve the remote click position.
+  Widget fixedPointer(ValueNotifier<Offset?> position,BoxConstraints size,Offset hotspot,Widget glyph){
+    return IgnorePointer(child:ValueListenableBuilder<Offset?>(
+      valueListenable:position,
+      child:glyph,
+      builder:(_,point,child){
+        if(point==null)return const SizedBox.shrink();
+        return Stack(clipBehavior:Clip.none,children:[
+          Positioned(left:point.dx*size.maxWidth-hotspot.dx,top:point.dy*size.maxHeight-hotspot.dy,
+            child:ValueListenableBuilder<Matrix4>(
+              valueListenable:transform,
+              child:child,
+              builder:(_,matrix,icon)=>Transform.scale(
+                scale:1/matrix.getMaxScaleOnAxis(),alignment:Alignment.topLeft,origin:hotspot,child:icon),
+            )),
+        ]);
+      },
+    ));
+  }
   Widget desktop(ui.Image? img)=>Center(child:AspectRatio(aspectRatio:textureShown&&hw.id!=null&&hw.visible?hw.width/hw.height:img!.width/img.height,
     child:LayoutBuilder(builder:(context,size){
       Offset norm(Offset p)=>Offset(p.dx/size.maxWidth,p.dy/size.maxHeight);
@@ -1604,17 +1629,13 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
         onPointerCancel:(_)=>cancelGesture(),
         child:Stack(fit:StackFit.expand,children:[
           textureShown&&hw.id!=null&&hw.visible?Texture(textureId:hw.id!):RepaintBoundary(child:CustomPaint(painter:_DesktopPainter(layers),willChange:true)),
-          IgnorePointer(child:ValueListenableBuilder<Offset?>(valueListenable:arrow,
-            builder:(_,pos,child)=>pos==null||config.hide?const SizedBox.shrink():Stack(children:[
-              Positioned(left:pos.dx*size.maxWidth-1,top:pos.dy*size.maxHeight-1,
-                child:const CustomPaint(size:ui.Size(16,22),painter:_ArrowPaint()))
-            ]))),
-          if(mobileIme)IgnorePointer(child:ValueListenableBuilder<Offset?>(valueListenable:pointerPreview,
-            builder:(_,pos,child)=>pos==null?const SizedBox.shrink():Stack(children:[
-              Positioned(left:pos.dx*size.maxWidth-8,top:pos.dy*size.maxHeight-8,
-                child:Container(width:16,height:16,decoration:BoxDecoration(shape:BoxShape.circle,
-                  border:Border.all(color:Colors.cyanAccent,width:2),boxShadow:const [BoxShadow(color:Colors.black38,blurRadius:2)])))
-            ])))
+          if(!config.hide)fixedPointer(arrow,size,const Offset(1,1),
+            const CustomPaint(key:ValueKey('remote-arrow'),size:ui.Size(16,22),painter:_ArrowPaint())),
+          if(mobileIme)fixedPointer(pointerPreview,size,const Offset(8,8),
+            Container(key:const ValueKey('touch-ring'),width:16,height:16,
+              decoration:BoxDecoration(shape:BoxShape.circle,
+                border:Border.all(color:Colors.cyanAccent,width:2),
+                boxShadow:const [BoxShadow(color:Colors.black38,blurRadius:2)])))
         ]));
     })));
   @override Widget build(BuildContext context){

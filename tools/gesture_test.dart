@@ -7,6 +7,30 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ testWidgets('pointer size and hotspots survive viewer zoom and pan',(tester)async{
+   await tester.pumpWidget(MaterialApp(home:fixture()));
+   final dynamic remote=tester.state(find.byType(fixture().runtimeType));
+   remote.arrow.value=const Offset(.5,.5);
+   remote.pointerPreview.value=const Offset(.5,.5);
+   final viewer=find.byType(InteractiveViewer);
+   final view=tester.widget<InteractiveViewer>(viewer).transformationController!;
+   final center=tester.getCenter(viewer)-tester.getTopLeft(viewer);
+   for(final scale in [1.0,2.5,5.0,1.0]){
+     final shift=scale==1?Offset.zero:const Offset(23,-18);
+     final delta=center*(1-scale)+shift;
+     view.value=Matrix4.identity()..translate(delta.dx,delta.dy)..scale(scale);
+     await tester.pump();
+     void check(String key,Offset hotspot,Offset extent){
+       final RenderBox box=tester.renderObject(find.byKey(ValueKey(key)));
+       final origin=box.localToGlobal(Offset.zero);
+       expect(box.localToGlobal(hotspot),offsetMoreOrLessEquals(tester.getCenter(viewer)+shift));
+       expect(box.localToGlobal(extent)-origin,offsetMoreOrLessEquals(extent));
+     }
+     check('remote-arrow',const Offset(1,1),const Offset(16,22));
+     check('touch-ring',const Offset(8,8),const Offset(16,16));
+   }
+   await tester.pumpWidget(const SizedBox.shrink());
+ });
  test('adaptive probe intervals back off for large or slow frames',(){
    expect(relayTrialPause(48,58683),1000);
    expect(relayTrialPause(450,58683),1800);

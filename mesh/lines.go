@@ -607,7 +607,11 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
   if recovering&&betterRecoveredRoute(bestWorst,best,ms,cost)||!recovering&&betterMeasuredRoute(baseline,bestWorst,best,ms,cost){best,bestWorst,winner=cost,ms,c}
   return ms>0
  }
- var pairedLater []int
+ // On a long detour, test one promising shared relay early. Otherwise
+ // every first-pass trial can keep sending input through the same slow
+ // peer region. HTTPS times only order trials, never select a winner.
+ var alternateModes []deferredTrial
+ sharedTrialUsed:=false
  for index,l:=range rows{
   if ctx.Err()!=nil||tried>=limit{break}
   if l.Code==home&&!pairHome||l.ID==previous.id&&!pairHome{continue}
@@ -618,20 +622,21 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
   if !relay{break}
   tried++
   if variants&&l.Code!=home&&peerHome!=""&&l.Code!=peerHome{
-   // Start with the controller's independent home. If that mode is not
-   // fastest, a subsequent shared home tests the other direction too.
-   // The automatic budget is shared across distinct regions. A slow
-   // independent mode must not immediately spend another 24 seconds
-   // (plus path settling) on its paired mode before other regions get
-   // a first trial. Do not mark an unfinished region as totally failed.
-   try(index,homeChoice{l.ID,false},!policy.automatic,true)
-   if policy.automatic{pairedLater=append(pairedLater,index);continue}
+   sharedFirst:=policy.automatic&&!sharedTrialUsed&&baseline>=500&&
+    !asia(peerHome)&&asia(l.Code)&&pairable(l)&&l.ID>0&&l.ID<=999&&
+    l.MS>0&&l.MS<=180
+   if sharedFirst{sharedTrialUsed=true}
+   try(index,homeChoice{l.ID,sharedFirst},!policy.automatic,true)
+   if policy.automatic{
+    alternateModes=append(alternateModes,deferredTrial{index,homeChoice{l.ID,!sharedFirst}})
+    continue
+   }
   }
   try(index,homeChoice{l.ID,true},true,true)
  }
- for _,index:=range pairedLater{
+ for _,trial:=range alternateModes{
   if ctx.Err()!=nil{break}
-  try(index,homeChoice{rows[index].ID,true},true,true)
+  try(trial.index,trial.choice,true,true)
  }
  // Give each distinct region a short first trial before allowing a
  // slow fallback to hold a full ticket window. A miss did not prove
