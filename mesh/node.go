@@ -211,8 +211,8 @@ func (n *Node) run(){
    // UDP relay, independent of the peer's DERP registration.
    peerHome,peerRelayed:=peerRouteInfo(st,id)
    resetPref:=n.setPeerRouteLocked(peerHome,peerRelayed)||n.releaseDirectPreferenceLocked()
+   if resetPref{n.lineLocked(-4)}
    n.mu.Unlock()
-   if resetPref{n.Line(-4)}
    if !enabled || receiving!=self { stopInbound() }
    if enabled && receiving=="" {
     listener,e:=s.Listen("tcp",":"+port)

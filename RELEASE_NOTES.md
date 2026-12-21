@@ -16,6 +16,8 @@
 - 已编码的非条带画面与前置光标、布局和关联标签合并写入，保持独立光标、条带首包和消息顺序；接收器直接读取完整网络缓冲区，只有跨块时才复制。
 - 未验证成功的 DXGI 路径采用有界探测退避，GDI 采集正常运行，已验证 GPU 路径不受影响；差异检测先精确比较完整前缀和后缀，保持原始像素和变化边界。
 - 持续超过 50ms 且低于 350ms 的有效 DERP 往返延迟可触发有界周期性直连探测，沿用共享冷却，不扰动健康低延迟路由和对等 UDP 中继；往返延迟不等于画面显示延迟。
+- 最近测过且节点地图完全一致时，自动选路可复用同会话内的 HTTPS 排序，提前开始整帧比较。线路仍由整帧结果决定。过期线路任务无法修改新会话的选路状态。
+- 已编码条带先写入网络，再保存可供复用的原始像素和编码结果，减少发送首块前的内存复制。
 - 增加同画面多次试验、独立端点诊断和完整显示验收记录；要求候选包的外部校验值，并提供独立 OS 窗口的整帧验收画面。不降低画质，不使用 Oracle VPS，不产生未经授权的费用。
 
 ## English
@@ -36,4 +38,6 @@
 - Batch already-encoded non-banded images with preceding cursor, layout and correlation markers while preserving independent cursor updates, band first-packet handling and message order. Read contiguous receive buffers directly; copy only fragmented fields.
 - Pace probes of unverified DXGI paths with bounded backoff while continuing GDI capture; verified GPU paths are unaffected. Compare complete unchanged prefixes and suffixes during damage scanning while preserving original pixels and exact damage bounds.
 - Sustained valid DERP RTT above 50ms and below 350ms permits bounded periodic direct discovery under the existing shared cooldown; healthy low-latency routes and peer UDP relays are not subjected to periodic retries. RTT is not physical-display latency.
+- Begin full-frame route comparison sooner by reusing recent HTTPS ordering within the same session when the relay map is unchanged. Full-frame results still determine the route. Expired path workers cannot modify route selection in a new session.
+- Write encoded strips before copying their original pixels and encoded data into the reuse cache, reducing memory copying before the first strip is sent.
 - Add repeated same-scene trials, independent endpoint diagnostics and full-display acceptance records; require externally supplied candidate package digests and provide full-frame fixtures in distinct OS windows. No image-quality reduction, Oracle VPS usage or unauthorized charges.

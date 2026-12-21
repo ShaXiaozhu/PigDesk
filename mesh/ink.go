@@ -338,7 +338,7 @@ func(r *relayWriter)encodeBand(img *image.RGBA,p video,y,rows int)encodedBand{
     return encodedBand{end:end,kind:kind,data:data,started:start,finished:time.Now()}
    }
    b:=r.freshBand(img,p,y,rows)
-   r.history.remember(src,y,p.width,p.quality,b)
+   b.historyPixels,b.historyY=src,y
    b.started=start;b.finished=time.Now()
    return b
   }

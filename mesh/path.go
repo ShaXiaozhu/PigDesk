@@ -92,7 +92,7 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
    wait,renew:=search.step(time.Now(),sample,e,wait)
    if refresh||renew{n.refreshLinks(ctx,search.fallBack)}
    // A recent endpoint refresh must not suppress actual route selection.
-   if refresh{n.Line(-3)}
+   if refresh{n.pathLine(ctx,seq,epoch,id,-3)}
    timer:=time.NewTimer(wait)
   waiting:
    for{
@@ -104,7 +104,7 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
      timer.Stop()
      health=pathHealth{}
      search=directSearch{}
-     n.Line(-4)
+     n.pathLine(ctx,seq,epoch,id,-4)
      n.refreshLinks(ctx,true)
      break waiting
     case <-timer.C:break waiting
@@ -114,6 +114,18 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
  }()
  return stop
 }
+
+// A network refresh can complete after the selected connection changes.
+// Check ownership and queue the command together under the node lock.
+func (n *Node) pathLine(ctx context.Context, seq, epoch uint64, id string, cmd int) bool {
+ n.mu.Lock()
+ defer n.mu.Unlock()
+ if ctx.Err()!=nil || n.pathSeq!=seq || n.epoch!=epoch || n.info.Selected!=id {
+  return false
+ }
+ return n.lineLocked(cmd)
+}
+
 func pathInterval(direct bool,attempts int)time.Duration{
  if direct{return 15*time.Second}
  return [...]time.Duration{time.Second,2*time.Second,5*time.Second,12*time.Second,20*time.Second}[min(attempts,4)]

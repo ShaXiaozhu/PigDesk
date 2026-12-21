@@ -36,6 +36,45 @@ func TestSelectedPath(t *testing.T){
  select{case <-done:case <-time.After(time.Second):t.Fatal("probe leaked")}
  if pathInterval(false,0)!=time.Second||pathInterval(false,30)!=20*time.Second||pathInterval(true,0)!=15*time.Second{t.Fatal("cadence")}
 }
+
+func TestRelayPathCommandOwner163(t *testing.T) {
+ current := make(chan int, 1)
+ n := &Node{epoch: 8, pathSeq: 2, lineCmd: current, info: Info{Selected: "pc", Route: "Relay"}}
+ cancelled, stop := context.WithCancel(context.Background())
+ stop()
+ cases := []struct {
+  name string
+  ctx context.Context
+  seq, epoch uint64
+  selected string
+ }{
+  {"old sequence", context.Background(), 1, 8, "pc"},
+  {"old epoch", context.Background(), 2, 7, "pc"},
+  {"old peer", context.Background(), 2, 8, "old"},
+  {"closed path", cancelled, 2, 8, "pc"},
+ }
+ for _, tc := range cases {
+  t.Run(tc.name, func(t *testing.T) {
+   for _, cmd := range []int{-3, -4} {
+    if n.pathLine(tc.ctx, tc.seq, tc.epoch, tc.selected, cmd) {
+     t.Fatal("old path dispatched a route command", cmd)
+    }
+   }
+   if len(current)!=0 || n.info.LineBusy || n.lineResetPending {
+    t.Fatal("replacement route state changed")
+   }
+  })
+ }
+ if !n.pathLine(context.Background(), 2, 8, "pc", -3) ||
+  len(current)!=1 || <-current != -3 || n.info.LineNotice!="scan" {
+  t.Fatal("current path cannot start an automatic comparison")
+ }
+ if !n.pathLine(context.Background(), 2, 8, "pc", -4) ||
+  len(current)!=1 || <-current != -4 || !n.lineResetPending {
+  t.Fatal("current path cannot clear a stale route preference")
+ }
+}
+
 func TestScatteredAtlas(t *testing.T){
  const w,h=959,539
  now:=make([]byte,w*h*4)

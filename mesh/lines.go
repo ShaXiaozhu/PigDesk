@@ -4,6 +4,7 @@ import (
  "context"
  "io"
  "net/http"
+ "reflect"
  "regexp"
  "sort"
  "strconv"
@@ -208,6 +209,42 @@ func rankLines(rows []RelayLine){
   return a>0&&(b<=0||a<b)
  })
 }
+
+// Reuse only successful HTTPS measurements from the same session and map.
+// They order candidates. The current session still measures complete
+// frames before changing the retained route.
+type relayProbeCache struct {
+ at time.Time
+ derpMap *tailcfg.DERPMap
+ measured map[int]int
+}
+
+func (c *relayProbeCache) remember(now time.Time, dm *tailcfg.DERPMap, rows []RelayLine) {
+ measured := make(map[int]int)
+ for _, line := range rows {
+  if line.MS > 0 {
+   measured[line.ID] = line.MS
+  }
+ }
+ *c = relayProbeCache{}
+ if len(measured) >= 2 {
+  *c = relayProbeCache{at: now, derpMap: dm, measured: measured}
+ }
+}
+
+func (c *relayProbeCache) reuse(now time.Time, dm *tailcfg.DERPMap, rows []RelayLine) bool {
+ // Cover the existing four-minute cooldown plus a bounded automatic
+ // comparison, with a short margin for the app's next idle trigger.
+ age := now.Sub(c.at)
+ if len(c.measured) < 2 || dm == nil || age < 0 || age >= 7*time.Minute || !reflect.DeepEqual(c.derpMap, dm) {
+  return false
+ }
+ for i := range rows {
+  rows[i].MS = c.measured[rows[i].ID]
+ }
+ return true
+}
+
 func preferLine(ctx context.Context,lc *local.Client,id int)error{
  ctx,stop:=context.WithTimeout(ctx,3*time.Second)
  defer stop()
@@ -221,6 +258,12 @@ func preferLine(ctx context.Context,lc *local.Client,id int)error{
 func(n *Node)Line(cmd int)bool{
  n.mu.Lock()
  defer n.mu.Unlock()
+ return n.lineLocked(cmd)
+}
+
+// Caller holds n.mu so a route observation and its queued command can
+// stay associated with the same selected connection.
+func(n *Node)lineLocked(cmd int)bool{
  if cmd== -5{
   n.lastInput=time.Now()
   if n.cancelCompare!=nil{n.cancelCompare()}
@@ -635,6 +678,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
  var lc *local.Client
  var err error
  history:=routeHistory{}
+ var probeCache relayProbeCache
  pinned:=homeChoice{}
  var currentMap *tailcfg.DERPMap
  publishPair:=func(region int){
@@ -681,6 +725,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
   if err!=nil{lc,err=n.server.LocalClient()}
   if err!=nil{notice="map"}else if cmd==0||cmd== -4{
    history=routeHistory{}
+   probeCache=relayProbeCache{}
    if !apply(homeChoice{}){notice="switch"}
    manual=0
   }else{
@@ -721,9 +766,14 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       prioritizeForPath(rows,home,true)
       scanBudget=2400*time.Millisecond
      }
-     limit,cancel=context.WithTimeout(ctx,scanBudget)
-     scanLines(limit,rows,measureEndpoint,publish)
-     cancel()
+     if cmd != -3 || !probeCache.reuse(time.Now(), dm, rows) {
+      limit,cancel=context.WithTimeout(ctx,scanBudget)
+      scanLines(limit,rows,measureEndpoint,publish)
+      cancel()
+      if ctx.Err() == nil {
+       probeCache.remember(time.Now(), dm, rows)
+      }
+     }
      rankLines(rows)
      publish()
      if rows[0].MS<=0{notice="https"}
