@@ -612,10 +612,28 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
  if valid==0{return routeCompareOutcome{"unchanged",target}}
  return routeCompareOutcome{"compared",target}
 }
+// All three helpers run with n.mu held. The channel is the identity of
+// this selected session, not merely a queue of pending commands. An old
+// worker returning from a cancelled comparison must not overwrite the
+// replacement session's newly reset cooldown or cancellation callback.
+func(n *Node)lineSessionLocked(ctx context.Context,ch chan int)bool{
+ return n.lineCmd==ch&&ctx.Err()==nil
+}
+func(n *Node)beginLineCommandLocked(ctx context.Context,ch chan int,cmd int,now time.Time)(int,bool){
+ if !n.lineSessionLocked(ctx,ch){return 0,false}
+ if cmd== -3{n.nextCompare=now.Add(4*time.Minute)}
+ return n.info.ManualLine,true
+}
+func(n *Node)finishLineCompareLocked(ctx context.Context,ch chan int,cmd int,result routeCompareOutcome,ended error,longPath bool,now time.Time){
+ if n.lineCmd!=ch{return}
+ n.cancelCompare=nil
+ if cmd== -3&&ctx.Err()==nil{n.nextCompare=now.Add(routeRetryDelay(result,ended,longPath))}
+}
 func(n *Node)lineWorker(ctx context.Context,ch chan int){
  n.lineLock.Lock()
  defer n.lineLock.Unlock()
- lc,err:=n.server.LocalClient()
+ var lc *local.Client
+ var err error
  history:=routeHistory{}
  pinned:=homeChoice{}
  var currentMap *tailcfg.DERPMap
@@ -631,6 +649,9 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
   if n.lineCmd==ch{n.lineCmd=nil;n.lineResetPending=false;n.info.PairRegion=0;n.info.LineBusy=false;n.info.Comparing=false;n.info.ManualLine=0;n.info.PreferredLine=0;n.info.FrameTicket=0}
   n.mu.Unlock()
  }()
+ n.mu.Lock();current:=n.lineSessionLocked(ctx,ch);n.mu.Unlock()
+ if !current{return}
+ lc,err=n.server.LocalClient()
  apply:=func(c homeChoice)bool{
   id:=c.id
   if lc==nil||ctx.Err()!=nil{return false}
@@ -652,11 +673,10 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
  for{
   var cmd int
   select{case <-ctx.Done():return;case cmd=<-ch:}
-  if ctx.Err()!=nil{return}
   n.mu.Lock()
-  if cmd== -3{n.nextCompare=time.Now().Add(4*time.Minute)}
-  manual:=n.info.ManualLine
+  manual,current:=n.beginLineCommandLocked(ctx,ch,cmd,time.Now())
   n.mu.Unlock()
+  if !current{return}
   notice:=""
   if err!=nil{lc,err=n.server.LocalClient()}
   if err!=nil{notice="map"}else if cmd==0||cmd== -4{
@@ -732,10 +752,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       ended:=cmp.Err()
       stop()
       n.mu.Lock()
-      n.cancelCompare=nil
-      if cmd== -3{
-       n.nextCompare=time.Now().Add(routeRetryDelay(result,ended,longPath))
-      }
+      n.finishLineCompareLocked(ctx,ch,cmd,result,ended,longPath,time.Now())
      }else if cmd== -3&&time.Since(n.lastInput)<3*time.Second{
       n.nextCompare=time.Now().Add(20*time.Second)
      }

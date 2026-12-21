@@ -238,3 +238,47 @@ func TestRelayUnfinishedRouteCooldown163(t *testing.T){
   if got:=routeRetryDelay(v.result,v.ended,v.detour);got!=v.want{t.Fatal(v,got)}
  }
 }
+
+// Reproduce the old worker finishing after startPath has replaced its
+// channel and cleared the cooldown. The obsolete command and completion
+// must not change the replacement's state or clear its cancel callback.
+// No timing, actual worker connection or network access is needed.
+func TestRelayLineSessionCooldown163(t *testing.T){
+ old,newSession:=make(chan int,1),make(chan int,1)
+ now:=time.Unix(1234,0)
+ oldCtx,oldStop:=context.WithCancel(context.Background());defer oldStop()
+ activeCtx,activeStop:=context.WithCancel(context.Background());defer activeStop()
+ cancelledCtx,cancelledStop:=context.WithCancel(context.Background());cancelledStop()
+ n:=Node{lineCmd:old,info:Info{ManualLine:7}}
+ n.mu.Lock()
+ manual,ok:=n.beginLineCommandLocked(oldCtx,old,-3,now)
+ if !ok||manual!=7||!n.nextCompare.Equal(now.Add(4*time.Minute)){t.Fatal("current command not admitted")}
+ // Same fields that startPath updates under n.mu.
+ n.lineCmd=newSession;n.nextCompare=time.Time{};n.cancelCompare=activeStop;n.info.ManualLine=9
+ oldStop()
+ if _,ok:=n.beginLineCommandLocked(oldCtx,old,-3,now);ok{t.Fatal("obsolete command admitted")}
+ if _,ok:=n.beginLineCommandLocked(context.Background(),old,-3,now);ok{t.Fatal("wrong channel admitted even with live context")}
+ if _,ok:=n.beginLineCommandLocked(cancelledCtx,newSession,-3,now);ok{t.Fatal("cancelled current session admitted")}
+ n.finishLineCompareLocked(oldCtx,old,-3,routeCompareOutcome{"compared",false},context.Canceled,true,now)
+ n.finishLineCompareLocked(context.Background(),old,-3,routeCompareOutcome{"compared",true},nil,true,now)
+ if !n.nextCompare.IsZero()||n.cancelCompare==nil||n.info.ManualLine!=9{t.Fatal("new session corrupted")}
+ n.cancelCompare()
+ if activeCtx.Err()!=context.Canceled{t.Fatal("wrong cancellation callback was retained")}
+ n.cancelCompare=func(){}
+ manual,ok=n.beginLineCommandLocked(context.Background(),newSession,-3,now)
+ if !ok||manual!=9{t.Fatal("replacement session not admitted")}
+ n.finishLineCompareLocked(context.Background(),newSession,-3,routeCompareOutcome{"compared",false},context.Canceled,false,now.Add(time.Second))
+ if n.cancelCompare!=nil||!n.nextCompare.Equal(now.Add(21*time.Second)){t.Fatal("current comparison cooldown not assigned")}
+ n.mu.Unlock()
+
+ // The serialized lineWorker may acquire lineLock only after its
+ // selected session has gone. It must return before using LocalClient.
+ // A nil server is deliberate: these rejected workers must not touch it.
+ n.lineWorker(context.Background(),old)
+ n.mu.Lock()
+ if n.lineCmd!=newSession||!n.nextCompare.Equal(now.Add(21*time.Second)){t.Fatal("obsolete worker overwrote state")}
+ n.mu.Unlock()
+ n.lineWorker(cancelledCtx,newSession)
+ n.mu.Lock();defer n.mu.Unlock()
+ if n.lineCmd!=nil{t.Fatal("cancelled owned worker failed to clean up")}
+}
