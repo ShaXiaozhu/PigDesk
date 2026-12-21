@@ -56,7 +56,7 @@ func TestHostedDesktop(t *testing.T){
 func TestHostedDup163(t *testing.T){
  if os.Getenv("PIGDESK_LAB")!="1"||os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted"{t.Skip("hosted only")}
  runtime.LockOSThread();defer runtime.UnlockOSThread()
- list,_:=screens();if len(list)==0{t.Skip("no interactive display")}
+ list,desktop:=screens();if len(list)==0{t.Skip("no interactive display")}
  d:=list[0]
  p:=video{display:d,width:d.w,height:d.h,hide:true,fast:true}
  if !desktopDupEligible(p){t.Skip("not an eligible native capture size")}
@@ -139,6 +139,7 @@ func TestHostedDup163(t *testing.T){
  }
  var cursorMoves, cursorMatches, cursorVisibleArrow, fixtureMessages int
  var cursorInfoRead, cursorShowing, cursorSuppressed, cursorArrowHandle int
+ var mouseMoves int
  if ok,_,_:=u.NewProc("SetWindowPos").Call(hwnd,^uintptr(0),0,0,0,0,0x0053);ok==0{t.Skip("cannot show hosted test window")}
  flush:=dwm.NewProc("DwmFlush")
  if err:=flush.Find();err!=nil{t.Skip("cannot synchronize hosted compositor")}
@@ -150,6 +151,13 @@ func TestHostedDup163(t *testing.T){
   color = uintptr(c[0]) | uintptr(c[1])<<8 | uintptr(c[2])<<16
   target := [2]int32{int32(d.x + d.w/2 + sequence%2*8), int32(d.y + d.h/2)}
   if savedCursor != 0 {
+   // SetCursorPos can leave Windows in touch/pen cursor suppression.
+   // Send a move-only event to this synthetic window in the hosted VM.
+   x, y := int(target[0])-desktop.x, int(target[1])-desktop.y
+   if x>=0&&x<desktop.w&&y>=0&&y<desktop.h&&desktop.w>1&&desktop.h>1 {
+    control(1,uint16(x*65535/(desktop.w-1)),uint16(y*65535/(desktop.h-1)))
+    mouseMoves++
+   }
    if ok, _, _ := setCursorPos.Call(uintptr(target[0]), uintptr(target[1])); ok != 0 {
     cursorMoves++
    }
@@ -191,8 +199,8 @@ func TestHostedDup163(t *testing.T){
  defer func() {
   t.Logf("CAPTURE163 hosted cursor fixture frames=%d prior_cursor_readable=%t moves_accepted=%d positions_confirmed=%d visible_arrow_confirmed=%d window_messages_dispatched=%d",
    sequence, savedCursor != 0, cursorMoves, cursorMatches, cursorVisibleArrow, fixtureMessages)
-  t.Logf("CAPTURE163 hosted cursor visibility show_calls=%d display_count=%d info_read=%d showing=%d suppressed=%d arrow_handle=%d",
-   visibleCalls, displayCount, cursorInfoRead, cursorShowing, cursorSuppressed, cursorArrowHandle)
+  t.Logf("CAPTURE163 hosted cursor visibility show_calls=%d display_count=%d info_read=%d showing=%d suppressed=%d arrow_handle=%d injected_moves=%d",
+   visibleCalls, displayCount, cursorInfoRead, cursorShowing, cursorSuppressed, cursorArrowHandle, mouseMoves)
  }()
  exact:=func(c [3]byte)bool{
   for i:=0;i<len(raw);i+=4{if raw[i]!=c[0]||raw[i+1]!=c[1]||raw[i+2]!=c[2]||raw[i+3]!=255{return false}}

@@ -1,0 +1,20 @@
+name: Windows capture RGBA QPC comparison
+on:
+  push:
+    branches: ['test/relay-163-gpu-simd-qpc']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: go1.25.5
+      PIGDESK_RGBA_QPC163: '1'
+      PIGDESK_LAB: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify and time both RGBA converters on identical frames
+        run: go test -mod=mod -count=1 -v -run '^Test(HostedDup|RelayDupRGBAQPC)163$' ./mesh
