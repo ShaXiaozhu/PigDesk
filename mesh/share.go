@@ -506,11 +506,12 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   captureElapsed:=time.Since(captureStart)
   maxCapture=max(maxCapture,captureElapsed)
   if img==nil||len(img)>0xffffff{return}
-  if arrow!=lastArrow{
-   if packet(c,10,arrow[:])!=nil{return}
-   lastArrow=arrow
-  }
   if len(img)==0{
+   // A cursor-only capture must never wait for a subsequent image.
+   if arrow!=lastArrow{
+    if packet(c,10,arrow[:])!=nil{return}
+    lastArrow=arrow
+   }
    // A desktop application may repaint just after the click. Check once
    // more within a display interval instead of sleeping a full frame.
    if interactive&&guard.enabled&&opts.fps==0&&p.scroll&&!deferred&&window.count==0&&period>time.Second/60{
@@ -540,12 +541,21 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   if p.scroll&&len(img)>=10&&img[0]=='P'&&img[1]=='S'{
    kind=11;img=img[2:]
   }
+  batchVisual:=readyVisualPrefix(p,kind,len(img),compact,post)
+  if arrow!=lastArrow{
+   if batchVisual{
+    if !wire.stageVisual(10,arrow[:]){return}
+   }else if packet(c,10,arrow[:])!=nil{return}
+   lastArrow=arrow
+  }
   if atlas{layout[7]|=252}
   if channel!=0{layout[7]|=2}
   if opts.extended && string(layout)!=prev{
    priorBands=false
    if p.bands!=nil{p.bands.reuse=false;p.bands.stale=nil}
-   if packet(c,3,layout)!=nil{return}
+   if batchVisual{
+    if !wire.stageVisual(3,layout){return}
+   }else if packet(c,3,layout)!=nil{return}
    prev=string(layout)
   }
   n.mu.Lock()

@@ -1,6 +1,6 @@
 import 'dart:io' show zlib;
 import 'dart:convert' show base64Decode;
-import 'dart:async' show Completer,StreamController;
+import 'dart:async' show Completer,StreamController,StreamIterator;
 import 'package:flutter/foundation.dart' show compute;
 import 'package:image/image.dart' as raster;
 import 'dart:ffi';
@@ -17,6 +17,39 @@ ui.Image _testSolid(int w,int h,int color){
   ui.Canvas(recorder).drawColor(ui.Color(color),ui.BlendMode.src);
   final picture=recorder.endRecording();
   try{return picture.toImageSync(w,h);}finally{picture.dispose();}
+}
+// The exact former packet extraction. In particular, this allocates a
+// contiguous copy before calling moveNext, even if the next event happens
+// to contain the complete field. No production session uses this reader.
+class _CopyPacketBaseline{
+ final StreamIterator<Uint8List> it;
+ Uint8List chunk=Uint8List(0);
+ int offset=0,copiedBytes=0,allocations=0;
+ _CopyPacketBaseline(Stream<Uint8List> stream):it=StreamIterator(stream);
+ Future<Uint8List> take(int n)async{
+   if(n<=chunk.length-offset){
+     final start=offset;offset+=n;
+     return Uint8List.sublistView(chunk,start,offset);
+   }
+   final bytes=Uint8List(n);
+   copiedBytes+=n;allocations++;
+   int i=0;
+   while(i<n){
+     if(offset==chunk.length){if(!await it.moveNext())throw StateError('closed');chunk=it.current;offset=0;}
+     final available=chunk.length-offset,size=n-i<available?n-i:available;
+     bytes.setRange(i,i+size,chunk,offset);
+     i+=size;offset+=size;
+   }
+   return bytes;
+ }
+ Future<RelayPacket> packet(void Function(int,int) validate,int Function() now)async{
+   final header=ByteData.sublistView(await take(4)).getUint32(0);
+   final kind=header>>24,length=header&0xffffff;
+   validate(kind,length);
+   final at=now(),payload=await take(length);
+   return (kind:kind,data:payload,headerUs:at,receivedUs:now());
+ }
+ Future<void> close()=>it.cancel();
 }
 void main(){
  test('elapsed refresh timeout is not a decode, paint or lifecycle stall',(){
@@ -78,6 +111,144 @@ void main(){
      expect(third.kind,14);expect(third.data,[3,4]);
      expect((third.headerUs,third.receivedUs),(5,6));
    }finally{await reader.close();await stream.close();}
+ });
+ test('packet views survive chunk replacement; only truly fragmented bodies copy',()async{
+   final stream=StreamController<Uint8List>();
+   final reader=RelayPacketReader(stream.stream);
+   int stamp=0;
+   int now()=>++stamp;
+   void validate(int kind,int length){
+     if(kind>21||length<1||length>64)throw const FormatException('packet bounds');
+   }
+   try{
+     // Authentication reads share the same refill path.
+     stream.add(Uint8List(0));
+     stream.add(Uint8List.fromList([1]));
+     expect(await reader.take(1),[1]);
+     // A body delivered in a single new chunk must not be copied, and
+     // the following packet may share that chunk with the previous body.
+     stream.add(Uint8List.fromList([20,0,0,3]));
+     stream.add(Uint8List(0));
+     final chunk=Uint8List.fromList([41,42,43,14,0,0,2,51,52]);
+     stream.add(chunk);
+     final first=await reader.packet(validate,now);
+     expect((first.kind,first.headerUs,first.receivedUs),(20,1,2));
+     expect(first.data,[41,42,43]);
+     chunk[1]=99;expect(first.data[1],99);chunk[1]=42;
+     reader.prefetch(validate,now);
+     final second=await reader.packet(validate,now);
+     expect((second.kind,second.headerUs,second.receivedUs),(14,3,4));
+     expect(second.data,[51,52]);
+     chunk[8]=98;expect(second.data[1],98);chunk[8]=52;
+     // Two chunks really are needed for this body. Its owned copy must
+     // remain independent of the test event buffers after both arrive.
+     final prefix=Uint8List.fromList([20,0,0,4,61,62]);
+     final suffix=Uint8List.fromList([63,64]);
+     stream.add(prefix);stream.add(Uint8List(0));stream.add(suffix);
+     final third=await reader.packet(validate,now);
+     expect((third.kind,third.headerUs,third.receivedUs),(20,5,6));
+     expect(third.data,[61,62,63,64]);
+     prefix[4]=0;suffix[0]=0;
+     expect(third.data,[61,62,63,64]);
+     expect(first.data,[41,42,43]);expect(second.data,[51,52]);
+   }finally{await reader.close();await stream.close();}
+ });
+ test('actual packet extraction with varied 1080p strip boundaries, no artificial delay',()async{
+   // A mix of ~32 KiB full text frames, small input/probe tags and
+   // independent bands. Chunk layouts alternate all-buffered, header
+   // then body, header split, and arbitrary TCP-like splits. This is a
+   // CPU/memory parser A/B, not an optical or actual public-link test.
+   const kinds=[14,16,20,20,12,20,20,20,20];
+   const sizes=[2,1,535,4300,1282,6774,6603,3290,9243];
+   final chunks=<Uint8List>[],expected=<({int kind,Uint8List data})>[];
+   for(int frame=0;frame<40;frame++){
+     final batch=BytesBuilder(copy:false);
+     for(int j=0;j<kinds.length;j++){
+       final bytes=Uint8List(sizes[j]+4);
+       ByteData.sublistView(bytes).setUint32(0,kinds[j]<<24|sizes[j]);
+       for(int i=4;i<bytes.length;i++){bytes[i]=(frame*73+j*17+i*13)&255;}
+       expected.add((kind:kinds[j],data:Uint8List.sublistView(bytes,4)));
+       if(frame%4==0||frame%4==3){batch.add(bytes);}
+       else if(frame%4==1){
+         chunks.add(Uint8List.sublistView(bytes,0,4));
+         chunks.add(Uint8List.sublistView(bytes,4));
+       }else{
+         chunks.add(Uint8List.sublistView(bytes,0,2));
+         chunks.add(Uint8List.sublistView(bytes,2));
+       }
+     }
+     if(frame%4==0){chunks.add(batch.takeBytes());}
+     if(frame%4==3){
+       final wire=batch.takeBytes();
+       const steps=[1,11,257,4096,8192,333];
+       int at=0,k=0;
+       while(at<wire.length){
+         final limit=at+steps[k++%steps.length],end=limit<wire.length?limit:wire.length;
+         chunks.add(Uint8List.sublistView(wire,at,end));at=end;
+       }
+     }
+   }
+   void validate(int kind,int length){if(kind>21||length<1||length>32768)throw const FormatException('packet bounds');}
+   Future<({int us,int bytes,int allocs,int payloadCopies,int payloadBytes})> sample(bool old,{bool exact=false})async{
+     final stream=Stream<Uint8List>.fromIterable(chunks);
+     final baseline=old?_CopyPacketBaseline(stream):null;
+     final candidate=old?null:RelayPacketReader(stream);
+     int tick=0,event=0,offset=0,payloadCopies=0,payloadBytes=0;
+     int now()=>++tick;
+     // Independently walk the same event boundaries. In the untimed
+     // correctness pass we can detect an owned copy without exposing or
+     // instrumenting production allocations: alter a source byte, check
+     // its alias observable in the packet view, and restore immediately.
+     (Uint8List?,int) span(int n){
+       while(offset==chunks[event].length){event++;offset=0;}
+       final start=chunks[event],at=offset;
+       if(n<=start.length-at){offset+=n;return (start,at);}
+       while(n>0){
+         if(offset==chunks[event].length){event++;offset=0;}
+         final available=chunks[event].length-offset,size=n<available?n:available;
+         offset+=size;n-=size;
+       }
+       return (null,0);
+     }
+     final watch=Stopwatch()..start();
+     for(final item in expected){
+       final p=await (baseline!=null?baseline.packet(validate,now):candidate!.packet(validate,now));
+       if(p.kind!=item.kind||p.data.length!=item.data.length||
+           p.data.first!=item.data.first||p.data.last!=item.data.last||
+           p.data[p.data.length~/2]!=item.data[item.data.length~/2]||p.receivedUs!=p.headerUs+1){
+         throw StateError('packet changed');
+       }
+       if(exact){
+         for(int n=0;n<p.data.length;n++){if(p.data[n]!=item.data[n])throw StateError('wire byte changed');}
+         span(4);
+         final (source,at)=span(p.data.length);
+         bool alias=false;
+         if(source!=null){
+           final before=source[at];
+           try{source[at]=before^255;alias=p.data.first==source[at];}
+           finally{source[at]=before;}
+           if(!old&&!alias)throw StateError('complete field was copied');
+         }
+         if(!alias){payloadCopies++;payloadBytes+=p.data.length;}
+       }
+     }
+     watch.stop();
+     if(baseline!=null){await baseline.close();}else{await candidate!.close();}
+     return (us:watch.elapsedMicroseconds,bytes:baseline?.copiedBytes??0,allocs:baseline?.allocations??0,payloadCopies:payloadCopies,payloadBytes:payloadBytes);
+   }
+   final controls=await sample(true,exact:true);
+   final views=await sample(false,exact:true);
+   expect(views.payloadCopies,lessThan(controls.payloadCopies));
+   expect(views.payloadBytes,lessThan(controls.payloadBytes));
+   final old=<int>[],fresh=<int>[];
+   for(int i=0;i<7;i++){
+     if(i.isEven){old.add((await sample(true)).us);fresh.add((await sample(false)).us);}
+     else{fresh.add((await sample(false)).us);old.add((await sample(true)).us);}
+   }
+   old.sort();fresh.sort();
+   // The baseline's total copy allocation count includes headers.
+   // Payload copying is directly verified by alias behavior in both modes.
+   print('READCOPY163 actual parser packets=${expected.length} byteExact=true baselineTotalCopiedBytes=${controls.bytes} baselineTotalCopyAllocations=${controls.allocs} payloadCopies=${controls.payloadCopies}->${views.payloadCopies} payloadCopiedBytes=${controls.payloadBytes}->${views.payloadBytes} baselineUs=$old bufferedUs=$fresh medians=${old[3]}/${fresh[3]}');
  });
  test('prefetch validates before reading invalid body, cancellation is contained',()async{
    final stream=StreamController<Uint8List>();

@@ -137,6 +137,7 @@ func TestHostedDup163(t *testing.T){
   }
  }
  t.Logf("CAPTURE163 GH-hosted-VM SYNTHETIC changing native=%dx%d GDI_only=%v DXGI_verified_fresh=%v GDI_fallback=%v DXGI_available=%t exact_parity=%t diagnostics_attempt_timeout_noPresent_pointerRejected_readback_busy_unknown_baked_unavailable_outside_shape_protected_systemMap_systemMapFailure=%v",p.width,p.height,samplesGDI,samplesDXGI,samplesFallback,attempt.dup!=nil,attempt.dupChecked,attempt.dupDiagnostics())
+ t.Logf("CAPTURE163 unverified duplicate probe misses=%d (cap=4), checked=%t; exact GDI fallback maintained",attempt.dupProbeMisses,attempt.dupChecked)
 }
 
 func TestRelayDupEligible163(t *testing.T){
@@ -206,4 +207,50 @@ func TestRelayDupSIMD163(t *testing.T){
  if !bytes.Equal(dst,baseline){t.Fatal("1080p conversion changed pixels")}
  sort.Slice(old,func(i,j int)bool{return old[i]<old[j]});sort.Slice(new,func(i,j int)bool{return new[i]<new[j]})
  t.Logf("CAPTURE163 synthetic 1080p BGRA->RGBA exact=true method=%d samples=%d baseline median=%v p95=%v selected median=%v p95=%v (0=base 1=SSSE3 2=AVX2)",dupRGBAMethod(),len(old),old[len(old)/2],old[(len(old)*95+99)/100-1],new[len(new)/2],new[(len(new)*95+99)/100-1])
+}
+
+// An unhealthy, never-verified output must not make the authoritative GDI
+// path pay for duplicate native acquisition at a fixed 100ms rate forever.
+// Exercise the production scheduling state with a deterministic clock;
+// this is an attempt-rate test, not synthetic physical GPU performance.
+func TestRelayDupProbeCooldown163(t *testing.T){
+ var f captureState
+ now:=time.Unix(1000,0)
+ for i:=0;i<5;i++{
+  f.scheduleDupProbe(now,false) // no new desktop presentation
+  if f.dupProbeMisses!=0||f.dupPause.Sub(now)!=100*time.Millisecond{t.Fatal("idle incorrectly degraded GPU trial",i,f.dupProbeMisses,f.dupPause.Sub(now))}
+  now=f.dupPause
+ }
+ for i,want:=range []time.Duration{100,200,400,800,800,800}{
+  f.scheduleDupProbe(now,true)
+  if got:=f.dupPause.Sub(now);got!=want*time.Millisecond{t.Fatal("rejected probe retry",i,got,want*time.Millisecond)}
+  now=f.dupPause
+ }
+ f.scheduleDupProbe(now,false)
+ if f.dupProbeMisses!=4||f.dupPause.Sub(now)!=800*time.Millisecond{t.Fatal("idle cleared prior unhealthy history")}
+ now=f.dupPause
+ // Preserve the existing longer busy-GPU pause instead of replacing it.
+ f.dupProbeMisses=0;f.dupPause=now.Add(250*time.Millisecond)
+ f.scheduleDupProbe(now,true)
+ if f.dupPause.Sub(now)!=250*time.Millisecond{t.Fatal("shortened busy pause")}
+ f.dupChecked=true;prior,misses:=f.dupPause,f.dupProbeMisses
+ f.scheduleDupProbe(now.Add(time.Second),true)
+ if f.dupPause!=prior||f.dupProbeMisses!=misses{t.Fatal("changed verified GPU scheduling")}
+ f.closeDup() // nil native object; reset observed display history
+ if f.dupProbeMisses!=0||!f.dupPause.IsZero()||f.dupChecked{t.Fatal("close retained old output state")}
+
+ // Model the same active desktop over two seconds, where the old policy
+ // retried after 100ms and each native attempt remains rejected. GDI gets
+ // every scheduled capture under both policies; only duplicate probes fall.
+ start:=time.Unix(2000,0)
+ var oldNext time.Time
+ newer,older,gdi:=0,0,0
+ for i:=0;i<200;i++{
+  at:=start.Add(time.Duration(i)*10*time.Millisecond)
+  gdi++
+  if !at.Before(oldNext){older++;oldNext=at.Add(100*time.Millisecond)}
+  if !at.Before(f.dupPause){newer++;f.scheduleDupProbe(at,true)}
+ }
+ if gdi!=200||older!=20||newer!=5{t.Fatal("unexpected attempt cadence",gdi,older,newer)}
+ t.Logf("unverified DXGI rejected-probe scheduling only: GDI frames=%d duplicate attempts old=%d new=%d",gdi,older,newer)
 }

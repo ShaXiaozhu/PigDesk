@@ -264,7 +264,9 @@ static DupStore* openDup(int x,int y,int w,int h){
 // Return one fresh, independently valid texture; do not wait for the
 // compositor, use an old staging buffer, or queue another copy while the
 // previous GPU transfer is pending. -1 resets duplication; -2 backs off
-// a busy GPU temporarily while ordinary GDI capture continues.
+// a busy GPU temporarily while ordinary GDI capture continues. -3 marks
+// an unusable acquired frame (pointer, color or row validation); 0 means
+// no new desktop presentation, which is not an admission failure.
 static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* arrow){
  if(!f)return 0;
  f->attempts++;
@@ -293,12 +295,12 @@ static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* a
  // the existing GDI path for unknown/baked cursors or custom cursor shapes.
  CURSORINFO ci={0};ci.cbSize=sizeof(ci);
  if(!info.LastPresentTime.QuadPart){f->noPresent++;goto release;}
- if(info.ProtectedContentMaskedOut){f->protectedRejected++;f->pointerRejected++;goto release;}
- if(!f->pointerKnown){f->pointerUnknown++;f->pointerRejected++;goto release;}
- if(!f->hasPointer){f->pointerBaked++;f->pointerRejected++;goto release;}
- if(!GetCursorInfo(&ci)||!(ci.flags&CURSOR_SHOWING)){f->cursorUnavailable++;f->pointerRejected++;goto release;}
- if(ci.ptScreenPos.x<f->x||ci.ptScreenPos.x>=f->x+f->w||ci.ptScreenPos.y<f->y||ci.ptScreenPos.y>=f->y+f->h){f->cursorOutside++;f->pointerRejected++;goto release;}
- if(!hide&&(!arrow||ci.hCursor!=LoadCursorW(NULL,MAKEINTRESOURCEW(32512)))){f->shapeRejected++;f->pointerRejected++;goto release;}
+ if(info.ProtectedContentMaskedOut){f->protectedRejected++;f->pointerRejected++;answer=-3;goto release;}
+ if(!f->pointerKnown){f->pointerUnknown++;f->pointerRejected++;answer=-3;goto release;}
+ if(!f->hasPointer){f->pointerBaked++;f->pointerRejected++;answer=-3;goto release;}
+ if(!GetCursorInfo(&ci)||!(ci.flags&CURSOR_SHOWING)){f->cursorUnavailable++;f->pointerRejected++;answer=-3;goto release;}
+ if(ci.ptScreenPos.x<f->x||ci.ptScreenPos.x>=f->x+f->w||ci.ptScreenPos.y<f->y||ci.ptScreenPos.y>=f->y+f->h){f->cursorOutside++;f->pointerRejected++;answer=-3;goto release;}
+ if(!hide&&(!arrow||ci.hCursor!=LoadCursorW(NULL,MAKEINTRESOURCEW(32512)))){f->shapeRejected++;f->pointerRejected++;answer=-3;goto release;}
  // If DXGI's desktop image already resides in CPU memory, map that image
  // directly. This avoids both CopyResource and waiting for the GPU queue.
  // The standard padded-row conversion and the same cursor checks still
@@ -340,7 +342,7 @@ static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* a
  f->pending=0;
  if(rgbaRows(pixels,(const unsigned char*)m.pData,f->w,f->h,m.RowPitch))answer=1;
  ID3D11DeviceContext_Unmap(f->ctx,(ID3D11Resource*)f->stage,0);
- if(answer!=1)goto release;
+ if(answer!=1){answer=-3;goto release;}
  cursor:
  ci.cbSize=sizeof(ci);
  if(GetCursorInfo(&ci)&&(ci.flags&CURSOR_SHOWING)&&
@@ -355,7 +357,7 @@ static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* a
    }
   }
   answer=1;
- }else{f->pointerRejected++;f->cursorUnavailable++;answer=0;}
+ }else{f->pointerRejected++;f->cursorUnavailable++;answer=-3;}
  release:
  if(frame)ID3D11Texture2D_Release(frame);
  if(resource)IDXGIResource_Release(resource);
@@ -428,7 +430,7 @@ type captureState struct{
  dupRetry,dupPause time.Time
  dupChecked,lastFast bool
  dupBusy int
- dupAttempts int
+ dupAttempts,dupProbeMisses int
  dupCounters [14]uint32
  dupPixels []byte
  current,previous,encoded []byte
@@ -462,7 +464,7 @@ func startDesktopSetup(d display)*desktopSetup{
 }
 func(f *captureState)closeDup(){
  if f.dup!=nil{for i,v:=range nativeDupCounters(f.dup){f.dupCounters[i]+=v}}
- C.closeDup(f.dup);f.dup=nil;f.dupChecked=false;f.dupAttempts=0;f.dupPixels=nil;f.dupBusy=0;f.dupPause=time.Time{}
+ C.closeDup(f.dup);f.dup=nil;f.dupChecked=false;f.dupAttempts=0;f.dupProbeMisses=0;f.dupPixels=nil;f.dupBusy=0;f.dupPause=time.Time{}
 }
 func(f *captureState)releaseSurface(){
  if f.dupSetup!=nil{close(f.dupSetup.stop);f.dupSetup=nil}
@@ -472,6 +474,18 @@ func(f *captureState)observeDup(r C.int){
  if r==-1{f.closeDup();f.dupRetry=time.Now().Add(30*time.Second);return}
  if r==-2{f.dupBusy++;if f.dupBusy>=2{f.dupPause=time.Now().Add(250*time.Millisecond);f.dupBusy=0};return}
  f.dupBusy=0
+}
+// Before parity is proven, DXGI is only a speculative duplicate of GDI.
+// Repeated explicit failures must not keep imposing double-capture work
+// every 100ms. Idle/no-present probes are neutral; once unhealthy, retry
+// within 800ms rather than permanently giving up on a recovered driver.
+// This never changes the verified GPU path or blocks an authoritative GDI.
+func(f *captureState)scheduleDupProbe(now time.Time,rejected bool){
+ if f.dupChecked{return}
+ if rejected&&f.dupProbeMisses<4{f.dupProbeMisses++}
+ delay:=100*time.Millisecond<<max(0,f.dupProbeMisses-1)
+ checkAt:=now.Add(delay)
+ if f.dupPause.Before(checkAt){f.dupPause=checkAt}
 }
 // The mapped staging surface may have GPU alignment padding. Test the
 // production row conversion without requiring any particular GPU model.
@@ -539,15 +553,13 @@ func(f *captureState)readPixels(p video,raw []byte)bool{
  ok:=gdi()
  if r==1&&ok{
   f.dupBusy=0;f.dupAttempts++
-  if bytes.Equal(raw,f.dupPixels){f.dupChecked=true;f.dupPixels=nil
+  if bytes.Equal(raw,f.dupPixels){f.dupChecked=true;f.dupProbeMisses=0;f.dupPause=time.Time{};f.dupPixels=nil
   }else if f.dupAttempts>=3{f.closeDup();f.dupRetry=time.Now().Add(30*time.Second)}
  }else{f.observeDup(r)}
- // Unverified outputs must not cause double capture or GPU polling on every
- // frame. Space parity probes; during the pause GDI receives all frames.
- if f.dup!=nil&&!f.dupChecked{
-  checkAt:=time.Now().Add(100*time.Millisecond)
-  if f.dupPause.Before(checkAt){f.dupPause=checkAt}
- }
+ // Give only unverified duplicate captures a progressively wider retry
+ // interval after unusable frames or parity disagreement. A desktop with
+ // no new presentation need not accumulate failures. GDI stays fresh.
+ if f.dup!=nil&&!f.dupChecked{f.scheduleDupProbe(time.Now(),r!=0)}
  return ok
 }
 // Capture-only test diagnostics; no desktop pixels or identifiers are kept.

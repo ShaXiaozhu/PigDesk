@@ -71,30 +71,54 @@ func coord(x uint16,start,size,origin,total int)uint16{
  return uint16(max(int64(0),min(int64(65535),pos/int64(total-1))))
 }
 
-// Coalesce the header with the first bytes of video. The two optional
-// six-byte frame-local records (input correlation and refresh probe)
-// can also share this ordered write. They still precede the first image
-// packet in the byte stream and never consume either a video credit or a
-// decoder reference. Never hold unrelated control traffic here.
+// Coalesce the header with the first bytes of video. Already-captured
+// visual metadata (cursor and layout) may precede an image that is ready
+// to write. Frame-local correlation/probe tags follow them. Keep every
+// record in the same stream order; never defer standalone control traffic.
+const visualPrefixMax=9+76 // cursor + largest layout (16 displays)
+const videoPrefixMax=visualPrefixMax+12 // input + probe tag
+
 type videoWriter struct{
- prefix [8196+12]byte
+ prefix [8196+videoPrefixMax]byte
  pending int
+ phase byte
  medium []byte
 }
-func(w *videoWriter)stage(kind byte,data []byte)bool{
- // The only valid sequence is optional input tag followed by optional
- // probe tag, each once for the next attempted frame.
- if kind==14{
-  if len(data)!=2||w.pending!=0{return false}
- }else if kind==16{
-  if (len(data)!=1&&len(data)!=2)||(w.pending!=0&&(w.pending!=6||w.prefix[0]!=14)){return false}
- }else{return false}
+func(w *videoWriter)appendPrefix(kind byte,data []byte,phase byte)bool{
+ if phase<=w.phase||w.pending+4+len(data)>videoPrefixMax{return false}
  at:=w.pending
  binary.BigEndian.PutUint32(w.prefix[at:at+4],uint32(len(data)))
  w.prefix[at]=kind
  copy(w.prefix[at+4:],data)
  w.pending+=4+len(data)
+ w.phase=phase
  return true
+}
+func(w *videoWriter)stageVisual(kind byte,data []byte)bool{
+ switch kind{
+ case 10:
+  return len(data)==5&&w.appendPrefix(kind,data,1)
+ case 3:
+  return len(data)>=12&&len(data)<=72&&(len(data)-8)%4==0&&w.appendPrefix(kind,data,2)
+ }
+ return false
+}
+func(w *videoWriter)stage(kind byte,data []byte)bool{
+ // Optional visual metadata, then input and probe tags, each at most once.
+ switch kind{
+ case 14:
+  return len(data)==2&&w.appendPrefix(kind,data,3)
+ case 16:
+  return (len(data)==1||len(data)==2)&&w.appendPrefix(kind,data,4)
+ }
+ return false
+}
+
+// Never hold cursor or layout behind an unencoded strip, compression, or
+// an unrelated chat/file packet. Only coalesce an otherwise ready image.
+func readyVisualPrefix(p video,kind byte,size int,compact bool,post []byte)bool{
+ if size<=0||post!=nil||p.bands!=nil&&len(p.bands.pixels)>0{return false}
+ return !compact||(kind!=8&&kind!=9&&kind!=11)||size<3072||size>2097152
 }
 func(w *videoWriter)send(c net.Conn,kind byte,data []byte)error{
  return w.sendFrame(c,kind,data,false)
@@ -102,12 +126,13 @@ func(w *videoWriter)send(c net.Conn,kind byte,data []byte)error{
 func(w *videoWriter)sendFrame(c net.Conn,kind byte,data []byte,wholeBand bool)error{
  at:=w.pending
  w.pending=0
+ w.phase=0
  // Common desktop strips fit in a single bounded write. Preserve the
  // smaller 8 KiB lead on larger images instead of delaying their start.
  buf:=w.prefix[:]
  n:=min(8192,len(data))
  if wholeBand&&len(data)>8192&&len(data)<=32768{
-  if w.medium==nil{w.medium=make([]byte,32772+12)}
+  if w.medium==nil{w.medium=make([]byte,32772+videoPrefixMax)}
   buf=w.medium
   copy(buf[:at],w.prefix[:at])
   n=len(data)

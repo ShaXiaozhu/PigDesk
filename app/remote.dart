@@ -218,33 +218,48 @@ class RelayPacketReader {
     _reading=true;
     try{return await _take(n);}finally{_reading=false;}
   }
-  Future<Uint8List> _take(int n)async{
+  // Socket chunks are owned by the stream and already used as views
+  // when buffered. Reuse that ownership when a complete field arrives
+  // in the next chunk as well; a read-ahead replacement of _chunk does
+  // not invalidate a previously returned typed-data view.
+  Uint8List? _buffered(int n){
     if(_closed)throw StateError('closed');
-    if(n<=_chunk.length-_offset){
-      final start=_offset;_offset+=n;
-      return Uint8List.sublistView(_chunk,start,_offset);
-    }
-    final bytes=Uint8List(n);
+    if(n>_chunk.length-_offset)return null;
+    final start=_offset;_offset+=n;
+    return Uint8List.sublistView(_chunk,start,_offset);
+  }
+  Future<Uint8List> _take(int n)async{
+    final available=_buffered(n);
+    if(available!=null)return available;
+    // Do not allocate a packet-sized buffer before receiving its first
+    // byte. A header or body starting at a socket chunk boundary may fit
+    // entirely in the next chunk. Only truly fragmented fields copy.
+    Uint8List? bytes;
     int i=0;
     while(i<n){
       if(_offset==_chunk.length){
-        if(!await it.moveNext()) throw StateError('closed');
-        if(_closed)throw StateError('closed');
+        if(!await it.moveNext()||_closed)throw StateError('closed');
         _chunk=it.current;_offset=0;
       }
       final size=min(n-i,_chunk.length-_offset);
+      if(size==0)continue;
+      if(i==0&&size==n)return _buffered(n)!;
+      bytes??=Uint8List(n);
       bytes.setRange(i,i+size,_chunk,_offset);
       i+=size;_offset+=size;
     }
-    return bytes;
+    return bytes!;
   }
   Future<RelayPacket> _packet(void Function(int,int) validate,int Function() now)async{
-    final header=ByteData.sublistView(await _take(4)).getUint32(0);
+    // Avoid yielding the reader for fields that are already present in
+    // the current socket chunk. Header/body timing is taken at the same
+    // validation and full-receive boundaries as before.
+    final header=ByteData.sublistView(_buffered(4)??await _take(4)).getUint32(0);
     final kind=header>>24,length=header&0xffffff;
     // Validate the declared length before allocating or reading its body.
     validate(kind,length);
     final headerUs=now();
-    final data=await _take(length);
+    final data=_buffered(length)??await _take(length);
     return (kind:kind,data:data,headerUs:headerUs,receivedUs:now());
   }
   Future<_PacketOutcome> _capture(void Function(int,int) validate,int Function() now)async{
