@@ -384,3 +384,61 @@ func TestRelayManagedRoutes162(t *testing.T){
  if rows[0].ID!=900||rows[1].ID!=901||rows[2].ID!=20||rows[0].MS!=0{t.Fatal("authorized regions not tried",rows)}
  t.Log("managed multi-carrier regions enter paired full-frame trials without arbitrary HTTPS probing")
 }
+
+// Synthetic clock only: a moderate authenticated DERP path used to
+// stop requesting NAT discovery after the first two successful replies,
+// even when its RTT alone exceeds the interactive target. Keep the
+// original initial burst and add quiet 2/4/5 minute retry opportunities.
+func TestRelayPeriodicDirectSearch163(t *testing.T){
+ base:=time.Unix(1234,0)
+ p:=&ipnstate.PingResult{DERPRegionID:20,LatencySeconds:.085}
+ var d directSearch
+ n:=new(Node)
+ if wait,renew:=d.step(base,p,nil,time.Second);wait!=300*time.Millisecond||renew{t.Fatal("first reply",wait,renew)}
+ at:=base.Add(300*time.Millisecond)
+ if wait,renew:=d.step(at,p,nil,time.Second);wait!=650*time.Millisecond||!renew||!n.reserveDiscovery(at,false){t.Fatal("initial discovery",wait,renew)}
+ if !d.retrial.Equal(at.Add(2*time.Minute)){t.Fatal("initial retry schedule",d.retrial)}
+ for i:=0;i<3;i++{if _,renew:=d.step(at.Add(time.Duration(i+1)*time.Second),p,nil,20*time.Second);renew{t.Fatal("duplicate initial refresh")}}
+ firstDue:=at.Add(2*time.Minute)
+ if _,renew:=d.step(firstDue.Add(-time.Nanosecond),p,nil,20*time.Second);renew{t.Fatal("premature periodic refresh")}
+ for i,next:=range []time.Duration{4*time.Minute,5*time.Minute,5*time.Minute}{
+  when:=d.retrial
+  wait,renew:=d.step(when,p,nil,20*time.Second)
+  if wait!=300*time.Millisecond||!renew||d.fallBack||d.retrialBackoff!=next||!d.retrial.Equal(when.Add(next)){t.Fatal("periodic burst",i,wait,renew,d)}
+  if !n.reserveDiscovery(when,false)||n.reserveDiscovery(when.Add(time.Second),false){t.Fatal("shared cooldown",i)}
+  for j:=0;j<4;j++{if _,renew:=d.step(when.Add(time.Duration(j+1)*time.Second),p,nil,20*time.Second);renew{t.Fatal("burst repeated refresh",i,j)}}
+ }
+ t.Log("synthetic DERP discovery: initial burst then bounded 2/4/5 minute retrials, shared cooldown, no route pin")
+}
+
+// Do not broaden periodic probing to a healthy DERP, the authenticated
+// UDP relay path or failed/very slow ping (existing pathHealth handles
+// failures). One costly sample after an error does not establish that a
+// retry is needed. Direct recovery resets the periodic retry schedule.
+func TestRelayPeriodicDirectSearchBoundaries163(t *testing.T){
+ at:=time.Unix(1234,0)
+ for _,p:=range []*ipnstate.PingResult{
+  {DERPRegionID:20,LatencySeconds:.05},
+  {DERPRegionID:20,LatencySeconds:.35},
+  {DERPRegionID:20,PeerRelay:"peer",LatencySeconds:.18},
+  {PeerRelay:"peer",LatencySeconds:.18},
+ }{
+  var d directSearch
+  for i:=0;i<5;i++{if _,renew:=d.step(at.Add(time.Duration(i)*time.Second),p,nil,time.Second);renew!=(i==1){t.Fatal("initial burst changed",p,i)}}
+  if _,renew:=d.step(at.Add(time.Hour),p,nil,20*time.Second);renew||!d.retrial.IsZero(){t.Fatal("ineligible periodic refresh",p,d)}
+ }
+ p:=&ipnstate.PingResult{DERPRegionID:20,LatencySeconds:.08}
+ var d directSearch
+ d.step(at,p,nil,time.Second);d.step(at.Add(time.Second),p,nil,time.Second)
+ due:=d.retrial
+ for i:=0;i<3;i++{d.step(at.Add(time.Duration(i+2)*time.Second),p,nil,time.Second)}
+ if _,renew:=d.step(due,nil,context.DeadlineExceeded,20*time.Second);renew{t.Fatal("missing reply claimed elapsed retry")}
+ if _,renew:=d.step(due.Add(time.Second),p,nil,20*time.Second);renew{t.Fatal("only one costly reply after failure")}
+ healthy:=&ipnstate.PingResult{DERPRegionID:20,LatencySeconds:.04}
+ if _,renew:=d.step(due.Add(2*time.Second),healthy,nil,20*time.Second);renew{t.Fatal("healthy path retried")}
+ if _,renew:=d.step(due.Add(3*time.Second),p,nil,20*time.Second);renew{t.Fatal("only one costly reply after recovery")}
+ if _,renew:=d.step(due.Add(4*time.Second),p,nil,20*time.Second);!renew{t.Fatal("consecutive costly replies did not renew")}
+ direct:=&ipnstate.PingResult{Endpoint:"endpoint",LatencySeconds:.01}
+ if _,renew:=d.step(due.Add(5*time.Second),direct,nil,15*time.Second);renew||!d.retrial.IsZero()||d.retrialBackoff!=0{t.Fatal("direct recovery should reset retry schedule")}
+ if wait,renew:=d.step(due.Add(6*time.Second),p,nil,20*time.Second);!renew||!d.fallBack||wait!=300*time.Millisecond{t.Fatal("direct loss burst changed",renew,wait)}
+}

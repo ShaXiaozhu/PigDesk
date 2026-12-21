@@ -6,7 +6,8 @@ import (
  "time"
 )
 
-// Compare whole rows first. Only inspect the changed rows at MCU granularity.
+// Compare whole rows first, then whole known-equal prefixes/suffixes.
+// Inspect individual MCUs only when those exact comparisons reveal a difference.
 // Align to 16 pixels so JPEG chroma blocks line up with the previous full frame.
 func damage(a,b []byte,w,h int)image.Rectangle{
  full:=image.Rect(0,0,w,h)
@@ -20,13 +21,19 @@ func damage(a,b []byte,w,h int)image.Rectangle{
  left,right:=w,0
  for y:=top;y<bottom;y++{
   off:=y*stride
-  for x:=0;x<left;x+=16{
-   i,j:=off+x*4,off+min(w,x+16)*4
-   if !bytes.Equal(a[i:j],b[i:j]){left=x;break}
+  // A full-row scan is unnecessary once the prefix/suffix are known.
+  // The initial row already contains a difference.
+  if left>0&&(left==w||!bytes.Equal(a[off:off+left*4],b[off:off+left*4])){
+   for x:=0;x<left;x+=16{
+    i,j:=off+x*4,off+min(w,x+16)*4
+    if !bytes.Equal(a[i:j],b[i:j]){left=x;break}
+   }
   }
-  for x:=(w-1)&^15;x>=right;x-=16{
-   i,j:=off+x*4,off+min(w,x+16)*4
-   if !bytes.Equal(a[i:j],b[i:j]){right=min(x+16,w);break}
+  if right<w&&(right==0||!bytes.Equal(a[off+right*4:off+stride],b[off+right*4:off+stride])){
+   for x:=(w-1)&^15;x>=right;x-=16{
+    i,j:=off+x*4,off+min(w,x+16)*4
+    if !bytes.Equal(a[i:j],b[i:j]){right=min(x+16,w);break}
+   }
   }
   if left==0&&right==w{break}
  }

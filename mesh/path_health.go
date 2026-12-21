@@ -150,16 +150,25 @@ func(s *linkSnapshot)changed(current map[string]bool)bool{
 // stream stays on its working route. A low relay RTT does not prove that
 // the NAT endpoint list is current. Refresh it once on two relay replies.
 type directSearch struct{
- replies int
- after time.Time
+ replies,costlyDERP int
+ after,retrial time.Time
+ retrialBackoff time.Duration
  wasDirect,fallBack bool
 }
 func(d *directSearch)step(now time.Time,p *ipnstate.PingResult,e error,wait time.Duration)(time.Duration,bool){
  d.fallBack=false
- if directReply(p,e){d.replies=0;d.wasDirect=true;return wait,false}
+ if directReply(p,e){
+  d.replies,d.costlyDERP=0,0
+  d.retrial=time.Time{};d.retrialBackoff=0
+  d.wasDirect=true
+  return wait,false
+ }
  // A successful non-direct reply after a direct session implies that
  // the old mapping may be invalid. A timeout alone cannot establish it.
- if e!=nil||p==nil||p.Err!=""||(p.DERPRegionID==0&&p.PeerRelay=="")||p.LatencySeconds<=0{return wait,false}
+ if e!=nil||p==nil||p.Err!=""||(p.DERPRegionID==0&&p.PeerRelay=="")||p.LatencySeconds<=0{
+  d.costlyDERP=0
+  return wait,false
+ }
  if d.wasDirect{
   d.wasDirect=false
   d.fallBack=true
@@ -167,6 +176,31 @@ func(d *directSearch)step(now time.Time,p *ipnstate.PingResult,e error,wait time
  }
  d.replies=min(5,d.replies+1)
  refresh:=d.fallBack||d.replies==2&&!now.Before(d.after)
+ // A medium-latency but steady DERP path otherwise never gets another
+ // discovery burst: replies saturates at five and pathHealth treats
+ // successful <350ms pings as healthy. NAT mappings can change while
+ // this authenticated session remains active. Use only two successive
+ // >50ms successful DERP replies as eligibility for periodic discovery;
+ // this is RTT, NOT an input-to-visible-frame latency measurement.
+ // Keep the existing slow/failure recovery in pathHealth, and do not
+ // periodically disturb a healthy DERP or an existing UDP peer relay.
+ costly:=p.DERPRegionID>0&&p.PeerRelay==""&&p.LatencySeconds>.05&&p.LatencySeconds<.35
+ if costly{d.costlyDERP=min(2,d.costlyDERP+1)}else{d.costlyDERP=0}
+ if costly&&d.costlyDERP>=2{
+  periodic:=!d.retrial.IsZero()&&!now.Before(d.retrial)&&!now.Before(d.after)
+  if periodic{
+   refresh=true
+   d.replies=1
+   d.retrialBackoff=min(5*time.Minute,max(2*time.Minute,d.retrialBackoff*2))
+  }
+  if d.retrial.IsZero()||refresh{
+   d.retrialBackoff=max(2*time.Minute,d.retrialBackoff)
+   d.retrial=now.Add(d.retrialBackoff)
+  }
+ }
+ // reserveDiscovery still owns the shared one-minute guard across both
+ // session directions. Retain our bounded exponential delay even if
+ // another worker already took the refresh slot.
  if refresh{d.after=now.Add(time.Minute)}
  switch d.replies{
  case 1:wait=min(wait,300*time.Millisecond)
