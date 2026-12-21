@@ -25,6 +25,7 @@ type relayWriter struct{
  sparse sparseWriter
  ink inkWriter
  spare *relayWriter
+ tail [2]*relayWriter
  flat,legacy,predict flatPNG
  lossless screenPNG
  jpeg,packed bytes.Buffer
@@ -47,16 +48,39 @@ func(r *relayWriter)pack(kind byte,data []byte)(byte,[]byte){
 }
 
 func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
+ return r.bandsWithLanes(c,wire,p,runtime.GOMAXPROCS(0),4)
+}
+
+func(r *relayWriter)bandsWithLanes(c net.Conn,wire *videoWriter,p video,procs,maxLanes int)(int,error){
  img:=&image.RGBA{Pix:p.bands.pixels,Stride:p.width*4,Rect:image.Rect(0,0,p.width,p.height)}
  // Bound decoder work on tall displays. Avoid a one-row final image.
  rows:=max(96,((p.height+127)/128)*16)
- // Start the first pair together on multi-core hosts. The remaining
- // pair of workers. Each lane owns its buffers through its ordered write.
- // On every error join the other lane before the GDI surface is reused.
+ // Keep the first strip contending with at most one other encoder. Once
+ // its bytes are written, add tail workers for independent ink frames.
+ // Leave cached/revisit frames on the same two lanes to retain cache ownership.
  if r.spare==nil{r.spare=&relayWriter{}}
- lanes:=[2]*relayWriter{r,r.spare}
- ready:=[2]chan encodedBand{make(chan encodedBand,1),make(chan encodedBand,1)}
- pendingHistory:=[2]encodedBand{}
+ count:=2
+ if maxLanes==4&&procs>=4&&p.screenPNG&&p.bands.ink&&(p.bands.force||!p.bands.reuse&&!p.bands.revisit)&&3*rows+16<=p.height{
+  count=4
+  for i:=range r.tail{
+   if r.tail[i]==nil{r.tail[i]=&relayWriter{}}
+  }
+ }
+ lanes:=[4]*relayWriter{r,r.spare,r.tail[0],r.tail[1]}
+ var ready [4]chan encodedBand
+ var active [4]bool
+ var pendingHistory [4]encodedBand
+ for i:=range count{ready[i]=make(chan encodedBand,1)}
+ take:=func(i int)encodedBand{
+  band:=<-ready[i]
+  active[i]=false
+  return band
+ }
+ join:=func(){
+  for i,busy:=range active{
+   if busy{take(i)}
+  }
+ }
  remember:=func(i int,b encodedBand){
   if b.historyPixels!=nil{
    lanes[i].history.remember(b.historyPixels,b.historyY,p.width,p.quality,b)
@@ -70,7 +94,7 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
  }
  // All encoder jobs have joined on every return. The final records can
  // wait until their actual writes, and the capture remains pinned here.
- defer flushHistory()
+ defer func(){join();flushHistory()}()
  // A smaller first packet can leave while the second lane encodes
  // the remainder of the first two strips. Keep later boundaries intact.
  first:=rows
@@ -86,6 +110,7 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
   if y==first{height=2*rows-first}
   previous:=pendingHistory[i]
   pendingHistory[i]=encodedBand{}
+  active[i]=true
   go func(){
    // Preserve the lane's original unwrapped output before encoding into
    // its buffers again. This copy can overlap the other lane's write.
@@ -93,13 +118,14 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
    ready[i]<-lanes[i].encodeBand(img,p,y,height)
   }()
  }
- parallel:=p.screenPNG&&runtime.GOMAXPROCS(0)>=4&&first+16<=p.height
+ parallel:=p.screenPNG&&procs>=4&&first+16<=p.height
  if parallel{launch(1,first)}
  band:=r.encodeBand(img,p,0,first)
  if !parallel&&band.end<p.height{launch(1,band.end)}
  total:=0
  var encodedUntil time.Time
- for i:=0;;i=1-i{
+ nextY:=2*rows
+ for i:=0;;i=(i+1)%count{
   // Report wall time spent encoding, without double counting overlap.
   from:=band.started
   if encodedUntil.After(from){from=encodedUntil}
@@ -113,7 +139,7 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
   // restoring the capture reference. The discarded frame earns no credit.
   if err==nil&&more&&p.bands.stale!=nil&&p.bands.rollback!=nil&&
       (p.bands.force||band.end*2<=p.height)&&p.bands.stale(){
-   <-ready[1-i]
+   join()
    // If cancelled before the first strip, flush its staged tag(s) with
    // the discard marker in the same stream order as standalone packets.
    if err:=wire.send(c,19,[]byte{1});err!=nil{return total,err}
@@ -125,19 +151,23 @@ func(r *relayWriter)bands(c net.Conn,wire *videoWriter,p video)(int,error){
   kind,data:=band.kind,band.data
   if err==nil&&p.bands.revisit&&!p.bands.force{kind,data=r.store.wrap(kind,data)}
   if err==nil{err=r.sendBand(c,wire,kind,data)}
-  if err!=nil{
-   if more{<-ready[1-i]}
-   return total,err
-  }
+  if err!=nil{return total,err}
   total+=len(data)+4
   // Only sent encodings enter the history. Keep both slices pinned
   // until this lane starts its next job or flushHistory runs.
   if band.historyPixels!=nil{pendingHistory[i]=band}
   if !more{return total,nil}
-  y:=band.end+rows
-  if band.end==first{y=2*rows}
-  if y+16<=p.height{launch(i,y)}
-  band=<-ready[1-i]
+  if i==0&&band.end==first{
+   for lane:=2;lane<count&&nextY+16<=p.height;lane++{
+    launch(lane,nextY)
+    nextY+=rows
+   }
+  }
+  if nextY+16<=p.height{
+   launch(i,nextY)
+   nextY+=rows
+  }
+  band=take((i+1)%count)
  }
 }
 
