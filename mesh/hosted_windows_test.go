@@ -55,6 +55,11 @@ func TestHostedDesktop(t *testing.T){
 // proof of physical-GPU performance, and never save captured screen pixels.
 func TestHostedDup163(t *testing.T){
  if os.Getenv("PIGDESK_LAB")!="1"||os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted"{t.Skip("hosted only")}
+ t.Run("changing",func(t *testing.T){testHostedDup163(t,1)})
+ t.Run("settled",func(t *testing.T){testHostedDup163(t,3)})
+}
+
+func testHostedDup163(t *testing.T, flushCount int){
  runtime.LockOSThread();defer runtime.UnlockOSThread()
  list,desktop:=screens();if len(list)==0{t.Skip("no interactive display")}
  d:=list[0]
@@ -171,7 +176,7 @@ func TestHostedDup163(t *testing.T){
    fixtureMessages++
   }
   g.NewProc("GdiFlush").Call()
-  flush.Call()
+  for i:=0;i<flushCount;i++{flush.Call()}
   var pos [2]int32
   if ok, _, _ := getCursorPos.Call(uintptr(unsafe.Pointer(&pos))); ok != 0 && pos == target {
    cursorMatches++
@@ -202,13 +207,15 @@ func TestHostedDup163(t *testing.T){
   t.Logf("CAPTURE163 hosted cursor visibility show_calls=%d display_count=%d info_read=%d showing=%d suppressed=%d arrow_handle=%d injected_moves=%d",
    visibleCalls, displayCount, cursorInfoRead, cursorShowing, cursorSuppressed, cursorArrowHandle, mouseMoves)
  }()
- exact:=func(c [3]byte)bool{
-  for i:=0;i<len(raw);i+=4{if raw[i]!=c[0]||raw[i+1]!=c[1]||raw[i+2]!=c[2]||raw[i+3]!=255{return false}}
+ exact:=func(pixels []byte,c [3]byte)bool{
+  for i:=0;i<len(pixels);i+=4{if pixels[i]!=c[0]||pixels[i+1]!=c[1]||pixels[i+2]!=c[2]||pixels[i+3]!=255{return false}}
   return true
  }
  gdi:=p;gdi.fast=false
  want:=paintAndSync()
- if !baseline.readPixels(gdi,raw)||!exact(want){t.Skip("synthetic pattern not fully visible in hosted desktop; no capture comparison")}
+ if !baseline.readPixels(gdi,raw)||!exact(raw,want){t.Skip("synthetic pattern not fully visible in hosted desktop; no capture comparison")}
+ earlier:=map[[3]byte]bool{want:true}
+ var mismatching, previousUniform, currentCorner int
  var samplesGDI,samplesDXGI,samplesFallback []time.Duration
  // Alternate order and change the pattern before every acquisition. Same
  // pacing and presentation barrier for GDI and candidate. DwmFlush and GUI
@@ -218,9 +225,20 @@ func TestHostedDup163(t *testing.T){
    useFast:=(i+j)%2==1
    want:=paintAndSync();start:=time.Now()
    cap,config:=&baseline,gdi;if useFast{cap,config=&attempt,p}
+   before:=cap.dupAttempts
    if !cap.readPixels(config,raw){t.Fatal("capture lost fallback")}
    took:=time.Since(start)
-   if !exact(want){t.Fatalf("wrong synthetic color field fast=%t gpu=%t",useFast,cap.lastFast)}
+   if !exact(raw,want){t.Fatalf("wrong synthetic color field fast=%t gpu=%t",useFast,cap.lastFast)}
+   // Observe only already-rejected synthetic samples still owned by
+   // this probe. Never save desktop pixels or alter the parity decision.
+   if cap.dupAttempts>before&&len(cap.dupPixels)==len(raw){
+    probe:=cap.dupPixels
+    corner:=[3]byte{probe[0],probe[1],probe[2]}
+    mismatching++
+    if corner==want{currentCorner++}
+    if earlier[corner]&&exact(probe,corner){previousUniform++}
+   }
+   earlier[want]=true
    if !useFast{samplesGDI=append(samplesGDI,took)
    }else if cap.lastFast{
     if !cap.dupChecked{t.Fatal("DXGI accepted without exact GDI pixel parity")}
@@ -228,6 +246,7 @@ func TestHostedDup163(t *testing.T){
    }else{samplesFallback=append(samplesFallback,took)}
   }
  }
+ t.Logf("CAPTURE163 hosted parity flushes=%d mismatching_observed=%d earlier_uniform=%d current_corner=%d",flushCount,mismatching,previousUniform,currentCorner)
  t.Logf("CAPTURE163 GH-hosted-VM SYNTHETIC changing native=%dx%d GDI_only=%v DXGI_verified_fresh=%v GDI_fallback=%v DXGI_available=%t exact_parity=%t diagnostics_attempt_timeout_noPresent_pointerRejected_readback_busy_unknown_baked_unavailable_outside_shape_protected_systemMap_systemMapFailure=%v",p.width,p.height,samplesGDI,samplesDXGI,samplesFallback,attempt.dup!=nil,attempt.dupChecked,attempt.dupDiagnostics())
  t.Logf("CAPTURE163 unverified duplicate probe misses=%d (cap=4), checked=%t; exact GDI fallback maintained",attempt.dupProbeMisses,attempt.dupChecked)
 }
