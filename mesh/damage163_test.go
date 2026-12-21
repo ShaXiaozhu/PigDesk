@@ -110,8 +110,10 @@ func TestDamageRowsAB163(t *testing.T){
   {"sparse-edges",[]image.Rectangle{image.Rect(205,120,218,124),image.Rect(1730,981,1740,990)}},
  }
  funcs:=[]func([]byte,[]byte,int,int)image.Rectangle{damage,damageRows163}
- const blocks,reps=7,50
+ const blocks=7
  for _,scene:=range scenes{
+  reps:=50
+  if scene.name=="full-change"{reps=1000000} // sub-microsecond dense case: aggregate above coarse CI clocks
   now:=bytes.Clone(base)
   for _,r:=range scene.rects{for y:=r.Min.Y;y<r.Max.Y;y++{for x:=r.Min.X;x<r.Max.X;x++{now[(y*w+x)*4+2]^=255}}}
   want:=damageOracle163(base,now,w,h)
@@ -124,12 +126,12 @@ func TestDamageRowsAB163(t *testing.T){
     for n:=0;n<reps;n++{
      if funcs[k](base,now,w,h)!=want{t.Fatal(scene.name,"damage mismatch")}
     }
-    us:=time.Since(start).Microseconds()
-    if us<=0{t.Fatal("invalid aggregate clock")}
-    sums[k]=append(sums[k],us)
+    ns:=time.Since(start).Nanoseconds()
+    if ns<=0{t.Fatal("invalid aggregate clock")}
+    sums[k]=append(sums[k],ns)
    }
   }
   for k:=range sums{sort.Slice(sums[k],func(i,j int)bool{return sums[k][i]<sums[k][j]})}
-  t.Logf("damage163 case=%s bounds=%v exact=true reps=%d baselineBlocksUs=%v candidateBlocksUs=%v medianPerFrameUs=%d/%d slowestBlockPerFrameUs=%d/%d",scene.name,want,reps,sums[0],sums[1],sums[0][blocks/2]/reps,sums[1][blocks/2]/reps,sums[0][blocks-1]/reps,sums[1][blocks-1]/reps)
+  t.Logf("damage163 case=%s bounds=%v exact=true reps=%d baselineBlocksNs=%v candidateBlocksNs=%v medianPerFrameNs=%d/%d slowestBlockPerFrameNs=%d/%d",scene.name,want,reps,sums[0],sums[1],sums[0][blocks/2]/reps,sums[1][blocks/2]/reps,sums[0][blocks-1]/reps,sums[1][blocks-1]/reps)
  }
 }
