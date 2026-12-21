@@ -35,6 +35,10 @@ func inkBackground(src []byte) (uint32,bool){
  return best,total>0&&count*6>=total
 }
 func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
+ return f.encodeRuns(src,w,h,y,w%8==0)
+}
+
+func(f *inkWriter)encodeRuns(src []byte,w,h,y int,grouped bool)[]byte{
  n:=w*h
  if n<4096||n>1500000||len(src)!=4*n{return nil}
  bg,ok:=inkBackground(src)
@@ -62,6 +66,40 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  var r,g,blue byte
  k,bit:=0,0
  for j:=0;j<n;j++{
+  // Aligned groups never cross a row. Check every byte, including
+  // alpha. A flat run needs at most one delta and one change bit.
+  if grouped && j%8==0 {
+   block:=src[j*4:j*4+32]
+   pair:=binary.LittleEndian.Uint64(block)
+   color:=uint32(pair)
+   if color==uint32(pair>>32) && pair==binary.LittleEndian.Uint64(block[8:]) &&
+      pair==binary.LittleEndian.Uint64(block[16:]) && pair==binary.LittleEndian.Uint64(block[24:]) {
+    if color>>24!=255{return nil}
+    if color==bg {
+     if columns {
+      for offset:=bit;offset<bit+8*h;offset+=h {
+       b[3+offset/8]|=1<<uint(offset%8)
+      }
+     }else{b[3+j/8]=255}
+    }else{
+     red,green,nextBlue:=byte(color),byte(color>>8),byte(color>>16)
+     if red!=r||green!=g||nextBlue!=blue{
+      change:=k
+      if columns{change=bit}
+      b[3+mask+change/8]|=1<<uint(change%8)
+      b=append(b,red-r,green-g,nextBlue-blue)
+      r,g,blue=red,green,nextBlue
+     }
+     k+=8
+    }
+    if columns{
+     bit+=8*h
+     if bit>=n{bit-=n-1}
+    }
+    j+=7
+    continue
+   }
+  }
   p:=src[j*4:][:4]
   if p[3]!=255{return nil}
   index,change:=j,k

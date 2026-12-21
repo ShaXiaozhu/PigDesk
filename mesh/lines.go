@@ -586,6 +586,11 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
  recovering:=baseline==0&&variants&&clientProbeTimeout(timeout)&&ctx.Err()==nil
  if baseline==0&&!recovering{return routeCompareOutcome{notice:"unsupported"}}
  if recovering{stalledProfile=timeout}
+ // Four verified complete frames already meet the idle scan target.
+ // Avoid disrupting that route with further provisional relay switches.
+ if policy.automatic && baseline>0 && baseline<=50 {
+  return routeCompareOutcome{notice:"unchanged",target:true}
+ }
  if policy.automatic && variants && pairHome {
   prioritizeDetourTrial(rows, home, peerHome, baseline)
  }

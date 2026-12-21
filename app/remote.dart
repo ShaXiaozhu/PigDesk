@@ -41,8 +41,15 @@ bool completeJpegAhead(Uint8List bytes,int start){
     &&bytes[start+2+n]==255&&bytes[start+3+n]==217;
 }
 // Wait for a complete, uncached frame before reducing the next interval.
-int relayTrialPause(int ms,int bytes){
+int relayTrialPause(int ms,int bytes,{int first=0}){
   if(ms<=0||bytes<=0||bytes>256*1024)return 4000;
+  // When a small frame completes promptly after a long first-block
+  // wait, pace the next idle probe by its tail. Retain the host guard
+  // and conservative spacing on large, congested or invalid samples.
+  final tail=ms-first;
+  if(first>=300&&first<=ms&&ms<=1500&&bytes<=128*1024&&tail<=150){
+    return max(1000,tail*8);
+  }
   return min(4000,max(1000,ms*4));
 }
 
@@ -829,7 +836,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
     final receiveStall=timedOut&&started&&relayReceiveStall(complete:probeReceived,waiting:wireReadStart>=0,
         wireWaitUs:waitingUs.toInt(),foreground:WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed);
     if(quickTrial&&lineTicket!=0&&started&&ms>0){
-      probeNext=clock.elapsedMilliseconds+relayTrialPause(ms,bytes);
+      probeNext=clock.elapsedMilliseconds+relayTrialPause(ms,bytes,first:probeFirst);
     }
     probeStart=-1;measuring=false;
     if(lineTicket!=0){

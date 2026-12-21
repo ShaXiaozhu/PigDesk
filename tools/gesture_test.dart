@@ -43,6 +43,12 @@ void main(){
    expect(relayTrialPause(1001,58683),4000);
    expect(relayTrialPause(30,300000),4000);
    expect(relayTrialPause(0,0),4000);
+   expect(relayTrialPause(675,32028,first:610),1000);
+   expect(relayTrialPause(675,32028,first:525),1200);
+   expect(relayTrialPause(675,32028,first:524),2700);
+   expect(relayTrialPause(675,32028,first:700),2700);
+   expect(relayTrialPause(675,160000,first:610),2700);
+   expect(relayTrialPause(1900,32028,first:1800),4000);
  });
  testWidgets('cached pixels survive release and expire on slot replacement',(tester)async{
    final cache=RelayStrips();
