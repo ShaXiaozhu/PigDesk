@@ -55,15 +55,17 @@ func TestHostedDesktop(t *testing.T){
 // proof of physical-GPU performance, and never save captured screen pixels.
 func TestHostedDup163(t *testing.T){
  if os.Getenv("PIGDESK_LAB")!="1"||os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted"{t.Skip("hosted only")}
- t.Run("changing",func(t *testing.T){testHostedDup163(t,1,false)})
+ t.Run("changing",func(t *testing.T){testHostedDup163(t,1,false,false)})
+ t.Run("changing-with-trigger",func(t *testing.T){testHostedDup163(t,1,false,true)})
  if os.Getenv("PIGDESK_DXGI_STAGE163")=="1"{
-  t.Run("changing-staging",func(t *testing.T){testHostedDup163(t,1,true)})
-  t.Run("settled-staging",func(t *testing.T){testHostedDup163(t,3,true)})
+  t.Run("changing-staging",func(t *testing.T){testHostedDup163(t,1,true,false)})
+  t.Run("settled-staging",func(t *testing.T){testHostedDup163(t,3,true,false)})
  }
- t.Run("settled",func(t *testing.T){testHostedDup163(t,3,false)})
+ t.Run("settled",func(t *testing.T){testHostedDup163(t,3,false,false)})
+ t.Run("settled-with-trigger",func(t *testing.T){testHostedDup163(t,3,false,true)})
 }
 
-func testHostedDup163(t *testing.T, flushCount int, forceStaging bool){
+func testHostedDup163(t *testing.T, flushCount int, forceStaging, presentFence bool){
  runtime.LockOSThread();defer runtime.UnlockOSThread()
  list,desktop:=screens();if len(list)==0{t.Skip("no interactive display")}
  d:=list[0]
@@ -239,7 +241,7 @@ func testHostedDup163(t *testing.T, flushCount int, forceStaging bool){
   relativeNs []int64
  }
  defer func(){
-  t.Logf("CAPTURE163_AGE flushes=%d force_staging=%t qpc_frequency_hz=%d wrong_accepted=%d wrong_gdi=%d unexpected_transfer=%d",flushCount,forceStaging,frequency,wrongAccepted,wrongGDI,unexpectedTransfer)
+  t.Logf("CAPTURE163_AGE flushes=%d force_staging=%t present_fence=%t qpc_frequency_hz=%d wrong_accepted=%d wrong_gdi=%d unexpected_transfer=%d rejected_before_trigger=%d",flushCount,forceStaging,presentFence,frequency,wrongAccepted,wrongGDI,unexpectedTransfer,attempt.diagnosticStaleRejected)
   for route,classesByRoute:=range ages{
    for shape,stats:=range classesByRoute{
     if stats.accepted==0{continue}
@@ -263,6 +265,7 @@ func testHostedDup163(t *testing.T, flushCount int, forceStaging bool){
    useFast:=(i+j)%2==1
    want,redrawQPC:=paintAndSync();start:=time.Now()
    cap,config:=&baseline,gdi;if useFast{cap,config=&attempt,p}
+   if presentFence{cap.diagnosticPresentAfter=redrawQPC}
    before:=cap.dupAttempts
    if !cap.readPixels(config,raw){t.Fatal("capture lost fallback")}
    took:=time.Since(start)

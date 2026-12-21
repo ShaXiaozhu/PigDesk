@@ -16,5 +16,5 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Compare default and forced staging with identical desktop repaints
-        run: go test -mod=mod -count=1 -v -run '^TestHostedDup163$' ./mesh
+      - name: Compare exact desktop repaints with a known present-time lower bound
+        run: go test -mod=mod -count=2 -v -run '^TestHostedDup163$/with-trigger$' ./mesh

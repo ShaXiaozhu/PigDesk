@@ -269,7 +269,7 @@ static DupStore* openDup(int x,int y,int w,int h){
 // a busy GPU temporarily while ordinary GDI capture continues. -3 marks
 // an unusable acquired frame (pointer, color or row validation); 0 means
 // no new desktop presentation, which is not an admission failure.
-static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* arrow,int diagnosticForceStaging){
+static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* arrow,int diagnosticForceStaging,int64_t diagnosticPresentAfter){
  if(!f)return 0;
  f->diagnosticLastPresent=0;f->diagnosticLastTransfer=0;
  f->attempts++;
@@ -300,6 +300,7 @@ static int dupScreen(DupStore* f,unsigned char* pixels,int hide,unsigned char* a
  CURSORINFO ci={0};ci.cbSize=sizeof(ci);
  if(!info.LastPresentTime.QuadPart){f->noPresent++;goto release;}
  if(info.ProtectedContentMaskedOut){f->protectedRejected++;f->pointerRejected++;answer=-3;goto release;}
+ if(diagnosticPresentAfter>0&&info.LastPresentTime.QuadPart<=diagnosticPresentAfter){answer=-4;goto release;}
  if(!f->pointerKnown){f->pointerUnknown++;f->pointerRejected++;answer=-3;goto release;}
  if(!f->hasPointer){f->pointerBaked++;f->pointerRejected++;answer=-3;goto release;}
  if(!GetCursorInfo(&ci)||!(ci.flags&CURSOR_SHOWING)){f->cursorUnavailable++;f->pointerRejected++;answer=-3;goto release;}
@@ -436,6 +437,8 @@ type captureState struct{
  dupRetry,dupPause time.Time
  dupChecked,lastFast bool
  diagnosticForceStaging bool
+ diagnosticPresentAfter int64
+ diagnosticStaleRejected int
  dupBusy int
  dupAttempts,dupProbeMisses int
  dupCounters [14]uint32
@@ -588,7 +591,8 @@ func(f *captureState)readPixels(p video,raw []byte)bool{
  var forceStaging C.int
  if f.diagnosticForceStaging{forceStaging=1}
  if f.dupChecked{
-  r:=C.dupScreen(f.dup,(*C.uchar)(&raw[0]),hide,arrow,forceStaging)
+  r:=C.dupScreen(f.dup,(*C.uchar)(&raw[0]),hide,arrow,forceStaging,C.int64_t(f.diagnosticPresentAfter))
+  if r==-4{f.diagnosticStaleRejected++}
   if r==1{f.dupBusy=0;f.lastFast=true;return true}
   f.observeDup(r)
   return gdi()
@@ -598,7 +602,8 @@ func(f *captureState)readPixels(p video,raw []byte)bool{
  // A moving desktop may make two consecutive captures differ; do not lower
  // the comparison threshold and do not opt in on an ambiguous result.
  f.dupPixels=resize(f.dupPixels,len(raw))
- r:=C.dupScreen(f.dup,(*C.uchar)(&f.dupPixels[0]),hide,arrow,forceStaging)
+ r:=C.dupScreen(f.dup,(*C.uchar)(&f.dupPixels[0]),hide,arrow,forceStaging,C.int64_t(f.diagnosticPresentAfter))
+ if r==-4{f.diagnosticStaleRejected++}
  // The still-unverified texture is used only as a parity probe. Do not
  // extend its native ownership across the authoritative GDI capture.
  if r==1&&C.releaseDupFrame(f.dup)<0{r=-1}
@@ -611,7 +616,7 @@ func(f *captureState)readPixels(p video,raw []byte)bool{
  // Give only unverified duplicate captures a progressively wider retry
  // interval after unusable frames or parity disagreement. A desktop with
  // no new presentation need not accumulate failures. GDI stays fresh.
- if f.dup!=nil&&!f.dupChecked{f.scheduleDupProbe(time.Now(),r!=0)}
+ if f.dup!=nil&&!f.dupChecked{f.scheduleDupProbe(time.Now(),r!=0&&r!=-4)}
  return ok
 }
 // Capture-only test diagnostics; no desktop pixels or identifiers are kept.
