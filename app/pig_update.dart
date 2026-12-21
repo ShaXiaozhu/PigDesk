@@ -279,6 +279,16 @@ UpdateSource _source(_Release release,bool encrypted,{bool api=false,InternetAdd
         return Socket.startConnect(addresses.first,443);
       };
     }
+    if(api&&release.id==0){
+      // A fast HTML response has no numeric asset ID. Only reuse an
+      // API result if it describes the exact package the user accepted.
+      final found=(await _read(client,false)).release;
+      if(found==null||found.id<=0||found.version!=release.version||
+          found.digest!=release.digest||found.size!=release.size||(Platform.isWindows&&found.signature!=release.signature)){
+        throw const HttpException('different asset');
+      }
+      return _openAsset(client,found,true);
+    }
     return _openAsset(client,release,api);
   },(){
     closed=true;
@@ -385,7 +395,7 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
           cached = null;
         });
         Future<void> install(_Release release) async {
-          change(() { busy = true; status = Msg.preparing.text; });
+          change(() { busy = true; status = cached==null?Msg.selectingDownload.text:Msg.preparing.text; });
           try {
             final dir = Directory('${(await getTemporaryDirectory()).path}/pig-updates');
             await dir.create(recursive:true);
@@ -393,11 +403,12 @@ Future<void> checkPigUpdate(BuildContext context, {bool silent = false}) async {
             if (cached == null) {
               await downloadFastestUpdate([
                 ()=>_source(release,encrypted),
-                if(release.id>0)()=>_source(release,encrypted,api:true),
+                ()=>_source(release,encrypted,api:true),
                 if(!encrypted)()=>_source(release,false,family:InternetAddressType.IPv4),
                 if(!encrypted)()=>_source(release,false,family:InternetAddressType.IPv6),
               ],file,release.size,release.digest,(p) {
-                if (ctx.mounted) change(() {progress=p;status=Msg.downloading.fmt((p*100).floor());});
+                if (ctx.mounted) change(() {progress=p==0?null:p;
+                  status=p==0?Msg.retryDownload.text:Msg.downloading.fmt((p*100).floor());});
               });
               cached = file;
             }

@@ -497,6 +497,24 @@ func routeRetryDelay(result routeCompareOutcome,ended error,longPath bool)time.D
  }
  return 4*time.Minute
 }
+// A slow asymmetric relay can otherwise spend its first trial pinning
+// both devices to the distant controller region. Move one measured
+// alternative ahead of it. The existing full-frame comparison still
+// decides which path to retain, including after cancellation.
+func prioritizeDetourTrial(rows []RelayLine, home, peer string, baseline int) {
+ if baseline < 500 || asia(home) || asia(peer) || peer == "" || home == peer { return }
+ best := -1
+ for i, line := range rows {
+  if line.ID <= 0 || line.ID > 999 || !pairable(line) || !asia(line.Code) || line.MS <= 0 || line.MS > 180 { continue }
+  if best < 0 || line.MS < rows[best].MS { best = i }
+ }
+ if best > 0 {
+  candidate := rows[best]
+  copy(rows[1:best+1], rows[:best])
+  rows[0] = candidate
+ }
+}
+
 func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine,home string,previous homeChoice,apply func(homeChoice)bool,limit int,variants bool,policy routeTrialPolicy)routeCompareOutcome{
  var ref,stalledProfile frameReply
  score:=func(code string,ceiling,bestWorst int,pair bool,wait time.Duration)(int,int,frameReply,bool){
@@ -568,6 +586,9 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
  recovering:=baseline==0&&variants&&clientProbeTimeout(timeout)&&ctx.Err()==nil
  if baseline==0&&!recovering{return routeCompareOutcome{notice:"unsupported"}}
  if recovering{stalledProfile=timeout}
+ if policy.automatic && variants && pairHome {
+  prioritizeDetourTrial(rows, home, peerHome, baseline)
+ }
  bestWorst:=baseline
  winner,current,tried,valid:=previous,previous,0,0
  restoreNeeded:=false

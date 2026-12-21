@@ -234,6 +234,8 @@ enum Msg {
   updateHost("连接 {0} 失败，备用查询也未成功。","連線 {0} 失敗，備用查詢也未成功。","Could not reach {0}. The alternate check also failed."),
   rateLimit("GitHub 请求次数已达上限，请稍后重试。", "GitHub 請求次數已達上限，請稍後重試。", "GitHub rate limit reached. Try again later."),
   checkError("检查失败，请检查网络。", "檢查失敗，請檢查網路。", "Unable to check for updates. Check your network."),
+  selectingDownload("正在测速并选择下载线路…", "正在測速並選擇下載線路…", "Testing download routes…"),
+  retryDownload("下载中断或校验失败，正在切换线路…", "下載中斷或驗證失敗，正在切換線路…", "Download interrupted or verification failed. Switching routes…"),
   preparing("正在准备更新…", "正在準備更新…", "Preparing update…"),
   downloading("正在下载 {0}%", "正在下載 {0}%", "Downloading {0}%"),
   validating("正在验证安装包…", "正在驗證安裝套件…", "Verifying package…"),
