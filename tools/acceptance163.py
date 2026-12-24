@@ -9,6 +9,7 @@ quality independently; this script only checks the evidence and arithmetic.
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 from fractions import Fraction
 import hashlib
 import json
@@ -58,23 +59,52 @@ def file_evidence(root: Path, artifact: dict):
     return file
 
 
-def video_probe(file: Path):
-    """Inspect the clip itself, not merely the operator's claimed capture FPS."""
+@dataclass(frozen=True)
+class VideoTiming:
+    fps: Fraction
+    frame_count: int
+    rounding_s: Fraction = Fraction(0)
+
+
+def video_probe(file: Path) -> VideoTiming:
+    """Verify decoded presentation timestamps against the camera cadence."""
     try:
         raw = subprocess.run(
-            ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
-             "-show_entries", "stream=avg_frame_rate,r_frame_rate,nb_read_frames", "-of", "json",
-             str(file)],
+            ["ffprobe", "-v", "error", "-show_frames", "-count_frames", "-select_streams", "v:0",
+             "-show_entries", "stream=avg_frame_rate,r_frame_rate,time_base,nb_read_frames:"
+             "frame=best_effort_timestamp", "-of", "json", str(file)],
             check=True, capture_output=True, text=True, timeout=300,
         )
-        stream = json.loads(raw.stdout)["streams"][0]
+        result = json.loads(raw.stdout)
+        stream = result["streams"][0]
         fps = Fraction(stream["avg_frame_rate"])
         nominal_fps = Fraction(stream["r_frame_rate"])
-        frames = int(stream["nb_read_frames"])
+        time_base = Fraction(stream["time_base"])
+        frame_count = int(stream["nb_read_frames"])
+        timestamps = [int(frame["best_effort_timestamp"]) for frame in result["frames"]]
     except (OSError, ValueError, KeyError, IndexError, ZeroDivisionError, subprocess.SubprocessError) as exc:
         raise EvidenceError("ffprobe could not verify recorded video") from exc
-    require(fps == nominal_fps, "video has differing nominal/average rate; use original CFR recording")
-    return fps, frames
+    require(not raw.stderr.strip(), "ffprobe reported a video decoding error")
+    require(fps == nominal_fps and fps >= MIN_FPS and time_base > 0,
+            "require original >=240fps CFR recording")
+    require(len(timestamps) == frame_count and frame_count >= 2, "missing decoded frame timestamps")
+
+    # Containers may round a fractional tick period. Permit adjacent ticks
+    # that round down/up, and keep every frame within a tick of the grid.
+    period = 1 / (fps * time_base)
+    ticks, scale = period.numerator, period.denominator
+    shortest = ticks // scale
+    longest = (ticks + scale - 1) // scale
+    require(shortest >= 1, "video time base is too coarse to verify frame cadence")
+    first = previous = timestamps[0]
+    for index, timestamp in enumerate(timestamps[1:], 1):
+        require(shortest <= timestamp - previous <= longest
+                and abs((timestamp - first) * scale - index * ticks) < scale,
+                f"video frame {index}: non-uniform presentation timestamps")
+        previous = timestamp
+    # When the grid uses fractional ticks, reserve one tick at each end
+    # of the optical interval for timestamp quantization, then round up.
+    return VideoTiming(fps, frame_count, 2 * time_base if scale != 1 else Fraction(0))
 
 
 def nearest_rank95(values):
@@ -141,8 +171,9 @@ def validate(manifest: dict, root: Path, commit: str, *, probe=video_probe,
         require(recording != log, "recording and actual client log must be distinct artifacts")
         require(video["sha256"] not in digests, "do not reuse the same optical recording across sessions")
         digests.add(video["sha256"])
-        fps, frame_count = probe(recording)
-        require(fps >= MIN_FPS and frame_count > 0, f"{prefix}: require original >=240fps optical clip")
+        timing = probe(recording)
+        require(timing.fps >= MIN_FPS and timing.frame_count > 0,
+                f"{prefix}: require original >=240fps optical clip")
         trials = session.get("trials")
         require(isinstance(trials, list) and MIN_TRIALS <= len(trials) <= 200,
                 f"{prefix}: record 30..200 consecutive attempts, including failures")
@@ -151,9 +182,9 @@ def validate(manifest: dict, root: Path, commit: str, *, probe=video_probe,
             require(isinstance(sample, dict) and sample.get("sequence") == index,
                     f"{prefix}: missing, duplicate or unordered attempt")
             before, complete = sample.get("last_frame_before_contact"), sample.get("first_complete_frame")
-            require(strict_int(before) and before > last and before < frame_count,
+            require(strict_int(before) and before > last and before < timing.frame_count,
                     f"{prefix}: invalid or overlapping contact index #{index}")
-            require(strict_int(complete) and before < complete < frame_count,
+            require(strict_int(complete) and before < complete < timing.frame_count,
                     f"{prefix}: #{index} never produced a complete visible frame, or frame index is invalid")
             require(sample.get("complete") is True and sample.get("quality_unchanged") is True,
                     f"{prefix}: #{index} incomplete or reduced quality")
@@ -161,7 +192,8 @@ def validate(manifest: dict, root: Path, commit: str, *, probe=video_probe,
             # the pre-contact frame; completion may have been at the end
             # of the first complete frame. Include one full extra camera
             # interval and round UP to a microsecond, without float drift.
-            samples.append(math.ceil(Fraction((complete-before+1) * 1_000_000, 1) / fps))
+            bound_s = Fraction(complete - before + 1) / timing.fps + timing.rounding_s
+            samples.append(math.ceil(bound_s * 1_000_000))
             last = complete
         ordered = sorted(samples)
         median = Fraction(ordered[(len(ordered)-1)//2]+ordered[len(ordered)//2], 2)

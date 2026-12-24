@@ -293,9 +293,10 @@ actual reviewed data):
 
 Supply all six sessions, recorded clip and route log file for each, and every
 attempt in sequence (30–200 each). Use distinct clips per scene/path.
-The command below first checks hashes, original clip nominal/average FPS and
-decoded frame count using `ffprobe`, frame bounds, conservative per-attempt
-values, and the complete case matrix. It **fails** absent evidence, if any
+The command below first checks hashes, clip cadence using decoded presentation timestamps in `ffprobe`, frame bounds,
+conservative per-attempt values, and the complete case matrix. If the expected
+frame period uses fractional container ticks, the bound includes two ticks of
+rounding allowance. It **fails** absent evidence, if any
 attempt was over 50ms or incomplete, or if independent review was omitted.
 
 ```bash

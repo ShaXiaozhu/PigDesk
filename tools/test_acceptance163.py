@@ -6,9 +6,11 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from subprocess import CompletedProcess
+from unittest.mock import patch
 
 from acceptance163 import (
-    EvidenceError, PATHS, SCENES, SCHEMA, main, nearest_rank95, validate,
+    EvidenceError, PATHS, SCENES, SCHEMA, VideoTiming, main, nearest_rank95, validate, video_probe,
 )
 
 COMMIT = "a" * 40
@@ -63,7 +65,7 @@ class AcceptanceTests(unittest.TestCase):
         return manifest
 
     def check(self, manifest, **kwargs):
-        return validate(manifest, self.root, COMMIT, probe=lambda _: (Fraction(240), 1500), **kwargs)
+        return validate(manifest, self.root, COMMIT, probe=lambda _: VideoTiming(Fraction(240), 1500), **kwargs)
 
     def test_conservative_bound_and_outlier(self):
         m = self.mock_manifest()
@@ -77,6 +79,32 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(r["within_50ms"], 29)
         self.assertFalse(r["meets_limit"])
         self.assertEqual(nearest_rank95(list(range(20))), 18)
+
+    def test_camera_cadence(self):
+        def probe(timestamps, time_base):
+            payload = {
+                "streams": [{"avg_frame_rate": "240/1", "r_frame_rate": "240/1",
+                             "time_base": time_base, "nb_read_frames": str(len(timestamps))}],
+                "frames": [{"best_effort_timestamp": tick} for tick in timestamps],
+            }
+            response = CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
+            with patch("acceptance163.subprocess.run", return_value=response):
+                return video_probe(self.root / "test.mp4")
+
+        self.assertEqual(probe([0, 80, 160, 240, 320], "1/19200"), VideoTiming(Fraction(240), 5))
+        for timestamps in ([0, 80, 168, 240, 320], [0, 80, 80, 240, 320], [0, 80, 240, 320]):
+            with self.subTest(timestamps=timestamps), self.assertRaisesRegex(EvidenceError, "non-uniform"):
+                probe(timestamps, "1/19200")
+        self.assertEqual(probe([0, 4, 8, 12, 17, 21], "1/1000"),
+                         VideoTiming(Fraction(240), 6, Fraction(2, 1000)))
+        with self.assertRaisesRegex(EvidenceError, "non-uniform"):
+            probe([0, 4, 8, 12, 16, 20, 24], "1/1000")
+
+    def test_timestamp_rounding_increases_optical_bound(self):
+        result = validate(self.mock_manifest(), self.root, COMMIT,
+                          probe=lambda _: VideoTiming(Fraction(240), 1500, Fraction(2, 1000)))
+        self.assertTrue(all(row["optical_bound_max_us"] == 52_000 for row in result))
+        self.assertTrue(all(not row["meets_limit"] for row in result))
 
     def test_gate_rejects_missing_mismatched_and_unreviewable(self):
         d = self.mock_manifest()
