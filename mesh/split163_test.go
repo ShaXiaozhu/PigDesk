@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"tailscale.com/tailcfg"
 	"os"
 	"os/exec"
 	"runtime/debug"
@@ -161,6 +164,17 @@ func split163Host(t *testing.T, peer split163Peer, count int, scenes [2][2]video
 			i++
 		}
 	}
+	if os.Getenv("REGION171")=="hkg"{
+		request,e:=peer.read()
+		if e!=nil||!bytes.Equal(request,[]byte("two-ends")){t.Fatal("missing survey request",e)}
+		rows:=probeSplit171(t)
+		data:=encodeSurvey(171,rows)
+		if len(data)<6{t.Fatal("host missing timing data")}
+		if e=peer.send(data);e!=nil{t.Fatal(e)}
+		choice,e:=peer.read();if e!=nil{t.Fatal(e)}
+		saveSplit171(t,choice,rows)
+		if e=peer.send([]byte("ok171"));e!=nil{t.Fatal(e)}
+	}
 	done, err := peer.read()
 	if err != nil || !bytes.Equal(done, []byte("done163")) { t.Fatal("controller did not finish",err) }
 }
@@ -199,6 +213,7 @@ func split163Control(t *testing.T, peer split163Peer, count int, scenes [2][2]vi
 	close(stop)
 	sendErr:=<-sent
 	if err!=nil||sendErr!=nil||!bytes.Equal(got,[]byte("ready162")) {t.Fatal("split handshake failed",err,sendErr)}
+	baseline,firstLow:=0,0
 	for scene,frames:=range scenes {
 		var first,strip,full,sizes []int64
 		for i:=0;i<split163Warmup+count;i++{
@@ -211,8 +226,30 @@ func split163Control(t *testing.T, peer split163Peer, count int, scenes [2][2]vi
 			if warmup {continue}
 			first,strip,full,sizes=append(first,x.firstPacket),append(strip,x.firstStrip),append(full,x.fullDecode),append(sizes,int64(x.bytes))
 		}
+		if scene==0{
+			baseline=int((max(full[0],full[1])+999)/1000)
+			firstLow=int((min(strip[0],strip[1])+999)/1000)
+		}
 		a,b,c,d:=split163Quantiles(first),split163Quantiles(strip),split163Quantiles(full),split163Quantiles(sizes)
 		fmt.Printf("SPLIT163_RESULT scene=%s samples=%d firstPacketMedianUs=%d firstPacketP95Us=%d firstStripMedianUs=%d firstStripP95Us=%d fullDecodedMedianUs=%d fullDecodedP95Us=%d fullDecodedMaxUs=%d fullDecodedWithin50=%d medianBytes=%d pixelExact=true physicalDisplayMeasured=false\n",split163Scenes[scene],count,a.median,a.p95,b.median,b.p95,c.median,c.p95,c.max,c.under50,d.median)
+	}
+	if os.Getenv("REGION171")=="hkg"{
+		if err=peer.send([]byte("two-ends"));err!=nil{t.Fatal(err)}
+		rows:=probeSplit171(t)
+		data,e:=peer.read()
+		if e!=nil{t.Fatal(e)}
+		ch:=make(chan int,1)
+		n:=Node{lineCmd:ch,info:Info{Route:"Relay",RouteSurvey:171}}
+		n.ReportSurvey(data)
+		hints:=n.takeSurvey(ch)
+		for _,l:=range rows{fmt.Printf("LEGS171 region=%s controller=%d host=%d ms\\n",l.Code,l.MS,hints[l.ID])}
+		best:=twoEndTrial(rows,hints,"hkg","hkg",false,baseline,firstLow)
+		if best<0{t.Fatal("no trial met the two-leg margin",baseline,firstLow)}
+		choice:=[]byte(rows[best].Code)
+		fmt.Printf("CANDIDATE171 firstLowMs=%d baselineMs=%d chosen=%s\\n",firstLow,baseline,choice)
+		saveSplit171(t,choice,rows)
+		if e=peer.send(choice);e!=nil{t.Fatal(e)}
+		ok,e:=peer.read();if e!=nil||!bytes.Equal(ok,[]byte("ok171")){t.Fatal("missing selection receipt",e)}
 	}
 	if err=peer.send([]byte("done163"));err!=nil{t.Fatal(err)}
 }
@@ -264,10 +301,28 @@ func TestRelaySplit163(t *testing.T) {
 	case "public-derp":
 		path="public-DERP-codec-only"
 		node=os.Getenv("PIGDESK_SPLIT163_RELAY")
+		if os.Getenv("LAB171")=="split"{
+			code:=os.Getenv("REGION171")
+			if code=="chosen"{
+				b,e:=os.ReadFile(".chosen");if e!=nil{t.Fatal(e)}
+				code=string(b)
+			}
+			official,e:=splitOfficialHosts(ctx);if e!=nil{t.Fatal(e)}
+			var nodes []string
+			for h,r:=range official{if r==code{nodes=append(nodes,h)}}
+			sort.Strings(nodes)
+			if len(nodes)==0{t.Fatal("no official node for requested region")}
+			node=nodes[0]
+		}
 		if !publicDERP.MatchString(node){t.Fatal("specify an official public DERP hostname")}
 		k:=key.NewNode()
-		pub,err:=k.Public().MarshalText();if err!=nil{t.Fatal(err)}
-		fmt.Println(split163KeyPrefix+string(pub))
+		if os.Getenv("LAB171")=="split"{
+			data,err:=os.ReadFile(".one-run-node");if err!=nil{t.Fatal(err)}
+			if json.Unmarshal(data,&k)!=nil||k.IsZero(){t.Fatal("missing one-run identity")}
+		}else{
+			pub,err:=k.Public().MarshalText();if err!=nil{t.Fatal(err)}
+			fmt.Println(split163KeyPrefix+string(pub))
+		}
 		fmt.Println("Paste counterpart ephemeral public key (test identities only):")
 		rd:=bufio.NewReader(io.LimitReader(os.Stdin,256))
 		line,err:=rd.ReadString('\n');if err!=nil{t.Fatal(err)}
@@ -397,4 +452,44 @@ func TestRelaySplitCodec163(t *testing.T) {
 	values:=[]int64{51000,1,49000,50000,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17}
 	q:=split163Quantiles(values)
 	if q.p95!=50000||q.max!=51000||q.under50!=19||values[0]!=51000{t.Fatal("invalid nearest rank calculation",q)}
+}
+
+// Local to the disposable runner. The artifact contains only the
+// one-run public node label. No access to a user network is requested.
+func TestPrepareSplit171(t *testing.T){
+ if os.Getenv("LAB171")!="prepare"{t.Skip("dedicated runner pair")}
+ k:=key.NewNode()
+ raw,err:=json.Marshal(k)
+ if err!=nil{t.Fatal("one-run identity")}
+ var verified key.NodePrivate
+ if json.Unmarshal(raw,&verified)!=nil||verified.Public()!=k.Public(){t.Fatal("identity roundtrip")}
+ pub,err:=k.Public().MarshalText()
+ if err!=nil{t.Fatal(err)}
+ if err=os.WriteFile(".one-run-node",raw,0600);err!=nil{t.Fatal(err)}
+ if err=os.WriteFile("public-label.txt",append(pub,10),0600);err!=nil{t.Fatal(err)}
+}
+
+func probeSplit171(t *testing.T)[]RelayLine{
+ t.Helper()
+ c:=http.Client{Timeout:8*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ res,e:=c.Get("https://login.tailscale.com/derpmap/default")
+ if e!=nil{t.Fatal(e)}
+ defer res.Body.Close()
+ var dm tailcfg.DERPMap
+ if res.StatusCode!=200||json.NewDecoder(io.LimitReader(res.Body,2<<20)).Decode(&dm)!=nil{t.Fatal("official map")}
+ rows:=surveyRows(relayLines(&dm),"hkg")
+ ctx,stop:=context.WithTimeout(context.Background(),1450*time.Millisecond)
+ defer stop()
+ scanLines(ctx,rows,measureEndpoint,func(){})
+ return rows
+}
+func saveSplit171(t *testing.T,code []byte,rows []RelayLine){
+ t.Helper()
+ for _,l:=range rows{
+  if l.Code==string(code)&&l.MS>0{
+   if err:=os.WriteFile(".chosen",code,0600);err!=nil{t.Fatal(err)}
+   return
+  }
+ }
+ t.Fatal("not a probed region")
 }
