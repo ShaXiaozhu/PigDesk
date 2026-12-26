@@ -1,0 +1,70 @@
+name: Same-runner 1080p relay comparison 168 and 169
+on:
+  push:
+    branches: ['test/paired-169-compare']
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 14
+    env:
+      PIGDESK_LAB: '1'
+      PIGDESK_SPLIT163_LAB: '1'
+      GOTOOLCHAIN: go1.25.5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: 73d983a819a1120b031f4fe1d69111d09346b22d
+          path: previous
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: 16afd7ca7bba4152628df68d6399b98bcdefc203
+          path: next
+      - name: Compile the two unmodified production relay labs
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global core.longpaths true
+          for src in previous next; do
+            (cd "$src" && git rev-parse HEAD && go test -mod=mod -c -o paired.exe ./mesh)
+          done
+      - name: Alternate order using the official public DERP and loopback, checking every pixel
+        shell: bash
+        run: |
+          python -X utf8 - <<'PY'
+          import collections, os, pathlib, statistics, subprocess
+          results=collections.defaultdict(list)
+          order=['previous','next','next','previous']
+          if os.name=='nt': order=['next','previous','previous','next']
+          for idx,src in enumerate(order):
+              exe=pathlib.Path(src,'paired.exe').resolve()
+              run=subprocess.run([str(exe),'-test.run=^TestRelaySplitHosted163$','-test.v','-test.timeout=180s'],cwd=src,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=190)
+              if run.returncode:
+                  print(run.stdout[-2200:])
+                  raise SystemExit('split lab failed')
+              for line in run.stdout.splitlines():
+                  if ' control SPLIT163_META ' in line:
+                      print('PAIR169',src,idx,line.split('SPLIT163_META ')[1],flush=True)
+                  if ' control SPLIT163_FRAME ' not in line:continue
+                  path=line.split(' control SPLIT163_FRAME ')[0].split()[-1]
+                  data=dict(x.split('=',1) for x in line.split('SPLIT163_FRAME ')[1].split())
+                  assert data['pixelExact']=='true'
+                  if data['warmup']=='true':continue
+                  key=(path,data['scene'],src)
+                  results[key].append([int(data[n]) for n in ['firstPacketUs','firstStripDecodedUs','fullDecodedUs','bytes']])
+          assert len(results)==8
+          for (path,scene,src),rows in sorted(results.items()):
+              assert len(rows)==40
+              assert sorted(r[-1] for r in rows)==sorted(r[-1] for r in results[path,scene,'previous'])
+              values=list(zip(*rows))
+              medians=[statistics.median(v) for v in values]
+              p95=[sorted(v)[37] for v in values]
+              print('PAIR169_RESULT',path,scene,src,'samples=40 firstPacket/firstStrip/fullDecode/bytes median=',medians,'p95=',p95,'fullDecodeWithin50=',sum(v<=50000 for v in values[2]),'pixelExact=true sizeMatched=true physicalDisplayMeasured=false')
+          PY
