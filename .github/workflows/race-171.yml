@@ -1,0 +1,28 @@
+name: PigDesk 171 relay selection and input race checks
+on:
+  push:
+    branches: [test/race-171]
+permissions:
+  contents: read
+jobs:
+  race:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 16
+    env:
+      GOTOOLCHAIN: go1.25.5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Repeat the survey, feedback and input tests with the race detector
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code e833c811fb4a2ca5cebc1877c0e019b6ab675c53 -- mesh app native
+          git config --global core.longpaths true
+          go test -mod=mod -race -count=5 -v -run '^TestRelay(CompactInput171|CompactStream171|TwoEndTrial171|SurveyBounds171)$' ./mesh
