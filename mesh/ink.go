@@ -15,7 +15,7 @@ import (
 // colour changes in that stream. Byte differences wrap modulo 256.
 type inkWriter struct{
  dense,planar,vertical,fastMasks bool
- scalarColumns bool // force general mask path in paired tests
+ scalarColumns,scalarLead bool // force general mask paths in paired tests
  packedMasks []byte
  planes []byte
  raw []byte
@@ -92,6 +92,44 @@ func paperColumns(src,b []byte,w,h int,bg uint32)[]byte{
  return b
 }
 
+// Lead strips use row-major paper bits but number color changes by
+// foreground pixel. Aligned gradients often repeat in pairs even when
+// all eight pixels are not identical. Compare the full RGBA words before
+// skipping any duplicates. The encoder reserves room for every delta.
+func leadRowMasks(src,b []byte,bg uint32)[]byte{
+ mask:=len(src)/32
+ paper,changes:=b[3:3+mask],b[3+mask:]
+ clear(changes)
+ prev:=uint32(0xff000000)
+ k:=0
+ for i:=range paper{
+  block:=src[i*32:i*32+32]
+  a:=binary.LittleEndian.Uint64(block)
+  c:=binary.LittleEndian.Uint64(block[8:])
+  d:=binary.LittleEndian.Uint64(block[16:])
+  e:=binary.LittleEndian.Uint64(block[24:])
+  step,bits:=1,byte(1)
+  if uint32((a^a>>32)|(c^c>>32)|(d^d>>32)|(e^e>>32))==0{
+   step,bits=2,3
+   if a==c&&a==d&&a==e{step,bits=8,255}
+  }
+  var row byte
+  for j:=0;j<8;j+=step{
+   color:=binary.LittleEndian.Uint32(block[j*4:])
+   if color>>24!=255{return nil}
+   if color==bg{row|=bits<<uint(j);continue}
+   if color!=prev{
+    changes[k/8]|=1<<uint(k%8)
+    b=append(b,byte(color)-byte(prev),byte(color>>8)-byte(prev>>8),byte(color>>16)-byte(prev>>16))
+    prev=color
+   }
+   k+=step
+  }
+  paper[i]=row
+ }
+ return b
+}
+
 func(f *inkWriter)encodeRuns(src []byte,w,h,y int,grouped bool)[]byte{
  n:=w*h
  if n<4096||n>1500000||len(src)!=4*n{return nil}
@@ -116,7 +154,10 @@ func(f *inkWriter)encodeRuns(src []byte,w,h,y int,grouped bool)[]byte{
  if cap(f.raw)<start+3*n{f.raw=make([]byte,start+3*n)}
  b:=f.raw[:start]
  binary.LittleEndian.PutUint32(b,bg&0xffffff)
- if columns&&grouped&&paperHeavy&&w%8==0&&h%8==0&&!f.scalarColumns{
+ if y==0&&f.fastMasks&&grouped&&w%8==0&&n>=32768&&!paperHeavy&&!f.scalarLead{
+  b=leadRowMasks(src,b,bg)
+  if b==nil{return nil}
+ }else if columns&&grouped&&paperHeavy&&w%8==0&&h%8==0&&!f.scalarColumns{
   b=paperColumns(src,b,w,h,bg)
   if b==nil{return nil}
  }else{

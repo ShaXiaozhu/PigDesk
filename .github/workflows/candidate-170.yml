@@ -1,0 +1,95 @@
+name: PigDesk 170 candidate (not released)
+on:
+  push:
+    branches: ['test/relay-170-recovery']
+permissions:
+  contents: read
+concurrency:
+  group: pigdesk-170-candidate
+  cancel-in-progress: true
+env:
+  GOTOOLCHAIN: go1.25.5
+  GH_REPO: ShaXiaozhu/PigDesk
+defaults:
+  run:
+    shell: bash
+jobs:
+  compile:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    outputs:
+      apk: ${{ steps.stage.outputs.apk }}
+      zip: ${{ steps.stage.outputs.zip }}
+    env:
+      VERSION: 0.1.170
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-java@v5
+        if: runner.os == 'Linux'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Flutter and Go
+        run: |
+          go version
+          git config --global core.longpaths true
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            git clone -q --depth 1 --branch 3.29.3 https://github.com/flutter/flutter.git C:/flutter-pd
+            echo 'C:\flutter-pd\bin' >> "$GITHUB_PATH"
+            where.exe gcc
+          else
+            git clone -q --depth 1 --branch 3.29.3 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+            echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+            echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - name: Test and build
+        id: build
+        run: |
+          flutter config --no-analytics
+          python -X utf8 tools/build.py
+      - name: Exercise the updater with the real public package
+        run: |
+          python -X utf8 tools/live_update170.py
+      - name: Build independent network lab for authorized physical test devices
+        run: |
+          python -X utf8 tools/test_peer_relay.py
+          python -X utf8 tools/test_acceptance163.py
+          mkdir -p physical-lab
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            CGO_ENABLED=1 CC=gcc go test -mod=mod -c -o physical-lab/pigdesk-split-windows.exe ./mesh
+          else
+            GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" go test -mod=mod -c -o physical-lab/pigdesk-split-android ./mesh
+          fi
+          cp tools/split-relay-lab.md tools/latency-fixture.html tools/acceptance163.py physical-lab/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: physical-network-lab-${{ runner.os }}
+          path: physical-lab/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Stage unsigned input for this run
+        id: stage
+        env:
+          SHA: ${{ steps.build.outputs.digest }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then name=PigDesk-windows-x64.zip; else name=PigDesk.apk; fi
+          mv "bundle/$name" "bundle/$name.part"
+          echo "${name##*.}=$SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-v0.1.170-unsigned-${{ runner.os }}
+          path: bundle/*.part
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true

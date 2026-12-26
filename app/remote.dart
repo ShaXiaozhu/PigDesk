@@ -826,7 +826,9 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
   void requestFull(){
     if(canMeasure)beginFull();
   }
-  void beginFull(){
+  // Deliver the negotiated options and the associated frame ticket in
+  // one synchronous socket write. Preserve legacy command order.
+  void beginFull()=>batchOps((){
     syncOptions();
     probeId=probeId%255+1;
     probeRoute=route;
@@ -840,7 +842,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
     // slot. Return a distinct, actual client timeout before its 24s
     // native deadline. A manual full-refresh diagnostic stays at 20s.
     probeTimeout=Timer(Duration(seconds:lineTicket==0?20:18),()=>endProbe(Msg.probeFail.text,timedOut:true));
-  }
+  });
   void endProbe(String result,{int ms=0,int bytes=0,bool timedOut=false}){
     probeTimeout?.cancel();
     final started=probeStart>=0;

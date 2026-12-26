@@ -146,7 +146,10 @@ void main(){
    await tester.pumpWidget(MaterialApp(home:screen));
    final dynamic state=tester.state(find.byWidget(screen));
    state.monitor=false;state.reuseSupported=true;state.adaptive=true;state.config.hardware=false;
+   writeSizes.clear();sentOps.clear();
    state.lineTick(<String,dynamic>{'FrameTicket':3,'Route':'Relay'});
+   expect(writeSizes,[70]);
+   expect(sentOps,[11,...List.filled(11,12),10,12]);
    expect(state.lineTicket,3);
    expect(state.probeStart,greaterThanOrEqualTo(0));
    final id=state.probeId;
