@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -264,10 +265,24 @@ func TestRelaySplit163(t *testing.T) {
 	case "public-derp":
 		path="public-DERP-codec-only"
 		node=os.Getenv("PIGDESK_SPLIT163_RELAY")
+		if os.Getenv("LAB170")=="split"{
+			code:=os.Getenv("REGION170")
+			official,e:=splitOfficialHosts(ctx);if e!=nil{t.Fatal(e)}
+			var nodes []string
+			for h,r:=range official{if r==code{nodes=append(nodes,h)}}
+			sort.Strings(nodes)
+			if len(nodes)==0{t.Fatal("no official node for requested region")}
+			node=nodes[0]
+		}
 		if !publicDERP.MatchString(node){t.Fatal("specify an official public DERP hostname")}
 		k:=key.NewNode()
-		pub,err:=k.Public().MarshalText();if err!=nil{t.Fatal(err)}
-		fmt.Println(split163KeyPrefix+string(pub))
+		if os.Getenv("LAB170")=="split"{
+			data,err:=os.ReadFile(".one-run-node");if err!=nil{t.Fatal(err)}
+			if json.Unmarshal(data,&k)!=nil||k.IsZero(){t.Fatal("missing one-run identity")}
+		}else{
+			pub,err:=k.Public().MarshalText();if err!=nil{t.Fatal(err)}
+			fmt.Println(split163KeyPrefix+string(pub))
+		}
 		fmt.Println("Paste counterpart ephemeral public key (test identities only):")
 		rd:=bufio.NewReader(io.LimitReader(os.Stdin,256))
 		line,err:=rd.ReadString('\n');if err!=nil{t.Fatal(err)}
@@ -397,4 +412,19 @@ func TestRelaySplitCodec163(t *testing.T) {
 	values:=[]int64{51000,1,49000,50000,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17}
 	q:=split163Quantiles(values)
 	if q.p95!=50000||q.max!=51000||q.under50!=19||values[0]!=51000{t.Fatal("invalid nearest rank calculation",q)}
+}
+
+// Local to the disposable runner. The artifact contains only the
+// one-run public node label. No access to a user network is requested.
+func TestPrepareSplit170(t *testing.T){
+ if os.Getenv("LAB170")!="prepare"{t.Skip("dedicated runner pair")}
+ k:=key.NewNode()
+ raw,err:=json.Marshal(k)
+ if err!=nil{t.Fatal("one-run identity")}
+ var verified key.NodePrivate
+ if json.Unmarshal(raw,&verified)!=nil||verified.Public()!=k.Public(){t.Fatal("identity roundtrip")}
+ pub,err:=k.Public().MarshalText()
+ if err!=nil{t.Fatal(err)}
+ if err=os.WriteFile(".one-run-node",raw,0600);err!=nil{t.Fatal(err)}
+ if err=os.WriteFile("public-label.txt",append(pub,10),0600);err!=nil{t.Fatal(err)}
 }
