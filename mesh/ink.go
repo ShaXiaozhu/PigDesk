@@ -15,13 +15,14 @@ import (
 // colour changes in that stream. Byte differences wrap modulo 256.
 type inkWriter struct{
  dense,planar,vertical,fastMasks bool
+ scalarColumns bool // force general mask path in paired tests
  packedMasks []byte
  planes []byte
  raw []byte
  out bytes.Buffer
  z,tail *zlib.Writer
 }
-func inkBackground(src []byte) (uint32,bool){
+func inkBackground(src []byte) (uint32,bool,bool){
  var bins [64]struct{key uint32;hits int}
  best,count,total:=uint32(0),0,0
  for i:=0;i+4<=len(src);i+=4*211{
@@ -32,16 +33,69 @@ func inkBackground(src []byte) (uint32,bool){
   if e.hits>count{best,count=c,e.hits}
   total++
  }
- return best,total>0&&count*6>=total
+ return best,total>0&&count*6>=total,count*2>=total
 }
 func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
  return f.encodeRuns(src,w,h,y,w%8==0)
 }
 
+// Aligned column masks have one byte per eight rows per column.
+// Start with opaque paper everywhere. A matching 32-byte run needs
+// no scattered writes. Only foreground pixels clear paper bits and
+// advance RGB state, in the same row order as the general encoder.
+// The sampling heuristic only selects a loop. All pixels are checked.
+func paperColumns(src,b []byte,w,h int,bg uint32)[]byte{
+ if bg>>24!=255{return nil}
+ pitch:=h/8
+ mask:=w*pitch
+ paper,changes:=b[3:3+mask],b[3+mask:]
+ for i:=0;i<len(paper);i+=8{binary.LittleEndian.PutUint64(paper[i:],^uint64(0))}
+ clear(changes)
+ bgPair:=uint64(bg)|uint64(bg)<<32
+ prev:=uint32(0xff000000)
+ for row:=0;row<h;row++{
+  flag:=byte(1)<<uint(row%8)
+  at:=row/8
+  line:=src[row*w*4:(row+1)*w*4]
+  for x:=0;x<w;x+=8{
+   block:=line[x*4:x*4+32]
+   pair:=binary.LittleEndian.Uint64(block)
+   solid:=uint32(pair)==uint32(pair>>32)&&pair==binary.LittleEndian.Uint64(block[8:])&&
+       pair==binary.LittleEndian.Uint64(block[16:])&&pair==binary.LittleEndian.Uint64(block[24:])
+   if solid&&pair==bgPair{at+=8*pitch;continue}
+   if solid{
+    color:=uint32(pair)
+    if color>>24!=255{return nil}
+    if color!=prev{
+     changes[at]|=flag
+     b=append(b,byte(color)-byte(prev),byte(color>>8)-byte(prev>>8),byte(color>>16)-byte(prev>>16))
+     prev=color
+    }
+    for j:=0;j<8;j++{paper[at]&^=flag;at+=pitch}
+    continue
+   }
+   for j:=0;j<32;j+=4{
+    color:=binary.LittleEndian.Uint32(block[j:])
+    if color!=bg{
+     if color>>24!=255{return nil}
+     paper[at]&^=flag
+     if color!=prev{
+      changes[at]|=flag
+      b=append(b,byte(color)-byte(prev),byte(color>>8)-byte(prev>>8),byte(color>>16)-byte(prev>>16))
+      prev=color
+     }
+    }
+    at+=pitch
+   }
+  }
+ }
+ return b
+}
+
 func(f *inkWriter)encodeRuns(src []byte,w,h,y int,grouped bool)[]byte{
  n:=w*h
  if n<4096||n>1500000||len(src)!=4*n{return nil}
- bg,ok:=inkBackground(src)
+ bg,ok,paperHeavy:=inkBackground(src)
  if !ok{
   // A short lead strip may contain only a toolbar gradient. Allow
   // ink there if horizontal runs look compressible. The complete
@@ -61,8 +115,12 @@ func(f *inkWriter)encodeRuns(src []byte,w,h,y int,grouped bool)[]byte{
  start:=3+2*mask
  if cap(f.raw)<start+3*n{f.raw=make([]byte,start+3*n)}
  b:=f.raw[:start]
- clear(b)
  binary.LittleEndian.PutUint32(b,bg&0xffffff)
+ if columns&&grouped&&paperHeavy&&w%8==0&&h%8==0&&!f.scalarColumns{
+  b=paperColumns(src,b,w,h,bg)
+  if b==nil{return nil}
+ }else{
+ clear(b[3:])
  var r,g,blue byte
  k,bit:=0,0
  for j:=0;j<n;j++{
@@ -119,6 +177,7 @@ func(f *inkWriter)encodeRuns(src []byte,w,h,y int,grouped bool)[]byte{
    r,g,blue=p[0],p[1],p[2]
   }
   k++
+ }
  }
  if len(b)>start+2*n{return nil}
  f.out.Reset()

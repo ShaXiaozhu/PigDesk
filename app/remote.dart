@@ -162,6 +162,18 @@ int timedBandProgress(int before,int after,int height,int bytes,int elapsedUs){
   return (bytes~/2048)<<8|((elapsedUs+3999)~/4000);
 }
 
+// A window near the bottom may contribute most of a compact frame
+// after the 65% report. Only report a second measured sample if at
+// least two new units arrived. The sender still gates on full size,
+// remaining bytes, queue health and at most one non-retiring credit.
+int compactTailProgress(int before,int after,int height,int bytes,int elapsedUs,int priorUnits){
+  if(before*5>=height*4||after*5<height*4||after>=height||
+     bytes<16384||bytes>=49152||elapsedUs<=0||elapsedUs>120000)return 0;
+  final units=bytes~/2048;
+  if(units<priorUnits+2)return 0;
+  return (units<<8)|((elapsedUs+3999)~/4000);
+}
+
 int nextBandRow(int expected,int y,int width,int height,int w,int h){
   if(expected!=y||w!=width||h<2||y+h>height||y%16!=0||
       y+h<height&&(h<(y==0?48:96)||h%16!=0))throw const FormatException('band order');
@@ -737,7 +749,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
   bool reuseSupported=false,hasBandReference=false;
   bool usesPrior=false;
   int bandRow=0,bandCost=0;
-  int bandHeaderUs=0,bandBytes=0,bandBaseRevision=0;
+  int bandHeaderUs=0,bandBytes=0,bandReported=0,bandBaseRevision=0;
   String lastFullFrame='';
   int firstPieceMs=0;
   final fullTimings=<(int,int,int)>[];
@@ -1183,7 +1195,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
         if(kind==12||kind==15||kind==17||kind==18||kind==20){
           if(bandRow==0){
             usesPrior=false;
-            bandHeaderUs=headerUs;bandBytes=0;bandBaseRevision=layers.revision;firstPieceMs=receivedUs~/1000;
+            bandHeaderUs=headerUs;bandBytes=0;bandReported=0;bandBaseRevision=layers.revision;firstPieceMs=receivedUs~/1000;
             if(measuring)probeFirst=(receivedUs-probeStart+999)~/1000;
           }
           bandBytes+=length+4;
@@ -1233,8 +1245,13 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
             layers.stageBand(piece,x,y,opaque:kind==20||kind==12&&data[2]==255&&data[3]==216);
           }
           if(reuseSupported&&adaptive&&!measuring&&bandRow!=0){
-            final early=timedBandProgress(y,bandRow,h,bandBytes,clock.elapsedMicroseconds-bandHeaderUs);
-            if(early>0)writeOp(12,0xfc00|(early>>8),((early&255)<<8)|25);
+            final spanUs=clock.elapsedMicroseconds-bandHeaderUs;
+            final early=timedBandProgress(y,bandRow,h,bandBytes,spanUs);
+            final report=early!=0?early:compactTailProgress(y,bandRow,h,bandBytes,spanUs,bandReported);
+            if(report>0){
+              bandReported=report>>8;
+              writeOp(12,0xfc00|bandReported,((report&255)<<8)|25);
+            }
             final units=bandProgress(y,bandRow,h,bandBytes);
             if(units>0)writeOp(12,0xfd00|units,25);
           }

@@ -7,6 +7,17 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ test('bottom-heavy compact updates report only fresh, bounded progress',(){
+   final first=timedBandProgress(576,720,1080,14336,40000);
+   expect(first,(7<<8)|10);
+   expect(compactTailProgress(720,864,1080,24576,80000,first>>8),(12<<8)|20);
+   expect(compactTailProgress(720,864,1080,16384,80000,7),0);
+   expect(compactTailProgress(720,864,1080,24576,120001,7),0);
+   expect(compactTailProgress(720,864,1080,24576,0,7),0);
+   expect(compactTailProgress(720,864,1080,49152,80000,7),0);
+   expect(compactTailProgress(864,1008,1080,28672,88000,7),0);
+   expect(compactTailProgress(720,0,1080,32028,88000,7),0);
+ });
  test('late progress crosses 80 percent once with bounded measured time',(){
    expect(timedBandProgress(720,864,1080,196608,144000),(96<<8)|36);
    expect(timedBandProgress(864,1008,1080,215040,150000),0);

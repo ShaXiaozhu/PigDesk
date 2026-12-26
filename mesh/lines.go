@@ -515,8 +515,33 @@ func prioritizeDetourTrial(rows []RelayLine, home, peer string, baseline int) {
  }
 }
 
+// When even the quicker first block consumes most of a long baseline,
+// changing only the receiving region may leave input on a distant
+// relay. Front-load at most two measured regional pairs. HTTPS only
+// orders trials; it cannot confirm a new path. Preserve the remainder
+// for the ordinary pass if neither shared route reaches the target.
+func prioritizeLateFirst(rows []RelayLine,home,peer string,baseline,firstLow int)int{
+ if home==""||peer==""||asia(home)||asia(peer)||firstLow<300||firstLow*4<baseline*3{return 0}
+ placed:=0
+ for placed<2{
+  best:= -1
+  for j:=placed;j<len(rows);j++{
+   l:=rows[j]
+   if !asia(l.Code)||l.ID<=0||l.ID>999||!pairable(l)||l.MS<=0||l.MS>180||l.MS*3>baseline{continue}
+   if best<0||l.MS<rows[best].MS{best=j}
+  }
+  if best<0{break}
+  candidate:=rows[best]
+  copy(rows[placed+1:best+1],rows[placed:best])
+  rows[placed]=candidate
+  placed++
+ }
+ return placed
+}
+
 func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine,home string,previous homeChoice,apply func(homeChoice)bool,limit int,variants bool,policy routeTrialPolicy)routeCompareOutcome{
  var ref,stalledProfile frameReply
+ baselineFirstLow:=0
  score:=func(code string,baseline,ceiling,bestWorst int,pair bool,wait time.Duration)(int,int,frameReply,bool){
   // An ordinary candidate needs two comparable samples (four at the
   // target). A stalled-baseline recovery always needs four complete
@@ -562,6 +587,7 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
     if !possible{return 0,0,frameReply{},false}
    }
   }
+  if !recovering&&baseline==0{baselineFirstLow=firstLow}
   ref=localRef
   cost:=measuredCost(low,high,firstLow,firstHigh)
   worst:=high
@@ -602,8 +628,10 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
  if policy.automatic && baseline>0 && baseline<=50 {
   return routeCompareOutcome{notice:"unchanged",target:true}
  }
- if policy.automatic && variants && pairHome {
-  prioritizeDetourTrial(rows, home, peerHome, baseline)
+ pairedLead:=0
+ if policy.automatic && variants {
+  if pairHome{prioritizeDetourTrial(rows,home,peerHome,baseline)}
+  pairedLead=prioritizeLateFirst(rows,home,peerHome,baseline,baselineFirstLow)
  }
  bestWorst:=baseline
  winner,current,tried,valid:=previous,previous,0,0
@@ -659,11 +687,18 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
   if !relay{break}
   tried++
   if variants&&l.Code!=home&&peerHome!=""&&l.Code!=peerHome{
-   sharedFirst:=policy.automatic&&!sharedTrialUsed&&baseline>=500&&
+   sharedFirst:=index<pairedLead||policy.automatic&&!sharedTrialUsed&&baseline>=500&&
     !asia(peerHome)&&asia(l.Code)&&pairable(l)&&l.ID>0&&l.ID<=999&&
     l.MS>0&&l.MS<=180
    if sharedFirst{sharedTrialUsed=true}
-   try(index,homeChoice{l.ID,sharedFirst},!policy.automatic,true)
+   choice:=homeChoice{l.ID,sharedFirst}
+   try(index,choice,!policy.automatic,true)
+   // score never accepts <=50 ms on fewer than four complete frames.
+   // Keep that confirmed pair live instead of interrupting it again.
+   if index<pairedLead&&winner==choice&&bestWorst>0&&bestWorst<=50{
+    alternateModes=nil
+    break
+   }
    if policy.automatic{
     alternateModes=append(alternateModes,deferredTrial{index,homeChoice{l.ID,!sharedFirst}})
     continue
