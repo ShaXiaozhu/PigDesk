@@ -1,43 +1,17 @@
 ## 简体中文
 
-- 【候选版，未发布】本轮目标为实际操作到控制端整帧显示不超过 50ms。发布前必须完成相同画质的实体手机与电脑测试，任何实验室诊断结果不能代替实际显示验收。
-- 优化输入后的采集唤醒、传输信用处理和低延迟线路的排队限制。保留自定义帧率、最新帧与有效参考之间的约束。
-- 消除未实际发送的整屏预览在传输信用恢复后额外占用的自动采集周期；按下及拖动可触发已协商的过时画面撤销，并保留输入关联标签及 ACK 边界。
-- 优化无损 RGB 区块的解码内存复用及直接读取色彩平面，保持分辨率和质量设置，兼容已有数据格式。
-- 比较独立回传线路和双端共享的中继线路，直连恢复时清除自动中继偏好。尝试可逐像素验证的原生 Windows GPU 采集，验证失败时保留 GDI。
-- 自动选路优先确认整帧绘制提交时间稳定不超过 50ms 的线路；避免仅因首块权重而淘汰满足目标的候选线路，仍需多帧确认，并在同一区域的不同模式与历史记录中保留此优势。该指标不等同于物理显示延迟。
-- 自动扫描先覆盖不同中继区域，再补测配对模式；有已确认基线或实际刷新超时时，先为各候选提供筛选窗口，剩余预算内完整复测尚未确认的线路；短窗口超时不计为失败成绩，避免无响应节点耗尽预算。手动测试和初始基线保留完整等待。
-- 真实整帧刷新超时后仍可测试其他授权线路：仅在两端路径、分辨率和质量保持一致时，连续4次完整刷新不超过250ms才保留恢复线路；优先满足50ms提交目标，不将超时换算成延迟数值。普通无效、后台、解码/绘制等待及取消结果不会触发自动恢复。对连续4次存在明显接收前阶段耗时的超目标完整画面提交安排原有空闲选路，不增加画质降级。
-- 输入关联和诊断标记与首个图像数据包合并写入，保持原协议字节、顺序及信用。
-- 同一条带复用画面分类和精确调色板扫描结果，保持编码候选、参数及输出字节一致；控制端异步解码和上传期间至多预读一个网络包，仍按序验证、解码、提交和确认，不提前显示局部画面。
-- 尝试直接映射 Windows DXGI 的系统内存画面，减少多余复制；使用运行时 SIMD 选择加速保持像素一致的 BGRA 转换，并细化 GPU 采集不满足安全校验时的诊断。保留严格校验及 GDI 回退。
-- 混合编码整帧的连续新鲜无损 RGB 条带合并上传，减少重复纹理上传次数，保持原始像素、分辨率和完整画面提交。
-- 复用软件解码线程并限制稀疏更新的整屏合成次数，改进实际绘制提交的计时。提交计时不是物理显示时间。
-- 已编码的非条带画面与前置光标、布局和关联标签合并写入，保持独立光标、条带首包和消息顺序；接收器直接读取完整网络缓冲区，只有跨块时才复制。
-- 未验证成功的 DXGI 路径采用有界探测退避，GDI 采集正常运行，已验证 GPU 路径不受影响；差异检测先精确比较完整前缀和后缀，保持原始像素和变化边界。
-- 持续超过 50ms 且低于 350ms 的有效 DERP 往返延迟可触发有界周期性直连探测，沿用共享冷却，不扰动健康低延迟路由和对等 UDP 中继；往返延迟不等于画面显示延迟。
-- 最近测过且节点地图完全一致时，自动选路可复用同会话内的 HTTPS 排序，提前开始整帧比较。线路仍由整帧结果决定。过期线路任务无法修改新会话的选路状态。
-- 已编码条带先写入网络，再保存可供复用的原始像素和编码结果，减少发送首块前的内存复制。
-- 增加同画面多次试验、独立端点诊断和完整显示验收记录；要求候选包的外部校验值，并提供独立 OS 窗口的整帧验收画面。不降低画质，不使用 Oracle VPS，不产生未经授权的费用。
+- 当首块等待占整帧耗时至少四分之三时，自动选线会参考手机和电脑各自到中继的往返时间，优先试两端合计耗时更短的线路。测速只决定试用顺序。要提前保留新线路，必须有四个可比的整帧都在 50 ms 内完成客户端提交。
+- 点击后，即使上一帧还在等待确认，只要它足够小、刚发出且链路没有拥塞，Windows 也能提前检查画面变化。若第一次采集很快完成却没有变化，会再检查一次。连续滚动、拥塞保护、分辨率和画质设置保持不变。
+- [调度与选线回归](https://github.com/ShaXiaozhu/PigDesk/actions/runs/51927302312)中，在同一组模拟延迟下，选到同一条线路的试切次数从 6 次降到 1 次，整帧请求从 11 次降到 6 次。第 4 帧变慢时会继续比较。30 Hz 调度用例中，首次采集后画面仍未变化时，再次检查的计划时刻从约 50 ms 提前到 16.3 ms。
+- [公网中继对照](https://github.com/ShaXiaozhu/PigDesk/actions/runs/51927426597)使用托管 Windows 和另一台主机上的 Android 模拟器。先指定香港绕行，再按双端测速试用西雅图。每轮 40 帧，首块解码中位数分别为 286.3 和 25.2 ms，整帧解码中位数为 315.5 和 35.9 ms。西雅图首轮整帧 P95 为 39.2 ms，纽约对照为 145.4 ms。四轮共 160 帧 1080p 合成画面逐像素一致。这组数据反映线路差异，不能据此推算版本提速比例。
+- 两次额外对照中，单看控制端和双端合计恰好都选中了同一个地区。[洛杉矶组](https://github.com/ShaXiaozhu/PigDesk/actions/runs/51927857607)双端选线后的 80 帧都在 50 ms 内解码完成，整帧中位数 42.2 ms。[反序测试](https://github.com/ShaXiaozhu/PigDesk/actions/runs/51928214634)选到西雅图，整帧中位数 58.3 ms，80 帧全部超过 50 ms。两组都没有证明双端测速在同一路线上能缩短传输时间。
+- 建议在 Android 和 Windows 上都点「检查更新」升级后再连接。旧版对端没有返回测速数据时，仍沿用原来的选线流程。国内中国移动手机与中国电信电脑的真机测试尚缺，以上时间只测到整帧解码，暂未验证操作到实体屏幕完整显示在 50 ms 内。
 
 ## English
 
-- [Candidate, not released] The goal is at most 50 ms from actual input to full-frame display on the controller. Physical phone and PC tests at the same image quality are required before publication. Laboratory diagnostics do not substitute for physical display acceptance.
-- Improve capture wakeup after input, transport credit handling and queue limits on low-latency paths. Preserve custom frame rates and valid reference-frame constraints.
-- Remove the extra automatic capture interval charged to an unsent full-screen preview after transport credit recovers; presses and drags can trigger negotiated stale-frame cancellation while preserving input correlation tags and ACK boundaries.
-- Reuse lossless RGB decoding memory and read color planes directly, retaining resolution, quality settings and compatibility with existing data formats.
-- Compare independent return paths and shared relay paths, and clear automatic relay preferences after direct recovery. Attempt pixel-verified native Windows GPU capture with GDI fallback on failed verification.
-- Prefer confirmed routes that consistently complete full-frame client submission within 50 ms; avoid rejecting target candidates solely because of first-strip weighting, while still requiring multiple-frame confirmation, and retain this advantage across modes and history. This metric is not physical-display latency.
-- Automatic scans cover distinct relay regions before optional paired-mode trials. With a confirmed baseline or actual full-refresh timeout, first give each candidate a screening window, then retest unconfirmed routes with the remaining budget; a locally shortened timeout is not a failed measurement. Manual tests and initial baseline measurements retain the full wait.
-- An actual full-refresh timeout can unlock tests of other authorized paths. Retain a recovery route only after four complete refreshes within 250ms at the same verified route/profile settings; prioritize the 50ms submission target without turning a timeout into a latency number. Invalid, backgrounded, locally decoding/painting, or cancelled results do not trigger recovery. Four consecutive over-target complete submissions with a meaningful pre-receive portion schedule the existing idle route comparison, without lowering quality.
-- Coalesce input-correlation and diagnostic markers with the first image packet, preserving protocol bytes, order and credit.
-- Reuse picture classification and exact palette scans within each strip, preserving codec candidates, parameters and output bytes. Pre-read at most one packet during asynchronous controller decode/upload, retaining ordered validation, decoding, submission and acknowledgement without displaying partial frames early.
-- Attempt direct mapping of Windows DXGI system-memory desktop images to reduce extra copies; accelerate pixel-exact BGRA conversion with runtime SIMD selection and improve diagnostics when GPU capture does not satisfy safety checks. Keep strict validation and GDI fallback.
-- Combine consecutive fresh lossless RGB strips in mixed-codec full frames into fewer texture uploads, retaining original pixels, resolution and complete-frame submission.
-- Reuse the software decoder worker and limit full-screen compositions for sparse updates. Improve paint-submission timing, which is not physical display timing.
-- Batch already-encoded non-banded images with preceding cursor, layout and correlation markers while preserving independent cursor updates, band first-packet handling and message order. Read contiguous receive buffers directly; copy only fragmented fields.
-- Pace probes of unverified DXGI paths with bounded backoff while continuing GDI capture; verified GPU paths are unaffected. Compare complete unchanged prefixes and suffixes during damage scanning while preserving original pixels and exact damage bounds.
-- Sustained valid DERP RTT above 50ms and below 350ms permits bounded periodic direct discovery under the existing shared cooldown; healthy low-latency routes and peer UDP relays are not subjected to periodic retries. RTT is not physical-display latency.
-- Begin full-frame route comparison sooner by reusing recent HTTPS ordering within the same session when the relay map is unchanged. Full-frame results still determine the route. Expired path workers cannot modify route selection in a new session.
-- Write encoded strips before copying their original pixels and encoded data into the reuse cache, reducing memory copying before the first strip is sent.
-- Add repeated same-scene trials, independent endpoint diagnostics and full-display acceptance records; require externally supplied candidate package digests and provide full-frame fixtures in distinct OS windows. No image-quality reduction, Oracle VPS usage or unauthorized charges.
+- When the first block accounts for at least three quarters of frame time, automatic relay selection can use round trips measured from both the phone and PC. It tries a relay with a shorter combined time sooner. Probes only order trials. To keep a new route early, the client must submit four comparable complete frames within 50 ms each.
+- After a click, Windows can check for changes sooner while one small, recent frame awaits acknowledgement on an uncongested relay. If the first capture is quick and finds no changes, it checks once more. Continuous scrolling, congestion limits, resolution and quality settings are unchanged.
+- In the [scheduling and route tests](https://github.com/ShaXiaozhu/PigDesk/actions/runs/51927302312), the same simulated timings led to the same winner with 1 trial switch instead of 6 and 6 frame requests instead of 11. A slow fourth frame kept the comparison going. In a 30 Hz scheduling test with no change on the first capture, the next check moved from about 50 ms to 16.3 ms.
+- The [public relay comparison](https://github.com/ShaXiaozhu/PigDesk/actions/runs/51927426597) used hosted Windows and an Android emulator on a separate machine. A fixed Hong Kong detour was followed by Seattle, suggested by both endpoints. Over 40 frames per run, median request-to-first-block decode was 286.3 and 25.2 ms respectively. Median full decode was 315.5 and 35.9 ms. Full decode P95 was 39.2 ms on the first Seattle run and 145.4 ms on the New York control. All 160 synthetic 1080p frames across four runs matched pixel for pixel. This comparison measures differences between routes and cannot quantify a version-to-version speedup.
+- In two additional comparisons, viewer-only and combined timings suggested the same region within each test. After the combined choice, all 80 frames in the [Los Angeles run](https://github.com/ShaXiaozhu/PigDesk/actions/runs/51927857607) decoded within 50 ms with a median of 42.2 ms. The [reverse-order test](https://github.com/ShaXiaozhu/PigDesk/actions/runs/51928214634) chose Seattle with a median of 58.3 ms. All 80 frames exceeded 50 ms. Neither comparison establishes a transfer speedup on the same route.
+- Use Check for updates on both Android and Windows before reconnecting. The existing route comparison still works if an older peer sends no measurements. Physical testing between a China Mobile phone and a China Telecom PC is still pending. The public relay timings end at decode. Input to full physical display within 50 ms remains unverified.
