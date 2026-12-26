@@ -7,6 +7,81 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ testWidgets('active relay scan requests hints on the first 100 ms tick',(tester)async{
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+   addTearDown((){fixtureRoute=null;sentOps.clear();writeSizes.clear();tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);});
+   final screen=fixture();
+   await tester.pumpWidget(MaterialApp(home:screen));
+   final dynamic state=tester.state(find.byWidget(screen));
+   state.reuseSupported=true;state.adaptive=true;state.config.hardware=false;
+   final scan=<String,dynamic>{'Route':'Relay','LineBusy':true,'LineNotice':'scan'};
+   writeSizes.clear();sentOps.clear();
+   state.lineTick(scan);
+   expect(state.trialPoll.isActive,isTrue);
+   fixtureRoute={...scan,'RouteSurvey':172};
+   await tester.pump(const Duration(milliseconds:99));
+   expect(writeSizes,isEmpty);
+   await tester.pump(const Duration(milliseconds:1));
+   expect(writeSizes,[5]);
+   await tester.pump(const Duration(milliseconds:100));
+   expect(writeSizes,[5]);
+   fixtureRoute={'Route':'Relay','Comparing':true};
+   await tester.pump(const Duration(milliseconds:100));
+   expect(state.trialPoll.isActive,isTrue);
+   fixtureRoute={'Route':'Relay'};
+   await tester.pump(const Duration(milliseconds:100));
+   expect(state.trialPoll,isNull);
+   for(final invalid in [{'ManualLine':1},{'PeerRelayed':true},{'Route':'Direct'}]){
+     state.lineTick(scan);state.lineTick({...scan,...invalid});
+     expect(state.trialPoll,isNull);
+   }
+   state.lineTick(scan);
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+   expect(state.trialPoll,isNull);
+   state.lineTick(scan);
+   expect(state.trialPoll,isNull);
+   await tester.pumpWidget(const SizedBox());
+ });
+ testWidgets('only painted tagged single-packet changes trigger idle relay checks',(tester)async{
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+   addTearDown((){fixtureRoute=null;sentOps.clear();writeSizes.clear();});
+   final screen=fixture();
+   await tester.pumpWidget(MaterialApp(home:screen));
+   final dynamic state=tester.state(find.byWidget(screen));
+   state.monitor=false;state.reuseSupported=true;state.adaptive=true;state.config.hardware=false;
+   final relay=<String,dynamic>{'Route':'Relay','HomeDERP':'hkg','PeerHomeDERP':'tok'};
+   fixtureRoute=relay;state.samplePath=state.pathKey(relay);
+   void submit(int tag,{int ms=70,bool paint=true,bool reverse=false,bool known=true}){
+     final int now=state.clock.elapsedMilliseconds;
+     final int prior=state.layers.revision;
+     if(known)state.inputTimes[tag]=now-ms;
+     state.frameTag=tag;
+     if(paint)state.picture=state.picture.clone();
+     final RelayPacket packet=(kind:9,data:Uint8List(8),headerUs:(now+(reverse?1:-2))*1000,receivedUs:now*1000);
+     state.present(Stopwatch()..start(),priorRevision:prior,credited:true,packet:packet);
+   }
+   submit(1,ms:650,paint:false);
+   await tester.pump();
+   submit(2,ms:650);fixtureRoute={'Route':'Direct'};
+   await tester.pump();fixtureRoute=relay;
+   submit(3,ms:650,reverse:true);await tester.pump();
+   state.probeStart=0;submit(4,ms:650);state.probeStart=-1;
+   await tester.pump();
+   state.inputTimes[5]=state.clock.elapsedMilliseconds-900;
+   submit(6);await tester.pump();
+   submit(5,known:false);await tester.pump();
+   submit(6,known:false);await tester.pump();
+   submit(7);await tester.pump();
+   submit(8);await tester.pump();
+   expect(state.pendingRouteUntil,0);
+   submit(9);await tester.pump();
+   expect(state.pendingRouteUntil,greaterThan(0));
+   expect(state.feedbackMs,isEmpty);
+   state.monitor=true;submit(10);await tester.pump();
+   expect(state.feedbackMs.length,1);
+   expect(state.fullTimings,isEmpty);
+   await tester.pumpWidget(const SizedBox());
+ });
  testWidgets('only one bounded survey on a foreground relay scan',(tester)async{
    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
    final screen=fixture();

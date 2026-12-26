@@ -676,7 +676,8 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
   return routeCompareOutcome{notice:"unchanged",target:true}
  }
  var lead [2]int
- twoEndID:=0
+ var twoEnds [2]int
+ suggested:=func(id int)bool{return id>0&&(id==twoEnds[0]||id==twoEnds[1])}
  var remembered homeChoice
  if policy.automatic && variants {
   if pairHome{prioritizeDetourTrial(rows,home,peerHome,baseline)}
@@ -686,10 +687,8 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
   // Only use a reply that arrived in parallel with the local scan
   // and baseline. No wait or delay for older peers. An actual prior
   // winner still gets first chance ahead of any HTTPS suggestion.
-  if i:=twoEndTrial(rows,n.takeSurvey(ch),home,peerHome,pairHome,baseline,baselineFirstLow);i>=0{
-   twoEndID=rows[i].ID
-   frontTrial(rows,i)
-  }
+  plan:=twoEndPlan(rows,n.takeSurvey(ch),home,peerHome,pairHome,baseline,baselineFirstLow)
+  twoEnds=promoteTwoEnds(rows,plan)
   if i,choice:=policy.history.preferredTrial(rows,home,peerHome,previous,baseline,best);i>=0{
    remembered=choice
    frontTrial(rows,i)
@@ -749,7 +748,7 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
   if !relay{break}
   tried++
   if variants&&l.Code!=home&&peerHome!=""&&l.Code!=peerHome{
-   regional:=l.ID>0&&(l.ID==lead[0]||l.ID==lead[1]||l.ID==twoEndID)
+   regional:=l.ID>0&&(l.ID==lead[0]||l.ID==lead[1]||suggested(l.ID))
    retry:=remembered.id>0&&l.ID==remembered.id
    sharedFirst:=regional||policy.automatic&&!sharedTrialUsed&&baseline>=500&&
     !asia(peerHome)&&asia(l.Code)&&pairable(l)&&l.ID>0&&l.ID<=999&&
@@ -770,7 +769,7 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
    }
   }
   try(index,homeChoice{l.ID,true},true,true)
-  if twoEndID>0&&l.ID==twoEndID&&winner==(homeChoice{l.ID,true})&&bestWorst>0&&bestWorst<=50{
+  if suggested(l.ID)&&winner==(homeChoice{l.ID,true})&&bestWorst>0&&bestWorst<=50{
    alternateModes=nil
    break
   }

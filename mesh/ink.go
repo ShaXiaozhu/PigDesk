@@ -15,6 +15,7 @@ import (
 // colour changes in that stream. Byte differences wrap modulo 256.
 type inkWriter struct{
  dense,planar,vertical,fastMasks bool
+ singleRows bool // retain one-row processing for differential benchmarks
  scalarColumns,scalarLead bool // force general mask paths in paired tests
  packedMasks []byte
  planes []byte
@@ -44,7 +45,7 @@ func(f *inkWriter)encode(src []byte,w,h,y int)[]byte{
 // no scattered writes. Only foreground pixels clear paper bits and
 // advance RGB state, in the same row order as the general encoder.
 // The sampling heuristic only selects a loop. All pixels are checked.
-func paperColumns(src,b []byte,w,h int,bg uint32)[]byte{
+func paperColumns(src,b []byte,w,h int,bg uint32,repeat bool)[]byte{
  if bg>>24!=255{return nil}
  pitch:=h/8
  mask:=w*pitch
@@ -53,10 +54,20 @@ func paperColumns(src,b []byte,w,h int,bg uint32)[]byte{
  clear(changes)
  bgPair:=uint64(bg)|uint64(bg)<<32
  prev:=uint32(0xff000000)
- for row:=0;row<h;row++{
-  flag:=byte(1)<<uint(row%8)
+ for row:=0;row<h;{
   at:=row/8
   line:=src[row*w*4:(row+1)*w*4]
+  // The first occurrence can have a different initial foreground color.
+  // Only fold rows after proving that the previous one was identical.
+  // Its last foreground pixel then seeds every copy, even across paper.
+  // Keep a run in one vertical mask byte and compare the entire RGBA row.
+  end:=row+1
+  limit:=(at+1)*8
+  if repeat&&row>0&&end<limit&&bytes.Equal(line,src[(row-1)*w*4:row*w*4]){
+   for end<limit&&bytes.Equal(line,src[end*w*4:(end+1)*w*4]){end++}
+  }
+  flag:=byte((1<<uint(end-row))-1)<<uint(row%8)
+  start:=len(b)
   for x:=0;x<w;x+=8{
    block:=line[x*4:x*4+32]
    pair:=binary.LittleEndian.Uint64(block)
@@ -88,6 +99,13 @@ func paperColumns(src,b []byte,w,h int,bg uint32)[]byte{
     at+=pitch
    }
   }
+  // The preallocated output holds one delta per pixel at most. Preserve
+  // row-major delta order before any optional planar rearrangement.
+  if end>row+1&&len(b)>start{
+   deltas:=b[start:]
+   for r:=row+1;r<end;r++{b=append(b,deltas...)}
+  }
+  row=end
  }
  return b
 }
@@ -130,6 +148,17 @@ func leadRowMasks(src,b []byte,bg uint32)[]byte{
  return b
 }
 
+// Mixed toolbar and window strips can contain large identical runs.
+// Sample only to pick a traversal. All reused bytes are checked again.
+func repeatedInkRows(src []byte,w,h int)bool{
+ stride:=w*4
+ for row:=1;row<h-1;row+=8{
+  a:=row*stride
+  if bytes.Equal(src[a-stride:a],src[a:a+stride])&&bytes.Equal(src[a:a+stride],src[a+stride:a+2*stride]){return true}
+ }
+ return false
+}
+
 func(f *inkWriter)encodeRuns(src []byte,w,h,y int,grouped bool)[]byte{
  n:=w*h
  if n<4096||n>1500000||len(src)!=4*n{return nil}
@@ -157,8 +186,9 @@ func(f *inkWriter)encodeRuns(src []byte,w,h,y int,grouped bool)[]byte{
  if y==0&&f.fastMasks&&grouped&&w%8==0&&n>=32768&&!paperHeavy&&!f.scalarLead{
   b=leadRowMasks(src,b,bg)
   if b==nil{return nil}
- }else if columns&&grouped&&paperHeavy&&w%8==0&&h%8==0&&!f.scalarColumns{
-  b=paperColumns(src,b,w,h,bg)
+ }else if columns&&grouped&&w%8==0&&h%8==0&&!f.scalarColumns&&
+    (paperHeavy||f.fastMasks&&!f.singleRows&&repeatedInkRows(src,w,h)){
+  b=paperColumns(src,b,w,h,bg,f.fastMasks&&!f.singleRows)
   if b==nil{return nil}
  }else{
  clear(b[3:])

@@ -679,9 +679,13 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
       if(mounted&&img==picture)layers.applyAtlas(tile,ids,dy:dy,runs:runs);
     }finally{tile.dispose();}
   }
-  void present(Stopwatch watch,{required int priorRevision,bool rebuild=false,bool credited=false}){
+  void present(Stopwatch watch,{required int priorRevision,bool rebuild=false,bool credited=false,RelayPacket? packet}){
     final sampled=meter.elapsed.elapsedMilliseconds>=1000;
-    frameSubmitted(priorRevision:priorRevision);
+    // A complete patch, atlas, scroll or JPEG can identify slow tagged
+    // input. It never supplies a full-frame trial result or timing series.
+    frameSubmitted(priorRevision:priorRevision,singlePacket:true,
+      firstMs:packet==null?null:packet.headerUs~/1000,
+      receivedMs:packet==null?null:packet.receivedUs~/1000);
     meter.frame(watch.elapsedMicroseconds/1000);
     if(!credited)send(0);
     if(rebuild||layoutChanged||unread!=shownUnread||sampled&&(monitor||clip!=null)){
@@ -778,12 +782,14 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
   }
   int lastPair=0,lastPairAt=-4000,lastSurvey=0;
   Timer? trialPoll;
+  Map<String,dynamic>? routeSnapshot()=>_bridge?.read();
   void pollRoute(){
-    final status=_bridge?.read();
-    if(status==null){trialPoll?.cancel();trialPoll=null;return;}
+    final status=routeSnapshot();
+    if(status==null){setTrialPolling(false);return;}
     lineTick(status);
-    if(status['Comparing']==true && status['Route']=='Relay' && frameCapable &&
-        WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed){
+  }
+  void setTrialPolling(bool active){
+    if(active){
       trialPoll??=Timer.periodic(const Duration(milliseconds:100),(_)=>pollRoute());
     }else{
       trialPoll?.cancel();
@@ -800,14 +806,20 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
     }
     if(s['Route']=='Direct'||peerRelay||s['Comparing']==true||(s['ManualLine']??0)!=0)pendingRouteUntil=0;
     final foreground=WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
+    var launched=false;
     if(foreground&&now>=retryRouteAt&&now<pendingRouteUntil&&now-lastLineInput>=3250&&s['Route']=='Relay'&&!peerRelay&&s['LineBusy']!=true&&frameCapable&&probeStart<0){
-      if(_bridge?.line(-3)==1){pendingRouteUntil=0;}else{retryRouteAt=now+3000;}
+      if(_bridge?.line(-3)==1){pendingRouteUntil=0;launched=true;}else{retryRouteAt=now+3000;}
     }
     // Only request timing hints on an active automatic survey. Hosts
     // without this extension ignore the reserved display operation.
     final int survey=s['RouteSurvey']??0;
-    if(survey>0&&survey<=65535&&survey!=lastSurvey&&foreground&&frameCapable&&
-        s['Route']=='Relay'&&!peerRelay&&(s['ManualLine']??0)==0){
+    final automatic=(s['ManualLine']??0)==0;
+    final activeRelay=foreground&&frameCapable&&s['Route']=='Relay'&&!peerRelay;
+    // A newly accepted scan has no survey ID in this snapshot. Look
+    // for it on the fast tick while the local probes are still running.
+    final scanning=automatic&&(launched||s['LineBusy']==true&&(s['LineNotice']=='scan'||survey>0));
+    setTrialPolling(activeRelay&&(scanning||s['Comparing']==true));
+    if(survey>0&&survey<=65535&&survey!=lastSurvey&&activeRelay&&automatic){
       lastSurvey=survey;
       writeOp(12,0xfa00|(survey>>8),((survey&255)<<8)|25);
     }
@@ -963,34 +975,46 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
     final mid=(sorted[(n-1)~/2]+sorted[n~/2])/2;
     return '${Msg.inputFrame.text} P50 ${mid.round()} / P95 ${sorted[(n*95+99)~/100-1]} ms (n=$n)';
   }
-  void frameSubmitted({required int priorRevision,int? firstMs,int? receivedMs,String? series,bool manual=false}){
+  void noteArrival(int start,int? firstMs,int receivedMs){
+    lateFirst=firstMs!=null&&firstMs-start>=120&&firstMs<=receivedMs?lateFirst+1:0;
+    if(receivedMs-start>=500||lateFirst>=3||lateFirst>=2&&firstMs!=null&&firstMs-start>=300){lateFirst=0;scheduleRouteCheck();}
+  }
+  void frameSubmitted({required int priorRevision,int? firstMs,int? receivedMs,String? series,bool manual=false,bool singlePacket=false}){
+    // The host can coalesce several inputs into one image. An earlier
+    // skipped tag cannot become a new sample after a later one is used.
+    if(frameTag!=0&&inputTimes.containsKey(frameTag)){
+      while(inputTimes.keys.first!=frameTag){inputTimes.remove(inputTimes.keys.first);}
+    }
     final start=inputTimes.remove(frameTag);
     frameTag=0;
     if(start==null)return;
     // Include the pre-header wait, which transfer-only statistics omit.
-    if(receivedMs!=null&&frameCapable&&samplePath.startsWith('Relay')){
-      lateFirst=firstMs!=null&&firstMs-start>=120&&firstMs<=receivedMs?lateFirst+1:0;
-      if(receivedMs-start>=500||lateFirst>=3||lateFirst>=2&&firstMs!=null&&firstMs-start>=300){lateFirst=0;scheduleRouteCheck();}
+    if(!manual&&!singlePacket&&receivedMs!=null&&frameCapable&&samplePath.startsWith('Relay')){
+      noteArrival(start,firstMs,receivedMs);
     }
+    if(singlePacket&&(probeStart>=0||lineTicket!=0||WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed))return;
     final targetSample=!manual&&frameCapable&&samplePath.startsWith('Relay ')&&samplePath!='Relay UDP peer'&&
         firstMs!=null&&receivedMs!=null&&firstMs>=start&&receivedMs>=firstMs;
     if(manual||!monitor&&!targetSample)return;
     final epoch=routeEpoch,revision=layers.revision,before=layers.paintCount;
     WidgetsBinding.instance.addPostFrameCallback((_){
-      if(!mounted||epoch!=routeEpoch)return;
+      if(!mounted||epoch!=routeEpoch||!ready||WidgetsBinding.instance.lifecycleState!=AppLifecycleState.resumed)return;
       // A post-frame callback alone may correspond to the cursor/toolbar
       // or a newer frame. Require this particular committed desktop to
       // have been painted. It measures Flutter command submission, not
       // GPU completion or the physical panel's scan-out.
-      if(revision==priorRevision||!layers.paintedAfter(revision,before)||pathKey(_bridge?.read())!=samplePath){
+      if(revision==priorRevision||!layers.paintedAfter(revision,before)||pathKey(routeSnapshot())!=samplePath){
         if(targetSample)targetWatch.reset();
         if(monitor){missedPaints++;if(missedPaints==1)setState((){});}
         return;
       }
       final elapsed=clock.elapsedMilliseconds-start;
-      if(targetSample&&frameCapable&&targetWatch.note(clock.elapsedMilliseconds,firstMs-start,receivedMs-start,elapsed))scheduleRouteCheck();
+      if(targetSample&&frameCapable&&elapsed>=receivedMs-start){
+        if(singlePacket)noteArrival(start,firstMs,receivedMs);
+        if(targetWatch.note(clock.elapsedMilliseconds,firstMs-start,receivedMs-start,elapsed))scheduleRouteCheck();
+      }
       if(!monitor)return;
-      if(series!=null&&firstMs!=null&&receivedMs!=null&&firstMs>=start&&receivedMs>=firstMs&&elapsed>=receivedMs-start){
+      if(!singlePacket&&series!=null&&firstMs!=null&&receivedMs!=null&&firstMs>=start&&receivedMs>=firstMs&&elapsed>=receivedMs-start){
         if(timingKey!=series){fullTimings.clear();timingKey=series;}
         if(fullTimings.length==64)fullTimings.removeAt(0);
         fullTimings.add((firstMs-start,receivedMs-start,elapsed));
@@ -1106,7 +1130,8 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
   int? pointer;
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     if(state==AppLifecycleState.resumed)return;
-    targetWatch.reset();
+    setTrialPolling(false);
+    inputTimes.clear();lateFirst=0;targetWatch.reset();
     if(lineTicket!=0&&probeStart>=0)endProbe(Msg.probeFail.text);
   }
   @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);run();
@@ -1419,7 +1444,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
           if(kind!=8){await mergeAtlas(data,scroll:kind==11);}else{await mergePatch(data);}
           if(!mounted)return;
           lastJpeg=null;
-          present(watch,priorRevision:priorRevision,credited:scrollSupported);
+          present(watch,priorRevision:priorRevision,credited:scrollSupported,packet:packet);
           continue;
         }else if(kind==4){
           frameTag=0;
@@ -1447,7 +1472,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
         final rebuild=textureShown||picture?.width!=image.width||picture?.height!=image.height;
         textureShown=false;
         picture=image;
-        present(watch,priorRevision:priorRevision,rebuild:rebuild);
+        present(watch,priorRevision:priorRevision,rebuild:rebuild,packet:kind==0?packet:null);
       }
     }catch(_){status=ready?Msg.disconnected.text:Msg.networkError.text;}
     finally{

@@ -123,17 +123,50 @@ func(n *Node)takeSurvey(ch chan int)map[int]int{
 // Require two comparable regions and a clear margin over both observed
 // first blocks. Ties favor the smaller worst leg. No extra wait for data.
 func twoEndTrial(rows []RelayLine,hints map[int]int,home,peer string,pairHome bool,baseline,first int)int{
- if len(hints)<2||home==""||peer==""||baseline<=50||first*4<baseline*3{return -1}
- best,total,slow,compared:=-1,0,0,0
+ return twoEndPlan(rows,hints,home,peer,pairHome,baseline,first)[0]
+}
+
+// Do not let a single optimistic probe consume the only early paired
+// trial. Keep at most two eligible regions inside the existing budget.
+// The score loop still requires actual frames on each candidate. For a
+// fixed sum prefer the smaller worst leg, then retain the local order.
+func twoEndPlan(rows []RelayLine,hints map[int]int,home,peer string,pairHome bool,baseline,first int)[2]int{
+ empty:=[2]int{-1,-1}
+ if len(hints)<2||home==""||peer==""||baseline<=50||first*4<baseline*3{return empty}
+ picks:=empty
+ compared:=0
+ less:=func(i,j int)bool{
+  if j<0{return true}
+  a,b:=rows[i],rows[j]
+  x,y:=hints[a.ID],hints[b.ID]
+  return a.MS+x<b.MS+y||a.MS+x==b.MS+y&&max(a.MS,x)<max(b.MS,y)
+ }
  for i,l:=range rows{
   remote:=hints[l.ID]
   if l.ID<=0||l.ID>999||l.MS<=0||l.MS>1900||remote<1||remote>1900||l.managed||len(l.endpoints)==0{continue}
   compared++
-  if l.Code==home&&!pairHome{continue}
-  sum,worst:=l.MS+remote,max(l.MS,remote)
-  if sum*5>first*4{continue}
-  if best<0||sum<total||sum==total&&worst<slow{best,total,slow=i,sum,worst}
+  if l.Code==home&&!pairHome||(l.MS+remote)*5>first*4{continue}
+  if less(i,picks[0]){
+   picks[1],picks[0]=picks[0],i
+  }else if less(i,picks[1]){picks[1]=i}
  }
- if compared<2{return -1}
- return best
+ if compared<2{return empty}
+ return picks
+}
+
+// Move by ID, since promoting the first trial changes the other index.
+// Preserve a managed region's spot behind the first public suggestion.
+func promoteTwoEnds(rows []RelayLine,picks [2]int)[2]int{
+ var ids [2]int
+ for j,i:=range picks{if i>=0{ids[j]=rows[i].ID}}
+ if picks[0]<0{return ids}
+ frontTrial(rows,picks[0])
+ if ids[1]!=0{
+  at:=1
+  for at<len(rows)&&rows[at].managed{at++}
+  for i:=at;i<len(rows);i++{
+   if rows[i].ID==ids[1]{frontTrial(rows[at:],i-at);break}
+  }
+ }
+ return ids
 }

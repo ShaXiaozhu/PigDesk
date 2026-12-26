@@ -72,6 +72,7 @@ remote=(root/'lib/remote.dart').read_text(encoding='utf8')
 try:
     save(root/'lib/main.dart',original+"""
 bool windowsInputTest=false;
+Map<String,dynamic>? fixtureRoute;
 final inputUnits=<int>[];
 final sentOps=<int>[],wheelOps=<int>[],writeSizes=<int>[];
 void captureOps(Uint8List data){
@@ -100,6 +101,7 @@ Widget fixture()=>const _Remote('test','','PC','');
       config.displays=['1 · 640×360','2 · 1920×1080'];
     """)
     fixture=replace_fixture_once(fixture,"void emitOps(Uint8List data){socket?.add(data);}","void emitOps(Uint8List data){captureOps(data);}")
+    fixture=replace_fixture_once(fixture,"routeSnapshot()=>_bridge?.read();","routeSnapshot()=>fixtureRoute;")
     save(root/'lib/remote.dart',fixture)
     shutil.copy2('tools/gesture_test.dart',root/'test/gesture_test.dart')
     run('flutter','test','test/gesture_test.dart',cwd=root)
