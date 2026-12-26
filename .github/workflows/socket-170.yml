@@ -1,0 +1,64 @@
+name: Compare first strip encoding within one 1080p relay connection
+on:
+  push:
+    branches: ['test/paired-170-socket']
+permissions:
+  contents: read
+jobs:
+  interleave:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 14
+    env:
+      PIGDESK_LAB: '1'
+      PIGDESK_SPLIT163_LAB: '1'
+      GOTOOLCHAIN: go1.25.5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compile the instrumented test harness with the unmodified candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global core.longpaths true
+          git diff --exit-code 674927a782dfee0f6a377fb8b575ca716d5b6f2a -- app/ mesh/ ':!mesh/*_test.go'
+          go test -mod=mod -c -o socket.exe ./mesh
+      - name: Compare ABBA sequences within the same connection for each official region
+        shell: bash
+        run: |
+          python -X utf8 - <<'PY'
+          import collections, os, pathlib, statistics, subprocess
+          for region in ['nyc','sea','hkg']:
+              results=collections.defaultdict(list)
+              env=dict(os.environ,PIGDESK_CROSS_REGION=region)
+              run=subprocess.run([str(pathlib.Path('socket.exe').resolve()),'-test.run=^TestRelaySplitHosted163$/^public-derp$','-test.v','-test.timeout=180s'],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=190)
+              if run.returncode:
+                  print(run.stdout[-1600:])
+                  raise SystemExit('split lab failed')
+              for line in run.stdout.splitlines():
+                  if ' control SPLIT163_META ' in line:
+                      print('SOCKET170',region,line.split('SPLIT163_META ')[1],flush=True)
+                  if ' control SPLIT163_FRAME ' not in line:continue
+                  data=dict(x.split('=',1) for x in line.split('SPLIT163_FRAME ')[1].split())
+                  assert data['pixelExact']=='true'
+                  if data['warmup']=='true':continue
+                  version='old' if int(data['sample'])%4 in (0,3) else 'new'
+                  packet,strip,full,size=[int(data[n]) for n in ['firstPacketUs','firstStripDecodedUs','fullDecodedUs','bytes']]
+                  results[data['scene'],version].append([packet,strip,full,full-strip,size])
+              assert len(results)==4
+              for (scene,ver),rows in sorted(results.items()):
+                  assert len(rows)==20
+                  assert sorted(r[-1] for r in rows)==sorted(r[-1] for r in results[scene,'old'])
+                  values=list(zip(*rows))
+                  medians=[statistics.median(v) for v in values]
+                  p95=[sorted(v)[18] for v in values]
+                  print('SOCKET170_RESULT',region,scene,ver,'n=20 packet/strip/full/tail/bytes median=',medians,'p95=',p95,'fullDecodeWithin50=',sum(v<=50000 for v in values[2]),'pixelExact=true sizeMatched=true physicalDisplayMeasured=false',flush=True)
+          PY
+      - name: Repeat path handoff and mask validation under the race detector
+        shell: bash
+        run: go test -mod=mod -race -count=3 -run '^TestRelay(Reconfirm170|RegionalOrdering170|LeadRows170|InterruptedPipeline)$' ./mesh
