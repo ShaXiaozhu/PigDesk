@@ -44,6 +44,7 @@ func(n *Node)startPath(parent context.Context,addr,id string,epoch uint64,ping p
  if n.server!=nil{
   n.info.FrameTicket=0;n.frameResult=nil;n.cancelCompare=nil;n.info.Comparing=false;n.info.LineNotice=""
   n.nextCompare=time.Time{}
+  n.clearSurveyLocked()
   n.lineCmd=make(chan int,1)
   n.lineResetPending=false
   n.info.Lines=nil;n.info.PairRegion=0;n.info.ManualLine=0;n.info.PreferredLine=0

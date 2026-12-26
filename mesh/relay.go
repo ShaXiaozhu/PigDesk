@@ -217,16 +217,39 @@ func(p video)fitsPreview(data []byte)bool{
  return len(data)<=4096||p.panCredit&&data[1]=='S'&&len(data)<=5120
 }
 
+// A single fresh compact banded frame already permits one more capture.
+// Only change its scheduling, never the outstanding frame/byte budgets.
+// In particular, a progress-promoted slot, a slow previous ACK, or a
+// change in the relay guard since the send cannot enable the early check.
+func(g linkGuard)compactInput(w *frameWindow,now time.Time)bool{
+ if !g.enabled||!g.relay||g.level>2||w.count!=1||w.congested||
+    w.pace.cooldown!=0||w.motion.cool!=0||w.motion.bad!=0||w.motion.baseline>800*time.Millisecond{return false}
+ s:=w.slots[w.head]
+ age:=now.Sub(s.sent)
+ return s.banded&&s.motion&&!s.advanced&&!s.small&&s.size>0&&s.size<=32*1024&&
+    !s.sent.Before(g.changed)&&age>=0&&age<150*time.Millisecond&&!w.blocked()&&!g.drain(w)
+}
+
 // Never advance capture past congestion control. A quiet direct path or
 // relay may sample one isolated click at 4 ms. Previously this was
 // restricted to relays, adding an unnecessary 30 Hz wait on direct links.
 // Sustained scrolling stays capped at 60 Hz.
 func inputSlot(g linkGuard,w *frameWindow,since time.Duration)time.Duration{
+ return inputSlotAt(g,w,since,time.Now())
+}
+func inputSlotAt(g linkGuard,w *frameWindow,since time.Duration,now time.Time)time.Duration{
  if g.enabled&&g.level<=2&&since>=150*time.Millisecond&&w.count==0&&!w.congested&&w.pace.cooldown==0&&w.motion.cool==0{
   if g.level<=1&&since>=300*time.Millisecond{return 4*time.Millisecond}
   return 8*time.Millisecond
  }
+ if since>=300*time.Millisecond&&g.compactInput(w,now){return 8*time.Millisecond}
  return time.Second/60
+}
+
+// Only a cheap, empty burst capture can start this retry while a frame
+// is outstanding. An existing second deadline cannot start another one.
+func(g linkGuard)repaintWindow(w *frameWindow,now time.Time,cost time.Duration,burst bool,pending time.Time)bool{
+ return w.count==0||(!pending.IsZero()||burst&&cost<=6*time.Millisecond)&&g.compactInput(w,now)
 }
 
 

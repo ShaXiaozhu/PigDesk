@@ -122,6 +122,13 @@ func PigLine(action C.int) C.int{
  return 0
 }
 
+//export PigRelaySurvey
+func PigRelaySurvey(data *C.uchar,size C.int){
+ if data==nil||size<6||size>34{return}
+ lock.Lock();defer lock.Unlock()
+ if node!=nil{node.ReportSurvey(unsafe.Slice((*byte)(unsafe.Pointer(data)),int(size)))}
+}
+
 //export PigTimedFrame
 func PigTimedFrame(ticket,ms,size,w,h,q,first C.int){
  lock.Lock();defer lock.Unlock()

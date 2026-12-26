@@ -7,6 +7,26 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main(){
+ testWidgets('only one bounded survey on a foreground relay scan',(tester)async{
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+   final screen=fixture();
+   await tester.pumpWidget(MaterialApp(home:screen));
+   final dynamic state=tester.state(find.byWidget(screen));
+   state.monitor=false;state.reuseSupported=true;state.adaptive=true;state.config.hardware=false;
+   writeSizes.clear();sentOps.clear();
+   final relay=<String,dynamic>{'Route':'Relay','RouteSurvey':0x145};
+   state.lineTick({...relay,'ManualLine':9});
+   state.lineTick({...relay,'Route':'Direct'});
+   state.lineTick({...relay,'PeerRelayed':true});
+   state.lineTick({...relay,'RouteSurvey':65536});
+   expect(writeSizes,isEmpty);
+   state.lineTick(relay);state.lineTick(relay);
+   expect(writeSizes,[5]);expect(sentOps,[12]);expect(state.lastSurvey,0x145);
+   state.lineTick({...relay,'RouteSurvey':0x146});
+   expect(writeSizes,[5,5]);
+   await tester.pumpWidget(const SizedBox());
+   sentOps.clear();writeSizes.clear();
+ });
  test('bottom-heavy compact updates report only fresh, bounded progress',(){
    final first=timedBandProgress(576,720,1080,14336,40000);
    expect(first,(7<<8)|10);

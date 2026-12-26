@@ -776,7 +776,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
   void scheduleRouteCheck(){
     pendingRouteUntil=clock.elapsedMilliseconds+30000;
   }
-  int lastPair=0,lastPairAt=-4000;
+  int lastPair=0,lastPairAt=-4000,lastSurvey=0;
   Timer? trialPoll;
   void pollRoute(){
     final status=_bridge?.read();
@@ -802,6 +802,14 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
     final foreground=WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
     if(foreground&&now>=retryRouteAt&&now<pendingRouteUntil&&now-lastLineInput>=3250&&s['Route']=='Relay'&&!peerRelay&&s['LineBusy']!=true&&frameCapable&&probeStart<0){
       if(_bridge?.line(-3)==1){pendingRouteUntil=0;}else{retryRouteAt=now+3000;}
+    }
+    // Only request timing hints on an active automatic survey. Hosts
+    // without this extension ignore the reserved display operation.
+    final int survey=s['RouteSurvey']??0;
+    if(survey>0&&survey<=65535&&survey!=lastSurvey&&foreground&&frameCapable&&
+        s['Route']=='Relay'&&!peerRelay&&(s['ManualLine']??0)==0){
+      lastSurvey=survey;
+      writeOp(12,0xfa00|(survey>>8),((survey&255)<<8)|25);
     }
     final int ticket=s['FrameTicket']??0;
     if(lineTicket!=0&&lineTicket!=ticket)endProbe(Msg.probeFail.text);
@@ -1144,7 +1152,7 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
         if(t.tick%4==0)syncOptions();
       });
       void validatePacket(int kind,int length){
-        if(kind>21||kind==21&&(!reuseSupported||length>131074)||kind==20&&(!reuseSupported||length<11||length>2097152)||kind==19&&(!reuseSupported||length!=1)||kind==18&&(!reuseSupported||length<10||length>2097152)||kind==17&&(!reuseSupported||length<12||length>8192)||kind==16&&length!=1&&length!=2||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
+        if(kind>22||kind==22&&(length<6||length>34||length%4!=2)||kind==21&&(!reuseSupported||length>131074)||kind==20&&(!reuseSupported||length<11||length>2097152)||kind==19&&(!reuseSupported||length!=1)||kind==18&&(!reuseSupported||length<10||length>2097152)||kind==17&&(!reuseSupported||length<12||length>8192)||kind==16&&length!=1&&length!=2||kind==15&&(!reuseSupported||length!=4)||kind==14&&(!inputTags||length!=2)||(kind==12||kind==13)&&(!bandsSupported||length<8||length>2097152)||kind==11&&(length<8||length>2100000)||kind==10&&length!=5||kind==9&&(length<8||length>2097152)||kind==8&&length<8||kind==7&&length!=1||kind==6&&length!=3||kind==5&&length>6291456||length<1||kind==3&&length>72||kind==1&&(length>9600||length.isOdd)||kind==2&&length!=4&&length!=8)throw StateError('invalid packet');
       }
       int now()=>clock.elapsedMicroseconds;
       void readAhead()=>reader.prefetch(validatePacket,now);
@@ -1185,6 +1193,12 @@ class _RemoteState extends State<_Remote> with WidgetsBindingObserver{
         // Patches and atlases are applied in order to the same surface.
         // Only independent image or layout changes break the reference.
         if(kind==0||kind==3||kind==4)hasBandReference=false;
+        if(kind==22){
+          if(lastSurvey!=0&&ByteData.sublistView(data).getUint16(0)==lastSurvey){
+            _bridge?.reportSurvey(data);
+          }
+          continue;
+        }
         if(kind==16){
           measuring=probeStart>=0&&data[0]==probeId;
           quickTrial=measuring&&length==2&&data[1]==1;

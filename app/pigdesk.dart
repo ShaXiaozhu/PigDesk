@@ -82,6 +82,15 @@ class _Bridge {
       int Function(Pointer<Utf8>)>('PigSelect');
   late final ink=lib.lookupFunction<Int32 Function(Pointer<Uint8>,Int32,Pointer<Uint8>,Int32),
       int Function(Pointer<Uint8>,int,Pointer<Uint8>,int)>('PigInk');
+  late final survey = lib.lookupFunction<Void Function(Pointer<Uint8>,Int32),
+      void Function(Pointer<Uint8>,int)>('PigRelaySurvey');
+  void reportSurvey(Uint8List data){
+    final p=malloc<Uint8>(data.length);
+    try{
+      p.asTypedList(data.length).setAll(0,data);
+      survey(p,data.length);
+    }finally{malloc.free(p);}
+  }
   late final frame = lib.lookupFunction<Void Function(Int32,Int32,Int32,Int32,Int32,Int32,Int32),
       void Function(int,int,int,int,int,int,int)>('PigTimedFrame');
   late final line = lib.lookupFunction<Int32 Function(Int32),int Function(int)>('PigLine');

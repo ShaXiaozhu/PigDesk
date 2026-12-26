@@ -21,7 +21,7 @@ import (
 )
 
 type Peer struct{ ID,Name,IP,OS string; Online bool; Alias string; Removed bool }
-type Info struct{ PairRegion int; LineTried,LineTotal int; Comparing bool; FrameTicket int; LineNotice string; HomeDERP,PeerHomeDERP string; PeerRelayed bool; Lines []RelayLine; ManualLine,PreferredLine int; LineBusy,LineError bool; ProbeRegion string; PathMS int; Channel,Pending int; AllowSound, Protected, Controlling, NeedsPassword bool; Ticket string;  LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
+type Info struct{ PairRegion,RouteSurvey int; LineTried,LineTotal int; Comparing bool; FrameTicket int; LineNotice string; HomeDERP,PeerHomeDERP string; PeerRelayed bool; Lines []RelayLine; ManualLine,PreferredLine int; LineBusy,LineError bool; ProbeRegion string; PathMS int; Channel,Pending int; AllowSound, Protected, Controlling, NeedsPassword bool; Ticket string;  LastDesktop,Signout,Account,Inbound string; Millis int64; Detail,Check,State,AuthURL,Self,Saved,Selected,Local,Route string; Peers []Peer }
 type Node struct{
  configured bool
  pass []byte
@@ -47,7 +47,9 @@ type Node struct{
  frameResult chan frameReply
  cancelCompare context.CancelFunc
  lastInput time.Time
- nextCompare time.Time
+ nextCompare,nextSurvey time.Time
+ surveySeq int
+ surveyHints map[int]int
  lineLock sync.Mutex
  lineCmd chan int
  lineResetPending bool

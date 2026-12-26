@@ -676,12 +676,20 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
   return routeCompareOutcome{notice:"unchanged",target:true}
  }
  var lead [2]int
+ twoEndID:=0
  var remembered homeChoice
  if policy.automatic && variants {
   if pairHome{prioritizeDetourTrial(rows,home,peerHome,baseline)}
   count:=prioritizeLateFirst(rows,home,peerHome,baseline,baselineFirstLow)
   if count==0{count=regionalPairFirst(rows,home,peerHome,baseline,baselineFirstLow)}
   for i:=0;i<count;i++{lead[i]=rows[i].ID}
+  // Only use a reply that arrived in parallel with the local scan
+  // and baseline. No wait or delay for older peers. An actual prior
+  // winner still gets first chance ahead of any HTTPS suggestion.
+  if i:=twoEndTrial(rows,n.takeSurvey(ch),home,peerHome,pairHome,baseline,baselineFirstLow);i>=0{
+   twoEndID=rows[i].ID
+   frontTrial(rows,i)
+  }
   if i,choice:=policy.history.preferredTrial(rows,home,peerHome,previous,baseline,best);i>=0{
    remembered=choice
    frontTrial(rows,i)
@@ -741,7 +749,7 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
   if !relay{break}
   tried++
   if variants&&l.Code!=home&&peerHome!=""&&l.Code!=peerHome{
-   regional:=l.ID>0&&(l.ID==lead[0]||l.ID==lead[1])
+   regional:=l.ID>0&&(l.ID==lead[0]||l.ID==lead[1]||l.ID==twoEndID)
    retry:=remembered.id>0&&l.ID==remembered.id
    sharedFirst:=regional||policy.automatic&&!sharedTrialUsed&&baseline>=500&&
     !asia(peerHome)&&asia(l.Code)&&pairable(l)&&l.ID>0&&l.ID<=999&&
@@ -762,6 +770,10 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
    }
   }
   try(index,homeChoice{l.ID,true},true,true)
+  if twoEndID>0&&l.ID==twoEndID&&winner==(homeChoice{l.ID,true})&&bestWorst>0&&bestWorst<=50{
+   alternateModes=nil
+   break
+  }
  }
  for _,trial:=range alternateModes{
   if ctx.Err()!=nil{break}
@@ -824,7 +836,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
  defer func(){
   if lc!=nil&&pinned.id!=0{preferLine(context.Background(),lc,0)}
   n.mu.Lock()
-  if n.lineCmd==ch{n.lineCmd=nil;n.lineResetPending=false;n.info.PairRegion=0;n.info.LineBusy=false;n.info.Comparing=false;n.info.ManualLine=0;n.info.PreferredLine=0;n.info.FrameTicket=0}
+  if n.lineCmd==ch{n.clearSurveyLocked();n.lineCmd=nil;n.lineResetPending=false;n.info.PairRegion=0;n.info.LineBusy=false;n.info.Comparing=false;n.info.ManualLine=0;n.info.PreferredLine=0;n.info.FrameTicket=0}
   n.mu.Unlock()
  }()
  n.mu.Lock();current:=n.lineSessionLocked(ctx,ch);n.mu.Unlock()
@@ -901,6 +913,11 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
       scanBudget=2400*time.Millisecond
      }
      if cmd != -3 || !probeCache.reuse(time.Now(), dm, rows) {
+      if cmd== -3{
+       n.mu.Lock()
+       if ctx.Err()==nil{n.startSurveyLocked(ch)}
+       n.mu.Unlock()
+      }
       limit,cancel=context.WithTimeout(ctx,scanBudget)
       scanLines(limit,rows,measureEndpoint,publish)
       cancel()
@@ -946,6 +963,7 @@ func(n *Node)lineWorker(ctx context.Context,ch chan int){
   }
   n.mu.Lock()
   if n.lineCmd==ch{
+   n.clearSurveyLocked()
    n.info.ManualLine=manual;n.info.PreferredLine=pinned.id
    n.info.Comparing=false;n.info.LineBusy=len(ch)>0
    if !n.info.LineBusy{n.info.LineNotice=notice;n.info.LineError=notice=="map"||notice=="switch"}

@@ -114,6 +114,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var inputSequence uint64
  done:=make(chan struct{})
  defer close(done)
+ surveyResults:=make(chan []byte,1)
  focusResults:=make(chan [3]byte,1)
  var focusRequest editQuery
  stopped:=make(chan struct{})
@@ -177,6 +178,11 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     // The existing PNG prelude is a no-op for v147 once negotiated.
     // Reserve display 255 (not a valid index) for one tagged full refresh.
     if b[4]==25{
+     // Display 250 in the legacy PNG prelude opts into one bounded
+     // type-22 response. Older hosts ignore this reserved display.
+     if b[1]==250&&wantReuse&&relayed&&allowFastMasks{
+      n.offerSurveyLocked(peer,int(binary.BigEndian.Uint16(b[2:])),done,surveyResults)
+     }
      if b[1]==251&&valid&&wantReuse{offerPair(pairs,int(binary.BigEndian.Uint16(b[2:]))) }
      if b[1]==254&&b[2]==10&&b[3]==0&&wantReuse{allowFastMasks=true}
      if b[1]==254&&b[2]==9&&b[3]==0&&wantReuse{allowVertical=true}
@@ -332,6 +338,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
        echo:=stamp
        n.mu.Unlock()
        if !valid{return false}
+       if sendSurvey(c,surveyResults)!=nil{return false}
        if token.id!=0{go probeFocus(token,done,focusResults)}
        select{
        case result:=<-focusResults:
@@ -443,6 +450,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   idx,report,audio,allowed,echo:=preset,negotiated,wantSound,n.info.AllowSound,stamp
   n.mu.Unlock()
   if !valid{return}
+  if sendSurvey(c,surveyResults)!=nil{return}
   select{
   case result:=<-focusResults:
    if packet(c,6,result[:])!=nil{return}
@@ -532,7 +540,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    }
    // A desktop application may repaint just after the click. Check once
    // more within a display interval instead of sleeping a full frame.
-   if (interactive||!pendingCheck.IsZero())&&guard.enabled&&opts.fps==0&&p.scroll&&!deferred&&window.count==0{
+   if (interactive||!pendingCheck.IsZero())&&guard.enabled&&opts.fps==0&&p.scroll&&!deferred&&
+      guard.repaintWindow(&window,time.Now(),captureElapsed,burst,pendingCheck){
     next,recheck=repaintCheck(next.Add(-period),period,captureElapsed,burst,pendingCheck)
    }
    if !p.fast||p.avc||frame==0{return}
