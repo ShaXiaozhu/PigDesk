@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"tailscale.com/tailcfg"
 	"os"
 	"os/exec"
 	"runtime/debug"
@@ -99,7 +102,7 @@ func (s *split163Sink) Write(data []byte) (int, error) {
 // differs from the previous frame. The second scene is a vertically flipped
 // editor with a synthetic window (toolbar, rows and alternating colors).
 // No private desktop capture or stale-band/replay shortcuts.
-var split163Scenes = [2]string{"editor-full", "window-switch"}
+var split163Scenes = [2]string{"editor-scroll-58px", "editor-to-window"}
 
 func split163Fixture() [2][2]video {
 	var all [2][2]video
@@ -126,6 +129,15 @@ func split163Fixture() [2][2]video {
 			all[1][1].bands.pixels[i] = v^255
 		}
 	}
+    // Change only the content area, scrolling the editor up two lines.
+    // Use independently decodable full frames; no dirty-region shortcuts.
+    original:=all[0][0].bands.pixels
+    copy(all[0][1].bands.pixels,original)
+    for y:=72;y<1040;y++{
+      src:=72+(y-72+58)%(1040-72)
+      copy(all[0][1].bands.pixels[4*(1920*y+300):4*(1920*y+1450)],original[4*(1920*src+300):4*(1920*src+1450)])
+    }
+    copy(all[1][1].bands.pixels,original)
 	return all
 }
 
@@ -138,8 +150,12 @@ func split163Host(t *testing.T, peer split163Peer, count int, scenes [2][2]video
 		break
 	}
 	for scene, frames := range scenes {
-		var w relayWriter
-		for i := 0; i < split163Warmup+count; {
+		var paired [2]relayWriter
+        for _,r:=range []**relayWriter{&paired[0].spare,&paired[0].tail[0],&paired[0].tail[1]}{
+          *r=&relayWriter{ink:inkWriter{singleRows:true}}
+        }
+        paired[0].ink.singleRows=true
+        for i := 0; i < split163Warmup+count; {
 			req, err := peer.read()
 			if err != nil { t.Fatal(err) }
 			if bytes.Equal(req, []byte("hello162")) {
@@ -151,7 +167,8 @@ func split163Host(t *testing.T, peer split163Peer, count int, scenes [2][2]video
 			p.bands.encode = 0
 			sink := &split163Sink{peer:peer}
 			start := time.Now()
-			n, err := w.bands(sink, &videoWriter{}, p)
+			w:=&paired[(i/2)%2]
+            n, err := w.bands(sink, &videoWriter{}, p)
 			elapsed := time.Since(start).Microseconds()
 			if err != nil || n != sink.offset || n <= 0 || n > splitLimit { t.Fatal("invalid production frame", n, err) }
 			var end [4]byte
@@ -160,6 +177,17 @@ func split163Host(t *testing.T, peer split163Peer, count int, scenes [2][2]video
 			fmt.Printf("SPLIT163_HOST scene=%s sample=%d warmup=%t bytes=%d encodeUs=%d encodeAndSendUs=%d\n",split163Scenes[scene],i,i<split163Warmup,n,p.bands.encode.Microseconds(),elapsed)
 			i++
 		}
+	}
+	if os.Getenv("REGION172")=="hkg"{
+		request,e:=peer.read()
+		if e!=nil||!bytes.Equal(request,[]byte("two-ends")){t.Fatal("missing survey request",e)}
+		rows:=probeSplit172(t)
+		data:=encodeSurvey(172,rows)
+		if len(data)<6{t.Fatal("host missing timing data")}
+		if e=peer.send(data);e!=nil{t.Fatal(e)}
+		choice,e:=peer.read();if e!=nil{t.Fatal(e)}
+		saveSplit172(t,choice,rows)
+		if e=peer.send([]byte("ok172"));e!=nil{t.Fatal(e)}
 	}
 	done, err := peer.read()
 	if err != nil || !bytes.Equal(done, []byte("done163")) { t.Fatal("controller did not finish",err) }
@@ -199,6 +227,7 @@ func split163Control(t *testing.T, peer split163Peer, count int, scenes [2][2]vi
 	close(stop)
 	sendErr:=<-sent
 	if err!=nil||sendErr!=nil||!bytes.Equal(got,[]byte("ready162")) {t.Fatal("split handshake failed",err,sendErr)}
+	baseline,firstLow:=0,0
 	for scene,frames:=range scenes {
 		var first,strip,full,sizes []int64
 		for i:=0;i<split163Warmup+count;i++{
@@ -211,8 +240,30 @@ func split163Control(t *testing.T, peer split163Peer, count int, scenes [2][2]vi
 			if warmup {continue}
 			first,strip,full,sizes=append(first,x.firstPacket),append(strip,x.firstStrip),append(full,x.fullDecode),append(sizes,int64(x.bytes))
 		}
+		if scene==0{
+			baseline=int((max(full[0],full[1])+999)/1000)
+			firstLow=int((min(strip[0],strip[1])+999)/1000)
+		}
 		a,b,c,d:=split163Quantiles(first),split163Quantiles(strip),split163Quantiles(full),split163Quantiles(sizes)
 		fmt.Printf("SPLIT163_RESULT scene=%s samples=%d firstPacketMedianUs=%d firstPacketP95Us=%d firstStripMedianUs=%d firstStripP95Us=%d fullDecodedMedianUs=%d fullDecodedP95Us=%d fullDecodedMaxUs=%d fullDecodedWithin50=%d medianBytes=%d pixelExact=true physicalDisplayMeasured=false\n",split163Scenes[scene],count,a.median,a.p95,b.median,b.p95,c.median,c.p95,c.max,c.under50,d.median)
+	}
+	if os.Getenv("REGION172")=="hkg"{
+		if err=peer.send([]byte("two-ends"));err!=nil{t.Fatal(err)}
+		rows:=probeSplit172(t)
+		data,e:=peer.read()
+		if e!=nil{t.Fatal(e)}
+		ch:=make(chan int,1)
+		n:=Node{lineCmd:ch,info:Info{Route:"Relay",RouteSurvey:172}}
+		n.ReportSurvey(data)
+		hints:=n.takeSurvey(ch)
+		for _,l:=range rows{fmt.Printf("LEGS172 region=%s controller=%d host=%d ms\n",l.Code,l.MS,hints[l.ID])}
+		picks:=twoEndPlan(rows,hints,"hkg","hkg",false,baseline,firstLow)
+        if picks[0]<0||picks[1]<0{t.Fatal("two comparable candidates unavailable",baseline,firstLow,picks)}
+        choice:=[]byte(rows[picks[0]].Code+","+rows[picks[1]].Code)
+        fmt.Printf("CANDIDATE172 firstLowMs=%d baselineMs=%d chosen=%s\n",firstLow,baseline,choice)
+		saveSplit172(t,choice,rows)
+		if e=peer.send(choice);e!=nil{t.Fatal(e)}
+		ok,e:=peer.read();if e!=nil||!bytes.Equal(ok,[]byte("ok172")){t.Fatal("missing selection receipt",e)}
 	}
 	if err=peer.send([]byte("done163"));err!=nil{t.Fatal(err)}
 }
@@ -228,7 +279,7 @@ func TestRelaySplit163(t *testing.T) {
 	role:=os.Getenv("PIGDESK_SPLIT163_ROLE")
 	if role==""{t.Skip("explicit split diagnostic")}
 	if role!="host"&&role!="control"{t.Fatal("invalid role")}
-	count:=20
+	count:=40
 	if s:=os.Getenv("PIGDESK_SPLIT163_COUNT");s!=""{
 		var err error
 		count,err=strconv.Atoi(s);if err!=nil||count<20||count>40{t.Fatal("20..40 measured frames per scene")}
@@ -264,10 +315,28 @@ func TestRelaySplit163(t *testing.T) {
 	case "public-derp":
 		path="public-DERP-codec-only"
 		node=os.Getenv("PIGDESK_SPLIT163_RELAY")
+		if os.Getenv("LAB172")=="split"{
+			code:=os.Getenv("REGION172")
+			if code=="chosen"||code=="backup"{
+				b,e:=os.ReadFile("."+code);if e!=nil{t.Fatal(e)}
+				code=string(b)
+			}
+			official,e:=splitOfficialHosts(ctx);if e!=nil{t.Fatal(e)}
+			var nodes []string
+			for h,r:=range official{if r==code{nodes=append(nodes,h)}}
+			sort.Strings(nodes)
+			if len(nodes)==0{t.Fatal("no official node for requested region")}
+			node=nodes[0]
+		}
 		if !publicDERP.MatchString(node){t.Fatal("specify an official public DERP hostname")}
 		k:=key.NewNode()
-		pub,err:=k.Public().MarshalText();if err!=nil{t.Fatal(err)}
-		fmt.Println(split163KeyPrefix+string(pub))
+		if os.Getenv("LAB172")=="split"{
+			data,err:=os.ReadFile(".one-run-node");if err!=nil{t.Fatal(err)}
+			if json.Unmarshal(data,&k)!=nil||k.IsZero(){t.Fatal("missing one-run identity")}
+		}else{
+			pub,err:=k.Public().MarshalText();if err!=nil{t.Fatal(err)}
+			fmt.Println(split163KeyPrefix+string(pub))
+		}
 		fmt.Println("Paste counterpart ephemeral public key (test identities only):")
 		rd:=bufio.NewReader(io.LimitReader(os.Stdin,256))
 		line,err:=rd.ReadString('\n');if err!=nil{t.Fatal(err)}
@@ -397,4 +466,47 @@ func TestRelaySplitCodec163(t *testing.T) {
 	values:=[]int64{51000,1,49000,50000,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17}
 	q:=split163Quantiles(values)
 	if q.p95!=50000||q.max!=51000||q.under50!=19||values[0]!=51000{t.Fatal("invalid nearest rank calculation",q)}
+}
+
+// Local to the disposable runner. The artifact contains only the
+// one-run public node label. No access to a user network is requested.
+func TestPrepareSplit172(t *testing.T){
+ if os.Getenv("LAB172")!="prepare"{t.Skip("dedicated runner pair")}
+ k:=key.NewNode()
+ raw,err:=json.Marshal(k)
+ if err!=nil{t.Fatal("one-run identity")}
+ var verified key.NodePrivate
+ if json.Unmarshal(raw,&verified)!=nil||verified.Public()!=k.Public(){t.Fatal("identity roundtrip")}
+ pub,err:=k.Public().MarshalText()
+ if err!=nil{t.Fatal(err)}
+ if err=os.WriteFile(".one-run-node",raw,0600);err!=nil{t.Fatal(err)}
+ if err=os.WriteFile("public-label.txt",append(pub,10),0600);err!=nil{t.Fatal(err)}
+}
+
+func probeSplit172(t *testing.T)[]RelayLine{
+ t.Helper()
+ c:=http.Client{Timeout:8*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ res,e:=c.Get("https://login.tailscale.com/derpmap/default")
+ if e!=nil{t.Fatal(e)}
+ defer res.Body.Close()
+ var dm tailcfg.DERPMap
+ if res.StatusCode!=200||json.NewDecoder(io.LimitReader(res.Body,2<<20)).Decode(&dm)!=nil{t.Fatal("official map")}
+ rows:=surveyRows(relayLines(&dm),"hkg")
+ ctx,stop:=context.WithTimeout(context.Background(),1450*time.Millisecond)
+ defer stop()
+ scanLines(ctx,rows,measureEndpoint,func(){})
+ return rows
+}
+func saveSplit172(t *testing.T,code []byte,rows []RelayLine){
+ t.Helper()
+ parts:=strings.Split(string(code),",")
+ if len(parts)!=2{t.Fatal("expected two official regions")}
+ for i,label:=range []string{".chosen",".backup"}{
+  found:=false
+  for _,l:=range rows{
+   if l.Code==parts[i]&&l.MS>0{found=true;break}
+  }
+  if !found{t.Fatal("unknown or unavailable region")}
+  if err:=os.WriteFile(label,[]byte(parts[i]),0600);err!=nil{t.Fatal(err)}
+ }
 }
