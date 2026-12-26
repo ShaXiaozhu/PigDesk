@@ -205,12 +205,24 @@ class MainActivity : FlutterActivity() {
     assert n==1
     s=re.sub(r'minSdk(?:Version)?\s*=?\s*flutter.minSdkVersion','minSdk = 24',s)
     s=re.sub(r'ndkVersion\s*=?\s*flutter.ndkVersion','ndkVersion = "27.2.12479018"',s)
+    # Flutter, the Go bridge and the app are all arm64-only. Native
+    # scanner dependencies also ship x86 and armeabi libraries; leaving
+    # these in the APK makes Android select an ABI without an engine.
+    assert s.count('defaultConfig {')==1
+    s=s.replace('defaultConfig {','''defaultConfig {
+        ndk {
+            abiFilters.clear()
+            abiFilters.add("arm64-v8a")
+        }''',1)
     save(gradle,s)
     run('flutter','build','apk','--release','--target-platform','android-arm64','--build-number='+str(build),'--build-name='+version,cwd=root)
     artifact=out/'PigDesk.apk'
     shutil.copy2(root/'build/app/outputs/flutter-apk/app-release.apk',artifact)
     with zipfile.ZipFile(artifact) as z:
         assert z.read('assets/flutter_assets/branding/PigDesk.png')==(brand/'PigDesk.png').read_bytes()
+        abis={path.split('/')[1] for path in z.namelist() if path.startswith('lib/') and path.endswith('.so')}
+        assert abis=={'arm64-v8a'},abis
+        print('ABI168 verified',sorted(abis),flush=True)
         assert not z.testzip() and {'lib/arm64-v8a/'+x for x in ['libpigdesk.so','libapp.so','libflutter.so']}<=set(z.namelist())
 digest=hashlib.sha256(artifact.read_bytes()).hexdigest()
 with open(os.environ['GITHUB_OUTPUT'],'a') as f:
