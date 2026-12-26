@@ -258,7 +258,7 @@ func DecodeInk(data,dst []byte)bool{
  return decodeInk(data,dst,true)
 }
 
-func decodeInk(data,dst []byte,groupedColumns bool)bool{
+func decodeInk(data,dst []byte,grouped bool)bool{
  if len(data)<11||len(data)>2097152{return false}
  w,h:=int(binary.BigEndian.Uint16(data[2:])),int(binary.BigEndian.Uint16(data[4:]))
  n:=w*h
@@ -292,7 +292,10 @@ func decodeInk(data,dst []byte,groupedColumns bool)bool{
  }else{masks,colors=b[:at],b[at:]}
  count:=len(colors)/3
  if planar&&(count<16384||binary.BigEndian.Uint16(data)==0){return false}
- if groupedColumns&&columns&&w%8==0&&h%8==0&&n>=64*1024{
+ if grouped&&!columns&&!planar&&n%8==0{
+  return decodeInkRowGroups(masks,colors,dst,mask)
+ }
+ if grouped&&columns&&w%8==0&&h%8==0&&n>=64*1024{
   return decodeInkColumnGroups(masks,colors,dst,w,h,planar)
  }
  if planar{
@@ -359,6 +362,58 @@ func fillInkPixels8(pixels []byte, color uint32) {
  binary.LittleEndian.PutUint64(pixels[8:16], pair)
  binary.LittleEndian.PutUint64(pixels[16:24], pair)
  binary.LittleEndian.PutUint64(pixels[24:32], pair)
+}
+
+// Row-major lead strips and atlas packets use a dense change mask:
+// only a foreground pixel consumes one bit from that mask. Gather its
+// next eight bits across a possible byte boundary, then expand a flat
+// group with four stores. Paper pixels do not advance the color stream.
+func decodeInkRowGroups(masks, colors, dst []byte, mask int) bool {
+ backgrounds, changes := masks[3:3+mask], masks[3+mask:]
+ bg := binary.LittleEndian.Uint32(masks[:4]) | 0xff000000
+ rgb := uint32(0xff000000)
+ var r, g, b byte
+ used, k := 0, 0
+ for j, paper := range backgrounds {
+  pixels := dst[j*32:(j+1)*32]
+  if paper == 0xff {
+   fillInkPixels8(pixels, bg)
+   continue
+  }
+  at, offset := k/8, uint(k%8)
+  changed := changes[at] >> offset
+  if offset != 0 && at+1 < mask {
+   changed |= changes[at+1] << (8-offset)
+  }
+  if paper == 0 && changed <= 1 {
+   if changed == 1 {
+    if used+3 > len(colors) { return false }
+    r,g,b = r+colors[used],g+colors[used+1],b+colors[used+2]
+    used += 3
+    rgb = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+   }
+   fillInkPixels8(pixels, rgb)
+   k += 8
+   continue
+  }
+  for x:=0; x<8; x++ {
+   value := bg
+   if paper&1 == 0 {
+    if changed&1 != 0 {
+     if used+3 > len(colors) { return false }
+     r,g,b = r+colors[used],g+colors[used+1],b+colors[used+2]
+     used += 3
+     rgb = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+    }
+    changed >>= 1
+    k++
+    value = rgb
+   }
+   binary.LittleEndian.PutUint32(pixels[x*4:x*4+4],value)
+   paper >>= 1
+  }
+ }
+ return used == len(colors)
 }
 
 // Decode both aligned column formats in eight-row groups, with only two

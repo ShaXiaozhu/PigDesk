@@ -517,7 +517,7 @@ func prioritizeDetourTrial(rows []RelayLine, home, peer string, baseline int) {
 
 func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine,home string,previous homeChoice,apply func(homeChoice)bool,limit int,variants bool,policy routeTrialPolicy)routeCompareOutcome{
  var ref,stalledProfile frameReply
- score:=func(code string,ceiling,bestWorst int,pair bool,wait time.Duration)(int,int,frameReply,bool){
+ score:=func(code string,baseline,ceiling,bestWorst int,pair bool,wait time.Duration)(int,int,frameReply,bool){
   // An ordinary candidate needs two comparable samples (four at the
   // target). A stalled-baseline recovery always needs four complete
   // samples, with the same profile and comparable per-frame sizes.
@@ -544,12 +544,23 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
    if localRef.size==0{localRef=v}
    if !comparableFrame(localRef,v){return 0,0,frameReply{},false}
    if i==0{
-    if !recovering&&pruneFrame(v,ceiling,bestWorst){return 0,0,frameReply{},false}
+    if !policy.automatic&&!recovering&&pruneFrame(v,ceiling,bestWorst){return 0,0,frameReply{},false}
     low,firstLow=v.ms,v.first
    }
    low,high=min(low,v.ms),max(high,v.ms)
    firstLow,firstHigh=min(firstLow,v.first),max(firstHigh,v.first)
    if i==1&&high<=50{count=4}
+   // Adding samples can only increase the worst full frame, worst
+   // first strip and the two jitter ranges. If even this optimistic
+   // score cannot pass the switch rules, there's no reason to send
+   // another full frame during an idle scan. Never record a partial
+   // trial as a measured route. Baseline and manual scans stay intact.
+   if policy.automatic&&bestWorst>0&&i+1<count{
+    optimistic:=measuredCost(low,high,firstLow,firstHigh)
+    possible:=betterMeasuredRoute(baseline,bestWorst,ceiling,high,optimistic)
+    if recovering{possible=betterRecoveredRoute(bestWorst,ceiling,high,optimistic)}
+    if !possible{return 0,0,frameReply{},false}
+   }
   }
   ref=localRef
   cost:=measuredCost(low,high,firstLow,firstHigh)
@@ -582,7 +593,7 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
  // Other failures cannot identify a better route. A stalled baseline
  // has no latency value or comparable byte size unless a prior frame
  // completed; do not label a recovery as a measured improvement delta.
- baseline,best,timeout,_:=score(home,0,0,false,fullFrameWait)
+ baseline,best,timeout,_:=score(home,0,0,0,false,fullFrameWait)
  recovering:=baseline==0&&variants&&clientProbeTimeout(timeout)&&ctx.Err()==nil
  if baseline==0&&!recovering{return routeCompareOutcome{notice:"unsupported"}}
  if recovering{stalledProfile=timeout}
@@ -617,13 +628,13 @@ func(n *Node)comparePathOutcome(ctx context.Context,ch chan int,rows []RelayLine
    return false
   }
   ceiling:=0
-  if limit<len(rows)-1{ceiling=best}
+  if policy.automatic||limit<len(rows)-1{ceiling=best}
   wait:=fullFrameWait
   if firstPass{
    wait=policy.candidateWait(bestWorst)
    if recovering&&bestWorst==0{wait=policy.candidateWait(stalledRecoveryLimit)}
   }
-  ms,cost,_,expired:=score(l.Code,ceiling,bestWorst,c.paired,wait)
+  ms,cost,_,expired:=score(l.Code,baseline,ceiling,bestWorst,c.paired,wait)
   if expired&&wait<fullFrameWait{
    shortMiss[index]=true
    timedLater=append(timedLater,deferredTrial{index,c})

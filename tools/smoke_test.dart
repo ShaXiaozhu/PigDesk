@@ -140,6 +140,66 @@ void main(){
    expect(await file.readAsBytes(),bytes);
  });
 
+ test('update validates the exact offset, body length and complete asset size',(){
+   expect(updateResponseStart(206,50,90,40,'bytes 50-89/90'),50);
+   expect(updateResponseStart(206,50,90,-1,'bytes 50-89/90'),50);
+   for(final range in [null,'bytes 49-88/90','bytes 50-89/91','bytes 50-90/90','bytes 50-89/*']){
+     expect(updateResponseStart(206,50,90,40,range),isNull);
+   }
+   expect(updateResponseStart(206,50,90,41,'bytes 50-89/90'),isNull);
+   expect(updateResponseStart(200,50,90,40,null),isNull);
+   expect(updateResponseStart(200,50,90,90,null),0);
+   expect(updateResponseStart(416,50,90,0,'bytes */90'),isNull);
+ });
+
+ test('update resumes across routes or safely replaces a partial download',()async{
+   final dir=await Directory.systemTemp.createTemp();
+   addTearDown(()=>dir.delete(recursive:true));
+   final file=File('${dir.path}/package');
+   final bytes=Uint8List(300000)..first=11..last=44;
+   for(final mode in ['resume','ignore-range','damaged-prefix']){
+     final prefix=bytes.sublist(0,180000);
+     if(mode=='damaged-prefix')prefix.first=77;
+     final offsets=<int>[];
+     int transferred=0;
+     await file.writeAsBytes([1,2,3]);
+     await downloadFastestUpdate([
+       ()=>UpdateSource.ranged((start)async{
+         expect(start,0);
+         transferred+=prefix.length;
+         return (0,Stream<List<int>>.value(prefix));
+       },(){}),
+       ()=>UpdateSource.ranged((offset)async{
+         if(offset==0&&offsets.isEmpty)throw StateError('initial API outage');
+         offsets.add(offset);
+         final start=mode=='ignore-range'?0:offset;
+         final body=bytes.sublist(start);
+         transferred+=body.length;
+         return (start,Stream<List<int>>.value(body));
+       },(){}),
+     ],file,bytes.length,sha256.convert(bytes).toString(),(_){});
+     expect(offsets,mode=='damaged-prefix'?[180000,0]:[180000]);
+     expect(transferred,mode=='resume'?300000:mode=='ignore-range'?480000:600000);
+     expect(await file.readAsBytes(),bytes);
+   }
+ });
+
+ test('update deletes incomplete data when no replacement route works',()async{
+   final dir=await Directory.systemTemp.createTemp();
+   addTearDown(()=>dir.delete(recursive:true));
+   final file=File('${dir.path}/package');
+   final offsets=<int>[];
+   await expectLater(downloadFastestUpdate([
+     ()=>UpdateSource.ranged((offset)async{
+       offsets.add(offset);
+       if(offset!=0)throw StateError('offline');
+       return (0,Stream<List<int>>.value([1,2]));
+     },(){}),
+   ],file,3,sha256.convert([1,2,3]).toString(),(_){ }),throwsStateError);
+   expect(offsets,[0,2]);
+   expect(await file.exists(),isFalse);
+ });
+
  test('elapsed refresh timeout is not a decode, paint or lifecycle stall',(){
    bool stalled({bool complete=false,bool waiting=true,int us=18000000,bool foreground=true})=>
      relayReceiveStall(complete:complete,waiting:waiting,wireWaitUs:us,foreground:foreground);

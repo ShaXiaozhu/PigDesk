@@ -54,6 +54,21 @@ func(n *Node)share(c,peer net.Conn,id string,pass []byte){
  if r,ok:=any(&frames).(interface{releaseSurface()});ok{defer r.releaseSurface()}
  n.stream(c,peer,id,pass,frames.capture,control)
 }
+// A quiet press can be captured before Windows repaints. Insert at
+// most one inexpensive check halfway through the 60 Hz interval. Keep
+// the original deadline if that check still sees an unchanged desktop.
+func repaintCheck(anchor time.Time, period, cost time.Duration, burst bool, pending time.Time)(time.Time,time.Time){
+ regular:=anchor.Add(min(period,time.Second/60))
+ if !pending.IsZero(){
+  if pending.Before(regular){regular=pending}
+  return regular,time.Time{}
+ }
+ if burst&&cost<=6*time.Millisecond&&period>=time.Second/60{
+  return anchor.Add(time.Second/120),regular
+ }
+ return regular,time.Time{}
+}
+
 func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte,input func(byte,uint16,uint16)){
  defer c.Close()
  c.SetDeadline(time.Now().Add(20*time.Second))
@@ -249,7 +264,7 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
  var wire videoWriter
  var transport relayWriter
  var arrow,lastArrow [5]byte
- var lastVideo,lastBurst time.Time
+ var lastVideo,lastBurst,recheck time.Time
  var idle,forceDrain,canPreview bool
  var discardedProgress bool
  var maxGate,maxCapture time.Duration
@@ -397,7 +412,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
   select{case <-changed:default:}
   n.mu.Lock()
   select{case <-interaction:interactive=true;default:}
-  if interactive&&automatic&&slot<time.Second/60&&slot<period{lastBurst=time.Now()}
+  burst:=interactive&&automatic&&slot<time.Second/60&&slot<period
+  if burst{lastBurst=time.Now()}
   if interactive&&preview&&guard.inputFrame(&window,time.Now()){preview=false}
   capturedSequence:=inputSequence
   feedback:=inputID
@@ -500,6 +516,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
     return inputSequence!=capturedSequence
    }
   }
+  pendingCheck:=recheck
+  recheck=time.Time{}
   img:=grab(p)
   forceDrain=deferred
   if deferred&&guard.enabled{next=deferredCaptureDeadline(next,time.Now(),opts.fps==0)}
@@ -514,8 +532,8 @@ func(n *Node)stream(c,peer net.Conn,id string,pass []byte,grab func(video)[]byte
    }
    // A desktop application may repaint just after the click. Check once
    // more within a display interval instead of sleeping a full frame.
-   if interactive&&guard.enabled&&opts.fps==0&&p.scroll&&!deferred&&window.count==0&&period>time.Second/60{
-    next=next.Add(time.Second/60-period)
+   if (interactive||!pendingCheck.IsZero())&&guard.enabled&&opts.fps==0&&p.scroll&&!deferred&&window.count==0{
+    next,recheck=repaintCheck(next.Add(-period),period,captureElapsed,burst,pendingCheck)
    }
    if !p.fast||p.avc||frame==0{return}
    if post!=nil&&packet(c,5,post)!=nil{return}

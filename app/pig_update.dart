@@ -242,12 +242,26 @@ Future<_Result> _checkSources(bool encrypted)async{
 // Each route owns its socket. Race actual package bytes and keep the
 // winning connection open, including when the web feed has no API ID.
 class UpdateSource {
-  final Future<Stream<List<int>>> Function() open;
+  final Future<(int,Stream<List<int>>)> Function(int) open;
   final void Function() close;
-  UpdateSource(this.open,this.close);
+  UpdateSource(Future<Stream<List<int>>> Function() full,this.close)
+      : open=((_) async => (0,await full()));
+  UpdateSource.ranged(this.open,this.close);
 }
 
-Future<Stream<List<int>>> _openAsset(HttpClient client,_Release v,bool api) async {
+// A partial body is usable only if it covers the exact remaining bytes.
+// A server that ignores Range can still supply a complete fresh download.
+int? updateResponseStart(int status,int offset,int size,int length,String? range){
+  if(size<=0||offset<0||offset>=size)return null;
+  if(status==200&&range==null&&(length==-1||length==size))return 0;
+  if(status==206&&offset>0&&range=='bytes $offset-${size-1}/$size'&&
+      (length==-1||length==size-offset))return offset;
+  return null;
+}
+
+class _RangeRejected implements Exception {}
+
+Future<(int,Stream<List<int>>)> _openAsset(HttpClient client,_Release v,bool api,int offset) async {
   final uri=api
       ? Uri.https('api.github.com','/repos/$_repo/releases/assets/${v.id}')
       : Uri.parse('$pigReleases/download/pigdesk-v${v.version}/$_asset');
@@ -255,6 +269,8 @@ Future<Stream<List<int>>> _openAsset(HttpClient client,_Release v,bool api) asyn
     final req=await client.getUrl(url);
     req.followRedirects=false;
     req.headers.set('Accept','application/octet-stream');
+    req.headers.set('Accept-Encoding','identity');
+    if(offset>0)req.headers.set('Range','bytes=$offset-');
     return req.close();
   }
   var response=await request(uri);
@@ -264,16 +280,19 @@ Future<Stream<List<int>>> _openAsset(HttpClient client,_Release v,bool api) asyn
     await response.drain<void>();
     response=await request(target);
   }
-  if(response.statusCode!=200 || response.contentLength>=0 && response.contentLength!=v.size){
+  final start=updateResponseStart(response.statusCode,offset,v.size,response.contentLength,
+      response.headers.value('Content-Range'));
+  if(start==null){
+    if(offset>0)throw _RangeRejected();
     throw const HttpException('invalid package response');
   }
-  return response;
+  return (start,response);
 }
 
 UpdateSource _source(_Release release,bool encrypted,{bool api=false,InternetAddressType? family}){
   HttpClient? active;
   bool closed=false;
-  return UpdateSource(()async{
+  Future<(int,Stream<List<int>>)> fetch(int offset)async{
     final client=await _client(encrypted);
     if(closed){client.close(force:true);throw StateError('cancelled');}
     active=client;
@@ -294,9 +313,17 @@ UpdateSource _source(_Release release,bool encrypted,{bool api=false,InternetAdd
           found.digest!=release.digest||found.size!=release.size||(Platform.isWindows&&found.signature!=release.signature)){
         throw const HttpException('different asset');
       }
-      return _openAsset(client,found,true);
+      return _openAsset(client,found,true,offset);
     }
-    return _openAsset(client,release,api);
+    return _openAsset(client,release,api,offset);
+  }
+  return UpdateSource.ranged((offset)async{
+    try{
+      return await fetch(offset);
+    }on _RangeRejected{
+      active?.close(force:true);
+      return fetch(0);
+    }
   },(){
     closed=true;
     active?.close(force:true);
@@ -316,6 +343,10 @@ Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File fil
   // recovery attempts, so they never crowd out a slow system connection.
   final remaining=routes.take(2).toList();
   final recovery=[...routes.skip(2),...routes.take(2)];
+  // Trust only bytes written during this invocation for this release.
+  // A prior file on disk is never a checkpoint.
+  int saved=0;
+  bool resumeEnabled=true;
   Object? failure;
   final deadline=Stopwatch()..start();
   const limit=Duration(minutes:15);
@@ -325,6 +356,7 @@ Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File fil
       remaining.add(recovery.removeAt(0));
     }
     final racing=remaining.length>1;
+    final checkpoint=saved;
     final sources=remaining.map((factory)=>factory()).toList();
     final winner=Completer<int>();
     final finished=Completer<void>();
@@ -334,16 +366,17 @@ Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File fil
       StreamIterator<List<int>>? reader;
       bool selected=false;
       try{
-        final stream=await source.open().timeout(Duration(seconds:racing?20:60));
+        final (start,stream)=await source.open(checkpoint).timeout(Duration(seconds:racing?20:60));
         if(winner.isCompleted)return;
+        if(start!=0&&start!=checkpoint)throw StateError('invalid offset');
         final input=StreamIterator(stream);
         reader=input;
         final prefix=BytesBuilder(copy:true);
         final trial=Stopwatch()..start();
-        while(prefix.length<(racing?65536:1) && prefix.length<size){
+        while(prefix.length<(racing?65536:1) && prefix.length<size-start){
           if(!await input.moveNext().timeout(const Duration(seconds:45)))throw StateError('truncated');
           if(winner.isCompleted)return;
-          if(prefix.length+input.current.length>size)throw StateError('size');
+          if(start+prefix.length+input.current.length>size)throw StateError('size');
           prefix.add(input.current);
           if(deadline.elapsed>=limit)throw TimeoutException('download');
           if(prefix.length>0&&trial.elapsed>=const Duration(seconds:3))break;
@@ -354,10 +387,12 @@ Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File fil
         for(int i=0;i<sources.length;i++){
           if(i!=index)sources[i].close();
         }
-        final output=await file.open(mode:FileMode.write);
+        final output=await file.open(mode:start==0?FileMode.write:FileMode.append);
         try{
-          int received=prefix.length;
+          if(start>0&&await output.length()!=start)throw StateError('invalid checkpoint');
+          int received=start+prefix.length;
           await output.writeFrom(prefix.takeBytes());
+          saved=received;
           progress(received/size);
           while(await input.moveNext().timeout(const Duration(seconds:45))){
             final chunk=input.current;
@@ -365,6 +400,7 @@ Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File fil
             received+=chunk.length;
             if(received>size||deadline.elapsed>=limit)throw StateError('size or deadline');
             await output.writeFrom(chunk);
+            saved=received;
             if(received*100~/size!=previous*100~/size)progress(received/size);
           }
           if(received!=size)throw StateError('incomplete');
@@ -387,13 +423,23 @@ Future<void> downloadFastestUpdate(List<UpdateSource Function()> routes,File fil
       await finished.future;
       return;
     }catch(e){
-      if(await file.exists())await file.delete();
+      // If a composite file fails verification, retry this route once
+      // from byte zero. Never reuse any more prefixes in this transfer.
+      final invalid=e is StateError&&(e.message=='checksum'||e.message=='size or deadline'||
+          e.message=='invalid checkpoint');
+      final restart=invalid&&checkpoint>0&&resumeEnabled;
+      if(invalid)resumeEnabled=false;
+      if(!resumeEnabled||saved>=size||e is FileSystemException){
+        saved=0;
+        if(await file.exists())await file.delete();
+      }
       if(e is FileSystemException)rethrow;
       failure=e;
-      remaining.removeAt(index);
+      if(!restart)remaining.removeAt(index);
       if(remaining.isNotEmpty)progress(0);
     }
   }
+  if(saved>0&&await file.exists())await file.delete();
   throw failure??const HttpException('download unavailable');
 }
 
