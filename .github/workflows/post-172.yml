@@ -1,0 +1,174 @@
+name: Check public 172 feed from installed 171
+on:
+  push:
+    branches: [test/public-feed-172]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: e833c811fb4a2ca5cebc1877c0e019b6ab675c53
+          persist-credentials: false
+      - name: Run 171 updater code using the published feed
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          git clone -q --depth 1 --branch 3.29.3 https://github.com/flutter/flutter.git C:/flutter-pd
+          export PATH="/c/flutter-pd/bin:$PATH"
+          flutter config --no-analytics
+          python -X utf8 - <<'PY'
+          from pathlib import Path
+          import subprocess, shutil
+          target=Path('client')
+          (target/'lib').mkdir(parents=True)
+          (target/'test').mkdir()
+          (target/'pubspec.yaml').write_text("""name: pigdesk
+          environment:
+            sdk: '>=3.4.0 <4.0.0'
+          dependencies:
+            flutter:
+              sdk: flutter
+            ffi: 2.1.3
+            path_provider: 2.1.5
+            url_launcher: 6.3.1
+            crypto: 3.0.6
+          dev_dependencies:
+            flutter_test:
+              sdk: flutter
+          """,encoding='utf8')
+          subprocess.run([shutil.which('flutter'),'pub','get'],cwd=target,check=True)
+          for name in ('pig_update.dart','language.dart'):
+              (target/'lib'/name).write_text((Path('app')/name).read_text(encoding='utf8').replace('@VERSION@','0.1.171'),encoding='utf8')
+          script=Path('tools/live_update171.py').read_text(encoding='utf8').replace('0.1.169','0.1.171').replace('0.1.170','0.1.172').replace('LIVE171','POST172')
+          marker = "    print('POST172 interrupted"
+          assert script.count(marker)==1
+          export = """    final folder=Platform.environment['GITHUB_WORKSPACE']!;
+              await out.copy('$folder/public.zip');
+              await File('$folder/public.sig').writeAsString(v.signature);
+          """
+          script=script.replace(marker,export+marker)
+          exec(compile(script,'live_feed_check','exec'))
+          PY
+      - name: Apply the recovered public ZIP with the released Windows updater
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL --retry 3 'https://github.com/ShaXiaozhu/PigDesk/releases/download/pigdesk-v0.1.171/PigDesk-windows-x64.zip' -o old.zip
+          if ((Get-FileHash old.zip).Hash -ne '5e5e3b310d79eff45c620f20aa7282a9daa97a7b8859886c6d28fa350f42330e') { throw 'old zip' }
+          Expand-Archive old.zip -DestinationPath installed
+          Copy-Item installed/pigupdate.exe ./pigupdate.exe
+          $sig = (Get-Content public.sig -Raw).Trim()
+          if ($sig -notmatch '^[A-Za-z0-9+/]{86}==$') { throw 'invalid signature field' }
+          if ($sig.Length -ne 88) { throw 'signature' }
+          $oldProcess = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c exit 0' -PassThru
+          $oldProcess.WaitForExit()
+          foreach ($mode in 'check','apply') {
+            $arguments = @($mode,('"' + (Resolve-Path installed).Path + '"'),('"' + (Resolve-Path public.zip).Path + '"'),'0.1.172',$sig,$oldProcess.Id.ToString(),'en')
+            $proc = Start-Process -FilePath .\pigupdate.exe -ArgumentList $arguments -PassThru
+            if (!$proc.WaitForExit(90000) -or $proc.ExitCode -ne 0) { throw $mode }
+            Write-Host "POST172 Windows $mode passed"
+          }
+          $manifest = Get-Content installed/pigdesk.manifest -Raw | ConvertFrom-Json -AsHashtable
+          if ($manifest.version -ne '0.1.172') { throw 'wrong version' }
+          foreach ($k in $manifest.files.Keys) {
+            if ((Get-FileHash (Join-Path installed $k)).Hash -ne $manifest.files[$k]) { throw 'installed content' }
+          }
+          Write-Host 'POST172 Windows installed hashes verified'
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    steps:
+      - name: Check in-app update and system confirmation using the public APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 'https://github.com/ShaXiaozhu/PigDesk/releases/download/pigdesk-v0.1.171/PigDesk.apk' -o old.apk
+          echo 'e67a7009ec2c1b50004dca81831a62390fa01a3bc6725d6df9a8a287ced65c47  old.apk' | sha256sum -c -
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sdkmanager "emulator" "system-images;android-34;google_apis;x86_64"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n upgrade -k "system-images;android-34;google_apis;x86_64" --force
+          if ! test -w /dev/kvm; then
+            test "$RUNNER_ENVIRONMENT" = github-hosted
+            command -v setfacl || sudo -n apt-get install -y acl
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          emulator -avd upgrade -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > /tmp/emu.log 2>&1 &
+          pid=$!
+          sleep 5
+          kill -0 "$pid" || { tail -25 /tmp/emu.log; exit 1; }
+          trap 'adb emu kill || true' EXIT
+          timeout 180 adb wait-for-device
+          for i in {1..100}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
+          adb shell getprop ro.product.cpu.abilist
+          app=io.github.shaxiaozhu.pigdesk.directory
+          adb install old.apk
+          adb shell dumpsys package "$app" > before.txt
+          grep 'versionName=0.1.171' before.txt
+          adb shell appops set "$app" REQUEST_INSTALL_PACKAGES allow
+          adb shell am start -W -n "$app/io.github.shaxiaozhu.pigdesk.MainActivity"
+          python3 - <<'PY'
+          import subprocess as sp, re, time, xml.etree.ElementTree as ET
+          def adb(*args):
+              return sp.check_output(['adb','shell',*args],timeout=22).decode('utf8',errors='replace')
+          def screen():
+              adb('rm','-f','/sdcard/pd.xml')
+              adb('uiautomator','dump','/sdcard/pd.xml')
+              return ET.fromstring(adb('cat','/sdcard/pd.xml'))
+          def label(n):
+              return (n.get('content-desc','')+' '+n.get('text','')).strip()
+          def tap(n):
+              x,y,r,b=map(int,re.findall(r'\d+',n.get('bounds')))
+              adb('input','tap',str((x+r)//2),str((y+b)//2))
+              print('POST172 tapped',label(n),flush=True)
+          app='io.github.shaxiaozhu.pigdesk.directory'
+          clicked=updated=False
+          for i in range(36):
+              time.sleep(2)
+              if 'versionName=0.1.172' in adb('dumpsys','package',app):
+                  print('POST172 Android published upgrade succeeded',flush=True)
+                  break
+              try: nodes=list(screen().iter('node'))
+              except Exception: continue
+              names=[label(n) for n in nodes if label(n)]
+              if i%4==0:print('POST172 screen',names[:15],flush=True)
+              for n in nodes:
+                  name=label(n)
+                  if n.get('enabled')!='true':continue
+                  if n.get('package')==app:
+                      if not clicked and any('0.1.172' in l for l in names) and name in ['Download and install','下载并安装','Continue installation','继续安装']:
+                          tap(n)
+                          clicked=True
+                          break
+                      if i>1 and not clicked and '0.1.171' in name and 'Check for updates' in name:
+                          tap(n)
+                          break
+                  elif clicked and n.get('package') in ('com.android.packageinstaller','com.google.android.packageinstaller','com.android.permissioncontroller','com.google.android.permissioncontroller') and name.lower() in ('update','install','更新','安装') and any('PigDesk' in l for l in names):
+                      tap(n)
+                      updated=True
+                      break
+          else:
+              raise SystemExit('Missing update from the production feed')
+          # Wait for Android to finish replacing the process and dex files.
+          time.sleep(12)
+          print([l for l in adb('dumpsys','package',app).splitlines() if 'versionName=' in l or 'primaryCpuAbi=' in l])
+          print(adb('am','start','-W','-n',app+'/io.github.shaxiaozhu.pigdesk.MainActivity'))
+          for i in range(10):
+              time.sleep(3)
+              try: names=[label(n) for n in screen().iter('node') if label(n)]
+              except Exception: continue
+              if any('0.1.172' in l and 'Check for updates' in l for l in names):
+                  print('POST172 Android 172 launched and rendered',flush=True)
+                  break
+              print('POST172 startup',names[:12])
+          else:
+              print(adb('logcat','-b','crash','-d')[-3300:])
+              raise SystemExit('Missing 172 UI')
+          PY
+          adb shell pidof "$app"
