@@ -339,6 +339,7 @@ void main(){
  });
 
  testWidgets('feedback requires a newly painted matching frame and stable path', (tester)async{
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
    final screen=fixture();
    await tester.pumpWidget(MaterialApp(home:screen));
    final dynamic state=tester.state(find.byWidget(screen));
@@ -398,6 +399,14 @@ void main(){
    await tester.pump();
    expect(state.feedbackMs.length,4);
    expect(state.feedbackMs.last,greaterThanOrEqualTo(13000));
+   // Pause after commit but before paint. Do not credit that submission.
+   state.inputTimes[15]=state.clock.elapsedMilliseconds;
+   state.frameTag=15;
+   state.frameSubmitted(priorRevision:nextFrame());
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+   await tester.pump();
+   expect(state.feedbackMs.length,4);
+   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
    state.feedbackMs.clear();
    state.feedbackMs.addAll(List<int>.generate(20,(i)=>i+1));
    expect(state.feedbackLabel(),contains('P50 11 / P95 19 ms'));
