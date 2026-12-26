@@ -1,0 +1,44 @@
+name: Compare 171 and 172 with identical 1080p frames and route tickets
+on:
+  push:
+    branches: [test/compare-172]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    env:
+      GOTOOLCHAIN: go1.25.5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: bench
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: v171
+          ref: e833c811fb4a2ca5cebc1877c0e019b6ab675c53
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: v172
+          ref: 722ede6213507fcfcc5d730751b6415c939270d3
+      - name: Compile both commits and run the same measurement in alternating order
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global core.longpaths true
+          for v in v171 v172; do
+            cp bench/mesh/compare172_test.go "$v/mesh/compare172_test.go"
+            (cd "$v" && go test -mod=mod -c -o ../"$v.exe" ./mesh)
+          done
+          for v in v171 v172 v172 v171 v172 v171 v171 v172; do
+            echo "VERSION172 $v"
+            "./$v.exe" -test.run '^TestCompare(Codec|Routes)172$' -test.v -test.timeout=90s
+          done
