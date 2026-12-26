@@ -27,7 +27,7 @@ import (
 // for every commit. Hosted direct and DERP are *not* a carrier comparison;
 // direct is TCP loopback, DERP uses independently connected child processes.
 // Neither measures Windows capture, real input, Flutter paint or photons.
-const split163Warmup = 3
+const split163Warmup = 4
 const split163TargetUS int64 = 50000
 const split163KeyPrefix = "SPLIT163_KEY "
 const split163AddrPrefix = "SPLIT163_ADDRESS "
@@ -138,7 +138,10 @@ func split163Host(t *testing.T, peer split163Peer, count int, scenes [2][2]video
 		break
 	}
 	for scene, frames := range scenes {
-		var w relayWriter
+		var writers [2]relayWriter
+		writers[0].ink.scalarColumns=true
+		writers[0].spare=&relayWriter{ink:inkWriter{scalarColumns:true}}
+		for j:=range writers[0].tail{writers[0].tail[j]=&relayWriter{ink:inkWriter{scalarColumns:true}}}
 		for i := 0; i < split163Warmup+count; {
 			req, err := peer.read()
 			if err != nil { t.Fatal(err) }
@@ -151,7 +154,10 @@ func split163Host(t *testing.T, peer split163Peer, count int, scenes [2][2]video
 			p.bands.encode = 0
 			sink := &split163Sink{peer:peer}
 			start := time.Now()
-			n, err := w.bands(sink, &videoWriter{}, p)
+			// ABBA assigns both alternating pixel patterns to each encoder.
+			mode:=0
+			if i%4==1||i%4==2 {mode=1}
+			n, err := writers[mode].bands(sink, &videoWriter{}, p)
 			elapsed := time.Since(start).Microseconds()
 			if err != nil || n != sink.offset || n <= 0 || n > splitLimit { t.Fatal("invalid production frame", n, err) }
 			var end [4]byte
@@ -301,7 +307,7 @@ func TestRelaySplitHosted163(t *testing.T) {
 				hosts,e:=splitOfficialHosts(ctx);if e!=nil{t.Fatal(e)}
 				var nodes []string
 				// NYC is the prior reference for the hosted diagnostic.
-				for h,r:=range hosts{if r=="nyc"{nodes=append(nodes,h)}}
+				for h,r:=range hosts{if r==os.Getenv("PIGDESK_CROSS_REGION"){nodes=append(nodes,h)}}
 				sort.Strings(nodes)
 				if len(nodes)==0{t.Fatal("official NYC DERP unavailable")}
 				node=nodes[0]
@@ -316,7 +322,7 @@ func TestRelaySplitHosted163(t *testing.T) {
 			start:=func(role,addr string)*child{
 				c:=&child{role:role,cmd:exec.CommandContext(ctx,exe,"-test.run=^TestRelaySplit163$","-test.v","-test.timeout=135s"),handoff:make(chan string,1),logs:make(chan []string,1)}
 				for _,v:=range os.Environ(){if !strings.HasPrefix(v,"PIGDESK_SPLIT163_"){c.cmd.Env=append(c.cmd.Env,v)}}
-				c.cmd.Env=append(c.cmd.Env,"PIGDESK_SPLIT163_ROLE="+role,"PIGDESK_SPLIT163_MODE="+mode,"PIGDESK_SPLIT163_ADDR="+addr,"PIGDESK_SPLIT163_RELAY="+node,"PIGDESK_SPLIT163_COUNT=20")
+				c.cmd.Env=append(c.cmd.Env,"PIGDESK_SPLIT163_ROLE="+role,"PIGDESK_SPLIT163_MODE="+mode,"PIGDESK_SPLIT163_ADDR="+addr,"PIGDESK_SPLIT163_RELAY="+node,"PIGDESK_SPLIT163_COUNT=40")
 				out,e:=c.cmd.StdoutPipe();if e!=nil{t.Fatal(e)}
 				c.cmd.Stderr=c.cmd.Stdout
 				c.input,e=c.cmd.StdinPipe();if e!=nil{t.Fatal(e)}
