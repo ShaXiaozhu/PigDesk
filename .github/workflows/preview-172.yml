@@ -1,0 +1,241 @@
+name: PigDesk 0.1.172 test preview
+on:
+  push:
+    branches: [release/pigdesk-172-preview]
+    paths: [.github/workflows/preview-172.yml]
+permissions:
+  contents: read
+concurrency:
+  group: pigdesk-172-preview-722ede6
+  cancel-in-progress: false
+env:
+  GH_REPO: ShaXiaozhu/PigDesk
+  SOURCE_SHA: 722ede6213507fcfcc5d730751b6415c939270d3
+  TAG: pigdesk-v0.1.172
+  VERSION: 0.1.172
+  APK_SHA: c29c34994e50a218bbceeebb3a3267bac40940761fdc8e9e93d85a1c422a6795
+  ZIP_SHA: fce211ce1f7f3cf5f808cf633bac3533c7f81e72a453c90db107f33aef8c951c
+jobs:
+  preview:
+    if: github.repository == 'ShaXiaozhu/PigDesk' && github.ref == 'refs/heads/release/pigdesk-172-preview' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      digest: ${{ steps.frozen.outputs.digest }}
+    steps:
+      - name: Verify the candidate and retrieve its build outputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/51936695628" |
+            jq -e --arg sha "$SOURCE_SHA" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/candidate-172.yml"' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/51936695660" |
+            jq -e --arg sha "$SOURCE_SHA" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/relay-lab.yml"' >/dev/null
+          gh api "repos/$GH_REPO/actions/artifacts/17908126577/zip" > android.zip
+          gh api "repos/$GH_REPO/actions/artifacts/17907758963/zip" > windows.zip
+          sha256sum -c <<'CHECKSUMS'
+          6bec698b04eaed25ea6d0cdef53e80f8df0e4f42a059e4774519b490a62258a0  android.zip
+          af5e0caf3c915955dc285a4ac255f9aee2da6b917e8b1361505c1279fa960f3a  windows.zip
+          CHECKSUMS
+          unzip -p android.zip PigDesk.apk.part > PigDesk.apk.part
+          unzip -p windows.zip PigDesk-windows-x64.zip.part > PigDesk-windows-x64.zip.part
+          gh api "repos/$GH_REPO/contents/tools/sign.py?ref=$SOURCE_SHA" -H 'Accept: application/vnd.github.raw+json' > sign.py
+          test "$(git hash-object sign.py)" = 937f308f8ba5914c3ed8fe254b641c115c1ea2b1
+          gh api "repos/$GH_REPO/contents/RELEASE_NOTES.md?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > RELEASE_NOTES.md
+      - name: Set up the existing signing tools
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/sign"
+          "$RUNNER_TEMP/sign/bin/pip" install --only-binary=:all: cryptography==45.0.7
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0"
+      - name: Apply the existing release signatures
+        env:
+          PIGDESK_SIGNING_SEED: ${{ secrets.PIGDESK_SIGNING_SEED }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/sign/bin/python" -I sign.py
+          grep -Fx 'Android SHA256: 78c3a8c79dc1a55c9cdfa487ad95f9b5f131a245d6852c46b562840d38c18707' release.md
+          test "$(grep -c 'PigDesk-Asset-v1 0.1.172 ' release.md)" = 2
+      - name: Bind both packages and release notes to this signing run
+        id: frozen
+        run: |
+          sha256sum signed/PigDesk.apk signed/PigDesk-windows-x64.zip release.md > checks
+          echo "digest=$(sha256sum checks | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed172-${{ github.run_attempt }}
+          path: |
+            signed/
+            checks
+            release.md
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+  upgrade:
+    needs: preview
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed172-${{ github.run_attempt }}
+      - name: Verify signed inputs
+        shell: bash
+        run: |
+          echo '${{ needs.preview.outputs.digest }}  checks' | sha256sum -c -
+          sha256sum -c checks
+      - name: Run the released Windows updater against the candidate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL --retry 3 'https://github.com/ShaXiaozhu/PigDesk/releases/download/pigdesk-v0.1.171/PigDesk-windows-x64.zip' -o old.zip
+          if ((Get-FileHash old.zip).Hash -ne '5e5e3b310d79eff45c620f20aa7282a9daa97a7b8859886c6d28fa350f42330e') { throw 'old zip' }
+          Expand-Archive old.zip -DestinationPath installed
+          Copy-Item installed/pigupdate.exe ./pigupdate.exe
+          $sig = [regex]::Match((Get-Content release.md -Raw),'PigDesk-Windows-Ed25519: ([A-Za-z0-9+/=]+)').Groups[1].Value
+          if ($sig.Length -ne 88) { throw 'signature' }
+          $oldProcess = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c exit 0' -PassThru
+          $oldProcess.WaitForExit()
+          foreach ($mode in 'check','apply') {
+            $arguments = @($mode,('"' + (Resolve-Path installed).Path + '"'),('"' + (Resolve-Path signed/PigDesk-windows-x64.zip).Path + '"'),'0.1.172',$sig,$oldProcess.Id.ToString(),'en')
+            $proc = Start-Process -FilePath .\pigupdate.exe -ArgumentList $arguments -PassThru
+            if (!$proc.WaitForExit(90000) -or $proc.ExitCode -ne 0) { throw $mode }
+            Write-Host "UPGRADE172 Windows $mode passed"
+          }
+          $manifest = Get-Content installed/pigdesk.manifest -Raw | ConvertFrom-Json -AsHashtable
+          if ($manifest.version -ne '0.1.172') { throw 'wrong version' }
+          foreach ($k in $manifest.files.Keys) {
+            if ((Get-FileHash (Join-Path installed $k)).Hash -ne $manifest.files[$k]) { throw 'installed content' }
+          }
+          Write-Host 'UPGRADE172 Windows installed hashes verified'
+      - name: Install the released Android APK and upgrade it in place
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 'https://github.com/ShaXiaozhu/PigDesk/releases/download/pigdesk-v0.1.171/PigDesk.apk' -o old.apk
+          echo 'e67a7009ec2c1b50004dca81831a62390fa01a3bc6725d6df9a8a287ced65c47  old.apk' | sha256sum -c -
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sdkmanager "emulator" "system-images;android-34;google_apis;x86_64"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n upgrade -k "system-images;android-34;google_apis;x86_64" --force
+          if ! test -w /dev/kvm; then
+            test "$RUNNER_ENVIRONMENT" = github-hosted
+            command -v setfacl || sudo -n apt-get install -y acl
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          emulator -avd upgrade -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > /tmp/emu.log 2>&1 &
+          pid=$!
+          sleep 5
+          kill -0 "$pid" || { tail -25 /tmp/emu.log; exit 1; }
+          trap 'adb emu kill || true' EXIT
+          timeout 180 adb wait-for-device
+          for i in {1..100}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
+          adb shell getprop ro.product.cpu.abilist
+          app=io.github.shaxiaozhu.pigdesk.directory
+          adb install old.apk
+          adb shell dumpsys package "$app" > before.txt
+          grep 'versionName=0.1.171' before.txt
+          adb install -r signed/PigDesk.apk
+          adb shell dumpsys package "$app" > after.txt
+          grep 'versionName=0.1.172' after.txt
+          grep 'primaryCpuAbi=arm64-v8a' after.txt
+          echo 'UPGRADE172 Android package replacement passed'
+          adb shell am start -W -n "$app/io.github.shaxiaozhu.pigdesk.MainActivity"
+          sleep 10
+          adb shell pidof "$app" || { adb logcat -b crash -d | tail -20; exit 1; }
+          echo 'UPGRADE172 Android process alive'
+          python3 - <<'PY'
+          import subprocess as sp, re, time, xml.etree.ElementTree as ET
+          def adb(*args):
+              return sp.check_output(['adb','shell',*args],timeout=20).decode('utf8',errors='replace')
+          def screen():
+              adb('uiautomator','dump','/sdcard/pd.xml')
+              return ET.fromstring(adb('cat','/sdcard/pd.xml'))
+          def label(n):
+              return (n.get('content-desc','')+' '+n.get('text','')).strip()
+          tapped=False
+          for i in range(9):
+              time.sleep(2)
+              try: nodes=list(screen().iter('node'))
+              except Exception: continue
+              if any('up to date' in label(n) or '已是最新版本' in label(n) for n in nodes):
+                  print('UPGRADE172 Android in-app query confirmed current version')
+                  break
+              if tapped: continue
+              for n in nodes:
+                  name=label(n)
+                  if '0.1.172' in name and ('Check for updates' in name or '检查更新' in name):
+                      x,y,r,b=map(int,re.findall(r'\d+',n.get('bounds')))
+                      adb('input','tap',str((x+r)//2),str((y+b)//2))
+                      tapped=True
+                      print('UPGRADE172 Android tapped check updates')
+                      break
+          else:
+              print('UPGRADE172 Android UI result unconfirmed, tapped=',tapped)
+              print([label(n)[:100] for n in locals().get('nodes',[]) if label(n)][:18])
+              raise SystemExit('No confirmed in-app status')
+          PY
+  publish:
+    needs: [preview, upgrade]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed172-${{ github.run_attempt }}
+      - name: Check signed inputs before publishing
+        run: |
+          echo '${{ needs.preview.outputs.digest }}  checks' | sha256sum -c -
+          sha256sum -c checks
+      - name: Publish the preview after verifying both assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          id=$(gh api "repos/$GH_REPO/releases" -f tag_name="$TAG" -f target_commitish="$SOURCE_SHA" -f name='PigDesk v0.1.172 测试版 / Test Release' -F body=@release.md -F draft=true -F prerelease=true --jq .id)
+          [[ "$id" =~ ^[0-9]+$ ]]
+          echo "PREVIEW_ID=$id" >> "$GITHUB_ENV"
+          gh release upload "$TAG" signed/PigDesk.apk signed/PigDesk-windows-x64.zip
+          gh api "repos/$GH_REPO/releases/$id" > uploaded.json
+          jq -e --arg sha "$SOURCE_SHA" --arg tag "$TAG" --rawfile body release.md '
+            .draft and .prerelease and .target_commitish==$sha and .tag_name==$tag and
+            .body==$body and (.assets|length==2)' uploaded.json >/dev/null
+          for file in signed/*; do
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "$(basename "$file")" --arg digest "sha256:$digest" '
+              any(.assets[]; .name==$name and .digest==$digest and .state=="uploaded")' uploaded.json >/dev/null
+          done
+          gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -F prerelease=true > published.json
+          jq -e --arg sha "$SOURCE_SHA" --arg tag "$TAG" --rawfile body release.md '
+            (.draft|not) and .prerelease and .target_commitish==$sha and .tag_name==$tag and
+            .body==$body and (.assets|length==2)' published.json >/dev/null
+          jq -r .html_url published.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove this run's unpublished draft if publication fails
+        if: failure() && env.PREVIEW_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$PREVIEW_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$PREVIEW_ID" > final.json
+          if jq -e --arg sha "$SOURCE_SHA" --arg tag "$TAG" '
+            .draft and .target_commitish==$sha and .tag_name==$tag and .author.login=="github-actions[bot]"' final.json >/dev/null; then
+            gh api -X DELETE "repos/$GH_REPO/releases/$PREVIEW_ID"
+          fi
