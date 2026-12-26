@@ -1,0 +1,109 @@
+name: PigDesk 172 compare both suggested relays and interleave legacy and new scanline processing
+on:
+  push:
+    branches: ['test/split-172-public']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  split:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            role: host
+            peer: control
+          - os: ubuntu-24.04
+            role: control
+            peer: host
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 19
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOTOOLCHAIN: go1.25.5
+      ROLE: ${{ matrix.role }}
+      PEER: ${{ matrix.peer }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check production source and build isolated synthetic lab
+        run: |
+          set -euo pipefail
+          git config --global core.longpaths true
+          git diff --exit-code 38820fd9edcd805bcece2ca8f1bd3b06a76314ed -- app/ mesh/ ':!mesh/*_test.go'
+          if [[ "$ROLE" == host ]]; then
+            go test -mod=mod -c -o split.exe ./mesh
+            LAB172=prepare ./split.exe -test.run '^TestPrepareSplit172$'
+          else
+            export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+            sdkmanager "ndk;27.2.12479018" "emulator" "system-images;android-34;default;x86_64"
+            export ANDROID_USER_HOME="$HOME/.android"
+            export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+            mkdir -p "$ANDROID_AVD_HOME"
+            echo no | avdmanager create avd -n split -k "system-images;android-34;default;x86_64" --force
+            if ! test -w /dev/kvm; then
+              test "$RUNNER_ENVIRONMENT" = github-hosted
+              command -v setfacl || sudo -n apt-get install -y acl
+              sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+            fi
+            emulator -avd split -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > /tmp/emu.log 2>&1 &
+            pid=$!
+            export GOOS=android GOARCH=amd64 CGO_ENABLED=1
+            export CC="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
+            go test -mod=mod -c -o split.android ./mesh
+            kill -0 "$pid" || { tail -20 /tmp/emu.log; exit 1; }
+            timeout 160 "$ANDROID_HOME/platform-tools/adb" wait-for-device
+            for i in {1..60}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
+            adb shell mkdir -m 700 /data/local/tmp/pdg172
+            adb push split.android /data/local/tmp/pdg172/split
+            adb shell 'cd /data/local/tmp/pdg172 && chmod 700 split && LAB172=prepare ./split -test.run "^TestPrepareSplit172$"'
+            adb pull /data/local/tmp/pdg172/public-label.txt public-label.txt
+          fi
+          grep -Eq '^nodekey:[a-f0-9]{64}$' public-label.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-${{ matrix.role }}-${{ github.run_attempt }}
+          path: public-label.txt
+          if-no-files-found: error
+          retention-days: 1
+      - name: Wait for the other job in this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          for i in {1..85}; do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq ".artifacts[]|select(.name==\"public-$PEER-$GITHUB_RUN_ATTEMPT\")|.id")
+            if [[ -n "$n" ]]; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: public-${{ matrix.peer }}-${{ github.run_attempt }}
+          path: counterpart
+      - name: Exchange exact synthetic frames over public DERP with separate hosted endpoints
+        run: |
+          set -euo pipefail
+          grep -Eq '^nodekey:[a-f0-9]{64}$' counterpart/public-label.txt
+          for region in hkg chosen backup; do
+            echo "SPLIT172 role=$ROLE region=$region hosted=true physical=false"
+            if [[ "$ROLE" == host ]]; then
+              LAB172=split REGION172=$region PIGDESK_SPLIT163_ROLE=host PIGDESK_SPLIT163_MODE=public-derp ./split.exe -test.run '^TestRelaySplit163$' -test.v -test.timeout=155s < counterpart/public-label.txt
+            else
+              timeout 160 "$ANDROID_HOME/platform-tools/adb" shell -T "cd /data/local/tmp/pdg172 && LAB172=split REGION172=$region PIGDESK_SPLIT163_ROLE=control PIGDESK_SPLIT163_MODE=public-derp ./split -test.run '^TestRelaySplit163$' -test.v -test.timeout=155s" < counterpart/public-label.txt
+            fi
+          done
+      - name: Discard the temporary test identity
+        if: always()
+        run: |
+          if [[ "$ROLE" == host ]]; then
+            rm -f .one-run-node
+          else
+            timeout 12 "$ANDROID_HOME/platform-tools/adb" shell 'rm -f /data/local/tmp/pdg172/.one-run-node' || true
+            timeout 12 "$ANDROID_HOME/platform-tools/adb" emu kill || true
+          fi
